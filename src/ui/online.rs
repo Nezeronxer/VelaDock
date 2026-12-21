@@ -17,6 +17,39 @@ impl Dock {
             u.text_edit_singleline(&mut self.cfg.city);
         }
         match id {
+            "Total Revenue" => {
+                u.label("Выберите подключённые магазины. Для каждого сервиса сохраните ключ или файл операций в его карточке.");
+                u.horizontal_wrapped(|u| {
+                    for name in veladock::revenue::STORES {
+                        let on = self.cfg.stores.iter().any(|s| s == name);
+                        if u.selectable_label(on, name).clicked() {
+                            if on {
+                                self.cfg.stores.retain(|s| s != name);
+                            } else {
+                                self.cfg.stores.push(name.into());
+                            }
+                        }
+                    }
+                });
+                u.horizontal(|u| {
+                    u.label("Цель на 30 дней");
+                    u.add(
+                        TextEdit::singleline(&mut self.cfg.revenue_goal)
+                            .desired_width(100.)
+                            .hint_text("Сумма")
+                            .char_limit(20),
+                    );
+                    u.add(
+                        TextEdit::singleline(&mut self.cfg.goal_currency)
+                            .desired_width(60.)
+                            .hint_text("USD")
+                            .char_limit(3),
+                    );
+                });
+                u.weak(
+                    "Валюты учитываются раздельно. День по UTC. Состав выручки зависит от сервиса.",
+                );
+            }
             "AI Limits" => {
                 u.label("Выберите два сервиса. Их источники можно настроить здесь или в отдельных карточках.");
                 for (i, service) in self.cfg.ai.iter_mut().enumerate() {
@@ -147,7 +180,8 @@ impl Dock {
             }
             _ => {}
         }
-        let input = self.cfg.source.entry(id.into()).or_default();
+        let name = veladock::revenue::store(id).unwrap_or(id);
+        let input = self.cfg.source.entry(name.into()).or_default();
         u.label(match id {
             "YouTube" => "ID канала",
             "GitHub Activity" | "LeetCode Stats" | "X Profile" => "Имя пользователя",
@@ -179,7 +213,8 @@ impl Dock {
             }
         }
         if u.button("Применить и обновить").clicked() {
-            if !self.token.is_empty()
+            if net::needs_key(id)
+                && !self.token.is_empty()
                 && let Err(e) = net::save_key(id, self.token.trim())
             {
                 self.err = e.to_string();

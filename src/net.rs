@@ -9,6 +9,7 @@ use std::{
 use veladock::{
     GROUPS, Settings,
     feeds::{self, Card, number},
+    revenue,
 };
 use windows::{
     Win32::{Networking::WinHttp::*, Security::Credentials::*},
@@ -280,18 +281,32 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         return Ok(calendar(cfg));
     }
     let invalid = "Нет данных";
-    let opt = cfg.source.get(id).map(String::as_str).unwrap_or("").trim();
+    let opt = source(cfg, id);
     let lower = opt.to_lowercase();
     if lower.ends_with(".json") {
         let bytes = local_file(opt, 1 << 20)?;
         if let Ok(card) = Card::parse(&bytes) {
             return Ok(card);
         }
+        if revenue::store(id).is_some() {
+            return revenue::parse(
+                id,
+                &serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?,
+                chrono::Utc::now().date_naive(),
+            )?
+            .card(id, "", "");
+        }
         if veladock::usage::SOURCES.contains(&id) {
             let doc = serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?;
             return veladock::usage::parse(id, &doc);
         }
         return Err("Проверьте формат карточки".into());
+    }
+    if id == "Total Revenue" {
+        return revenue::total(cfg, |name| sales(name, source(cfg, name)));
+    }
+    if let Some(name) = revenue::store(id) {
+        return sales(name, opt)?.card(id, "", "");
     }
     if id == "ChatGPT Usage" && lower.ends_with(".jsonl") {
         if !crate::shell::local_path(opt) {
@@ -533,6 +548,25 @@ pub struct Feeds {
 }
 impl Feeds {
     pub fn refresh(&mut self, id: &str) {
+        if let Some(store) = revenue::store(id) {
+            for name in [
+                store.to_owned(),
+                format!(
+                    "{} Chart",
+                    if store == "Dodo Payments" {
+                        "Dodo"
+                    } else {
+                        store
+                    }
+                ),
+                "Total Revenue".into(),
+            ] {
+                self.next.remove(&name);
+                self.pending.remove(&name);
+                self.values.remove(&name);
+            }
+            return;
+        }
         self.next.remove(id);
         self.pending.remove(id);
         self.values.remove(id);
@@ -596,6 +630,9 @@ impl Feeds {
                 source: cfg.source.clone(),
                 calendars: cfg.calendars,
                 ai: cfg.ai.clone(),
+                stores: cfg.stores.clone(),
+                revenue_goal: cfg.revenue_goal.clone(),
+                goal_currency: cfg.goal_currency.clone(),
                 ics: cfg.ics.clone(),
                 whatsapp_notifications: cfg.whatsapp_notifications,
                 ..Default::default()
@@ -609,6 +646,101 @@ impl Feeds {
             });
         }
     }
+}
+
+fn source<'a>(cfg: &'a Settings, id: &str) -> &'a str {
+    let name = revenue::store(id).unwrap_or(id);
+    cfg.source
+        .get(name)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| cfg.source.get(id))
+        .map(|s| s.trim())
+        .unwrap_or("")
+}
+fn sales(id: &str, opt: &str) -> Result<revenue::Sales> {
+    let today = chrono::Utc::now().date_naive();
+    if opt.to_ascii_lowercase().ends_with(".json") {
+        let bytes = local_file(opt, 1 << 20)?;
+        return revenue::parse(
+            id,
+            &serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?,
+            today,
+        );
+    }
+    let start = today - chrono::Duration::days(29);
+    let from = enc(&format!("{start}T00:00:00Z"));
+    revenue::pages(id, today, |page, cursor| {
+        let after = |name: &str| {
+            if cursor.is_empty() {
+                String::new()
+            } else {
+                format!("&{name}={}", enc(cursor))
+            }
+        };
+        match id {
+            "Stripe" => bearer(
+                "api.stripe.com",
+                &format!(
+                    "/v1/balance_transactions?limit=100&created%5Bgte%5D={}{}",
+                    start.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp(),
+                    after("starting_after")
+                ),
+                id,
+            ),
+            "Polar" => bearer(
+                "api.polar.sh",
+                &format!("/v1/orders/?limit=100&page={page}&sorting=-created_at"),
+                id,
+            ),
+            "Dodo Payments" => bearer(
+                "live.dodopayments.com",
+                &format!(
+                    "/payments?page_size=100&page_number={}&created_at_gte={from}",
+                    page - 1
+                ),
+                id,
+            ),
+            "Paddle" => bearer(
+                "api.paddle.com",
+                &format!(
+                    "/transactions?status=completed&per_page=30&created_at%5BGTE%5D={from}{}",
+                    after("after")
+                ),
+                id,
+            ),
+            "Lemon Squeezy" => bearer(
+                "api.lemonsqueezy.com",
+                &format!("/v1/orders?page%5Bsize%5D=100&page%5Bnumber%5D={page}"),
+                id,
+            ),
+            "Shopify" => {
+                if opt.is_empty()
+                    || opt.len() > 63
+                    || !opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return Err("Укажите магазин".into());
+                }
+                request(
+                    &format!("{opt}.myshopify.com"),
+                    &format!(
+                        "/admin/api/2026-10/orders.json?status=any&limit=100&created_at_min={from}&fields=id,financial_status,created_at,currency,current_subtotal_price"
+                    ),
+                    &format!("X-Shopify-Access-Token: {}\r\n", key(id)?),
+                    None,
+                )
+            }
+            "Gumroad" => bearer(
+                "api.gumroad.com",
+                &format!(
+                    "/v2/sales?after={}{}",
+                    start - chrono::Duration::days(1),
+                    after("page_key")
+                ),
+                id,
+            ),
+            _ => Err("Выберите магазин".into()),
+        }
+    })
 }
 
 fn services(id: &str, opt: &str) -> Result<Card> {
@@ -782,51 +914,7 @@ fn services(id: &str, opt: &str) -> Result<Card> {
             }
             c.value = format!("{:.0} за 7 дн.", c.points.iter().rev().take(7).sum::<f32>());
         }
-        _ => {
-            let v = match id.trim_end_matches(" Chart") {
-                "Polar" => bearer("api.polar.sh", "/v1/orders/?limit=100", id)?,
-                "Stripe" => bearer(
-                    "api.stripe.com",
-                    &format!(
-                        "/v1/balance_transactions?limit=100&created%5Bgte%5D={}",
-                        ago(29).and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp()
-                    ),
-                    id,
-                )?,
-                "Dodo" | "Dodo Payments" => {
-                    bearer("live.dodopayments.com", "/payments?page_size=100", id)?
-                }
-                "Paddle" => bearer(
-                    "api.paddle.com",
-                    "/transactions?status=completed&per_page=30",
-                    id,
-                )?,
-                "Lemon Squeezy" => {
-                    bearer("api.lemonsqueezy.com", "/v1/orders?page%5Bsize%5D=100", id)?
-                }
-                "Shopify" => {
-                    if opt.is_empty()
-                        || opt.len() > 63
-                        || !opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    {
-                        return Err("Укажите магазин".into());
-                    }
-                    request(
-                        &format!("{opt}.myshopify.com"),
-                        "/admin/api/2026-10/orders.json?status=any&limit=100&fields=financial_status,created_at,currency,current_subtotal_price",
-                        &format!("X-Shopify-Access-Token: {}\r\n", key(id)?),
-                        None,
-                    )?
-                }
-                "Gumroad" => bearer(
-                    "api.gumroad.com",
-                    &format!("/v2/sales?after={}", ago(30)),
-                    id,
-                )?,
-                _ => return Err("Укажите JSON".into()),
-            };
-            return veladock::revenue::summarize(id, &v, now);
-        }
+        _ => return Err("Укажите источник".into()),
     }
     Ok(c)
 }

@@ -6,12 +6,20 @@ use std::collections::BTreeMap;
 fn amount(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
-fn decimal(v: &Value) -> Option<i64> {
-    let (a, b) = v.as_str()?.split_once('.')?;
-    if a.is_empty() || b.len() != 2 || !a.bytes().chain(b.bytes()).all(|x| x.is_ascii_digit()) {
+fn decimal(raw: &str, currency: &str) -> Option<i64> {
+    let (whole, fraction) = raw.split_once(['.', ',']).unwrap_or((raw, ""));
+    let digits = exponent(currency);
+    if whole.is_empty()
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|c| c.is_ascii_digit())
+        || fraction.as_bytes().iter().skip(digits).any(|&c| c != b'0')
+    {
         return None;
     }
-    format!("{a}{b}").parse().ok()
+    let f = &fraction[..fraction.len().min(digits)];
+    format!("{whole}{f:0<digits$}").parse().ok()
 }
 fn date(v: &Value) -> Option<NaiveDate> {
     if let Some(ts) = v.as_i64() {
@@ -24,9 +32,7 @@ fn date(v: &Value) -> Option<NaiveDate> {
             .date_naive(),
     )
 }
-fn money(n: i64, cur: &str) -> String {
-    let sign = if n < 0 { "−" } else { "" };
-    let n = n.unsigned_abs();
+fn exponent(cur: &str) -> usize {
     if matches!(
         cur,
         "JPY"
@@ -46,15 +52,54 @@ fn money(n: i64, cur: &str) -> String {
             | "DJF"
             | "BIF"
     ) {
-        format!("{sign}{n} {cur}")
-    } else if matches!(cur, "BHD" | "KWD" | "OMR" | "JOD" | "TND") {
-        format!("{sign}{}.{:03} {cur}", n / 1000, n % 1000)
+        0
+    } else if matches!(cur, "BHD" | "KWD" | "OMR" | "JOD" | "TND" | "IQD" | "LYD") {
+        3
     } else {
-        format!("{sign}{}.{:02} {cur}", n / 100, n % 100)
+        2
     }
 }
-pub fn summarize(provider: &str, doc: &Value, today: NaiveDate) -> Result<Card, String> {
-    let service = provider.trim_end_matches(" Chart");
+fn money(n: i64, cur: &str) -> String {
+    let sign = if n < 0 { "−" } else { "" };
+    let n = n.unsigned_abs();
+    let precision = exponent(cur);
+    let unit = 10u64.pow(precision as u32);
+    if precision == 0 {
+        format!("{sign}{n} {cur}")
+    } else {
+        format!("{sign}{}.{:0precision$} {cur}", n / unit, n % unit)
+    }
+}
+pub const STORES: [&str; 7] = [
+    "Stripe",
+    "Polar",
+    "Paddle",
+    "Lemon Squeezy",
+    "Dodo Payments",
+    "Shopify",
+    "Gumroad",
+];
+pub fn store(id: &str) -> Option<&'static str> {
+    let name = if id == "Dodo Chart" {
+        "Dodo Payments"
+    } else {
+        id.trim_end_matches(" Chart")
+    };
+    STORES.into_iter().find(|s| *s == name)
+}
+#[derive(Default)]
+pub struct Sales {
+    days: BTreeMap<String, [i64; 30]>,
+    incomplete: bool,
+    notes: Vec<String>,
+}
+fn sum(days: &[i64]) -> Result<i64, String> {
+    days.iter()
+        .try_fold(0i64, |a, b| a.checked_add(*b))
+        .ok_or_else(|| "Сумма за пределами диапазона".into())
+}
+pub fn parse(provider: &str, doc: &Value, today: NaiveDate) -> Result<Sales, String> {
+    let service = store(provider).ok_or("Нет обработчика")?;
     let (list_key, time_key, cur_key) = match service {
         "Stripe" => ("data", "created", "currency"),
         "Polar" => ("items", "created_at", "currency"),
@@ -129,7 +174,7 @@ pub fn summarize(provider: &str, doc: &Value, today: NaiveDate) -> Result<Card, 
                 ) {
                     continue;
                 }
-                decimal(&r["current_subtotal_price"])
+                decimal(r["current_subtotal_price"].as_str().ok_or(invalid)?, &cur)
             }
             "Gumroad" => {
                 if r["refunded"] == true || r["test"] == true {
@@ -144,37 +189,192 @@ pub fn summarize(provider: &str, doc: &Value, today: NaiveDate) -> Result<Card, 
         let a = &mut totals.entry(cur).or_insert([0; 30])[29 - age as usize];
         *a = a.checked_add(n).ok_or("Сумма за пределами диапазона")?;
     }
-    let more = doc["has_more"] == true
-        || doc["meta"]["pagination"]["has_more"] == true
-        || doc["pagination"]["max_page"].as_u64().unwrap_or(1) > 1
-        || doc["links"]["next"].is_string()
-        || doc["next_page_url"].is_string()
-        || list.len() >= 100;
-    let label = if more {
-        "часть данных"
-    } else {
-        "30 дн."
+    let more = match service {
+        "Stripe" => doc["has_more"].as_bool().unwrap_or(list.len() == 100),
+        "Paddle" => doc["meta"]["pagination"]["has_more"]
+            .as_bool()
+            .unwrap_or(list.len() == 30),
+        "Polar" => doc["pagination"]["max_page"].as_u64().unwrap_or(1) > 1,
+        "Lemon Squeezy" => doc["links"]["next"].is_string(),
+        "Gumroad" => doc["next_page_url"].is_string() || doc["next_page_key"].is_string(),
+        _ => list.len() >= 100,
     };
-    let mut card = Card::new(&format!("{service} • {label}"), "Нет продаж");
-    for (i, (currency, days)) in totals.iter().enumerate() {
-        let sum = days
-            .iter()
-            .try_fold(0i64, |a, b| a.checked_add(*b))
-            .ok_or(invalid)?;
-        let value = money(sum, currency);
-        card.rows.push(format!("{label}    {value}"));
-        if i == 0 {
-            card.value = value;
-            card.points = days[16..].iter().map(|n| *n as f32).collect();
+    let mut notes = vec![];
+    if service == "Dodo Payments" {
+        notes.push("Dodo • платежи до возвратов и комиссий.".into());
+    }
+
+    Ok(Sales {
+        days: totals,
+        incomplete: more,
+        notes,
+    })
+}
+pub fn pages(
+    service: &str,
+    date: NaiveDate,
+    mut read: impl FnMut(u8, &str) -> Result<Value, String>,
+) -> Result<Sales, String> {
+    let key = match service {
+        "Polar" | "Dodo Payments" => "items",
+        "Shopify" => "orders",
+        "Gumroad" => "sales",
+        _ => "data",
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut totals = Sales::default();
+    let mut cursor = String::new();
+    for page in 1..=10 {
+        let mut doc = read(page, &cursor)?;
+        let rows = doc[key].as_array_mut().ok_or("Неполные данные")?;
+        let count = rows.len();
+        let id = |item: &Value| {
+            item["id"]
+                .as_str()
+                .or_else(|| item["payment_id"].as_str())
+                .map(str::to_owned)
+                .or_else(|| item["id"].as_u64().map(|n| n.to_string()))
+        };
+        let last = rows.last().and_then(id);
+        rows.retain(|item| id(item).is_none_or(|i| seen.insert(i)));
+        let repeat = count != rows.len();
+        let batch = parse(service, &doc, date)?;
+        totals.incomplete = false;
+        totals.merge(batch)?;
+        if repeat {
+            totals.incomplete = true;
+            break;
+        }
+        if !totals.incomplete || count == 0 {
+            break;
+        }
+        cursor = match service {
+            "Stripe" | "Paddle" => last.unwrap_or_default(),
+            "Gumroad" => doc["next_page_key"].as_str().unwrap_or_default().into(),
+            "Polar" if doc["pagination"]["max_page"].as_u64().unwrap_or(0) <= u64::from(page) => {
+                totals.incomplete = false;
+                break;
+            }
+            "Polar" | "Dodo Payments" | "Lemon Squeezy" => continue,
+            _ => break,
+        };
+        if cursor.is_empty() {
+            break;
         }
     }
-    if more {
-        card.rows
-            .push("Показана первая страница ответа API.".into());
+    totals.notes.dedup();
+    Ok(totals)
+}
+impl Sales {
+    fn merge(&mut self, other: Self) -> Result<(), String> {
+        self.incomplete |= other.incomplete;
+        self.notes.extend(other.notes);
+        for (currency, days) in other.days {
+            for (total, n) in self
+                .days
+                .entry(currency)
+                .or_insert([0; 30])
+                .iter_mut()
+                .zip(days)
+            {
+                *total = total.checked_add(n).ok_or("Сумма за пределами диапазона")?;
+            }
+        }
+        Ok(())
     }
-    if matches!(service, "Dodo" | "Dodo Payments") {
-        card.rows
-            .push("Сумма успешных платежей до возвратов и комиссий.".into());
+    pub fn card(self, id: &str, goal: &str, currency: &str) -> Result<Card, String> {
+        let service = store(id).unwrap_or(id);
+        let week = id.ends_with(" Chart")
+            && matches!(service, "Shopify" | "Lemon Squeezy" | "Gumroad" | "Paddle");
+        let label = if self.incomplete {
+            "часть данных"
+        } else if week {
+            "7 дн."
+        } else {
+            "30 дн."
+        };
+        let mut card = Card::new(&format!("{service} • {label}"), "Нет продаж");
+        let preferred = currency.trim().to_ascii_uppercase();
+        let mut totals: Vec<_> = self.days.iter().collect();
+        totals.sort_by_key(|(cur, _)| **cur != preferred);
+        for (i, (cur, days)) in totals.into_iter().enumerate() {
+            let value = money(sum(&days[if week { 23 } else { 0 }..])?, cur);
+            card.rows.push(format!("{label}    {value}"));
+            if i == 0 {
+                card.value = value;
+                card.points = days[16..].iter().map(|v| *v as f32).collect();
+            }
+        }
+        if !goal.trim().is_empty() && !self.incomplete {
+            if let Some(target) = decimal(goal.trim(), &preferred).filter(|n| *n > 0)
+                && preferred.len() == 3
+                && preferred.bytes().all(|b| b.is_ascii_uppercase())
+            {
+                let days = self.days.get(&preferred).unwrap_or(&[0; 30]);
+                let total = sum(days)?;
+                let pct = 100. * total as f64 / target as f64;
+                let pace = (sum(&days[23..])? as f64 / 7.).round() as i64;
+                card.rows.push(format!(
+                    "Цель на 30 дней    {}    {pct:.1} %",
+                    money(target, &preferred)
+                ));
+                card.rows.push(format!(
+                    "В среднем за последнюю неделю    {} в день",
+                    money(pace, &preferred)
+                ));
+            } else {
+                card.rows.push("Проверьте сумму цели и код валюты.".into());
+            }
+        }
+        if self.incomplete && id != "Total Revenue" {
+            card.rows.push("Получены не все страницы.".into());
+        }
+        card.rows.extend(self.notes);
+        Ok(card)
+    }
+}
+pub fn total(
+    cfg: &crate::Settings,
+    mut read: impl FnMut(&str) -> Result<Sales, String>,
+) -> Result<Card, String> {
+    let mut combined = Sales::default();
+    let mut loaded = 0;
+    for name in STORES {
+        if !cfg.stores.iter().any(|s| s == name) {
+            continue;
+        }
+        match read(name) {
+            Ok(sales) => {
+                let mut detail = vec![];
+                for (cur, days) in &sales.days {
+                    detail.push(money(sum(days)?, cur));
+                }
+                if detail.is_empty() {
+                    detail.push("Нет продаж".into());
+                }
+                combined
+                    .notes
+                    .push(format!("{name}    {}", detail.join(" • ")));
+                if sales.incomplete {
+                    combined
+                        .notes
+                        .push(format!("{name} • получены не все страницы."));
+                }
+                combined.merge(sales)?;
+                loaded += 1;
+            }
+            Err(e) => {
+                combined.notes.push(format!("{name} • {e}"));
+                combined.incomplete = true;
+            }
+        }
+    }
+    if loaded == 0 && combined.notes.is_empty() {
+        return Err("Выберите магазины".into());
+    }
+    let mut card = combined.card("Total Revenue", &cfg.revenue_goal, &cfg.goal_currency)?;
+    if loaded == 0 {
+        card.value = "Нет данных".into();
     }
     Ok(card)
 }
@@ -187,18 +387,112 @@ mod tests {
         let d = "2026-12-01".parse().unwrap();
         let row = |n: i64, c: &str, t: &str, at: &str| json!({"net":n,"currency":c,"reporting_category":t,"created":at});
         let now = "2026-12-01T00:00:00Z";
-        let r=summarize("Stripe Chart",&json!({"data":[row(1250,"usd","charge",now),row(-101,"usd","refund",now),row(-1200,"usd","payout",now),row(45,"jpy","charge",now),row(55,"usd","charge","2026-11-01T12:00:00Z")]}),d).unwrap();
+        let r=parse("Stripe Chart",&json!({"data":[row(1250,"usd","charge",now),row(-101,"usd","refund",now),row(-1200,"usd","payout",now),row(45,"jpy","charge",now),row(55,"usd","charge","2026-11-01T12:00:00Z")]}),d).unwrap().card("Stripe Chart","","").unwrap();
         assert_eq!(r.rows, ["30 дн.    45 JPY", "30 дн.    11.49 USD"]);
         assert_eq!(r.points.len(), 14);
     }
     #[test]
     fn exact_decimals() {
-        assert_eq!(decimal(&json!("2.05")), Some(205));
-        assert_eq!(decimal(&json!("0.005")), None);
+        assert_eq!(decimal("2.05", "USD"), Some(205));
+        assert_eq!(decimal("0.005", "USD"), None);
         assert_eq!(money(-7, "USD"), "−0.07 USD");
     }
     #[test]
+    fn multiple_pages() {
+        let date = "2026-12-01".parse().unwrap();
+        let page = |id: &str, more| json!({"has_more":more,"data":[{"id":id,"currency":"usd","reporting_category":"charge","net":2500,"created":"2026-12-01T12:00:00Z"}]});
+        let data = pages("Stripe", date, |i, cursor| match i {
+            1 => Ok(page("1", true)),
+            2 => {
+                assert_eq!(cursor, "1");
+                Ok(page("2", false))
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert!(!data.incomplete);
+        assert_eq!(data.days["USD"][29], 5000);
+        let duplicate = pages("Stripe", date, |_, _| Ok(page("1", true))).unwrap();
+        assert!(duplicate.incomplete);
+        assert_eq!(duplicate.days["USD"][29], 2500);
+    }
+    #[test]
+    fn rollup() {
+        let d = "2026-12-01".parse().unwrap();
+        let mut cfg = crate::Settings {
+            stores: vec!["Stripe".into(), "Stripe".into(), "Shopify".into()],
+            revenue_goal: "100".into(),
+            ..Default::default()
+        };
+        let stripe = json!({"data":[{"created":"2026-12-01T12:00:00Z","currency":"usd","reporting_category":"charge","net":2500}]});
+        let order = |c: &str, v: &str| json!({"created_at":"2026-11-02T18:00:00Z","currency":c,"financial_status":"paid","current_subtotal_price":v});
+        let shop = json!({"orders":[order("USD","10.05"),order("JPY","600.00")]});
+        let read = |s: &str| match s {
+            "Stripe" => parse(s, &stripe, d),
+            "Shopify" => parse(s, &shop, d),
+            _ => Err("Offline".into()),
+        };
+        let card = total(&cfg, read).unwrap();
+        assert_eq!(card.value, "35.05 USD");
+        assert_eq!(card.points[13], 2500.);
+        assert!(card.rows.iter().any(|s| s.ends_with("600 JPY")));
+        assert!(card.rows.iter().any(|s| s.contains("Цель")));
+        cfg.stores.push("Polar".into());
+        let card = total(&cfg, read).unwrap();
+        assert!(card.title.contains("часть данных"));
+        assert!(!card.rows.iter().any(|s| s.contains("Цель")));
+        assert!(card.rows.iter().any(|s| s.contains("Offline")));
+        assert_eq!(decimal("0.005", "KWD"), Some(5));
+        assert_eq!(decimal("123.1", "JPY"), None);
+        assert_eq!(decimal("2,7", "EUR"), Some(270));
+        assert_eq!(decimal("12345445678901234567890", "USD"), None);
+        assert_eq!(store("Dodo Chart"), Some("Dodo Payments"));
+        assert!(sum(&[i64::MAX, 1]).is_err());
+    }
+    #[test]
+    fn provider_examples() {
+        let now = "2026-12-01T12:30:00Z";
+        let today = "2026-12-01".parse().unwrap();
+        let values = [
+            (
+                "Polar",
+                json!({"items":[{"paid":true,"created_at":now,"currency":"USD","net_amount":900,"refunded_amount":150}]}),
+                "7.50 USD",
+            ),
+            (
+                "Paddle",
+                json!({"data":[{"status":"completed","created_at":now,"currency_code":"USD","details":{"totals":{"earnings":"500"}}}]}),
+                "5.00 USD",
+            ),
+            (
+                "Dodo Chart",
+                json!({"items":[{"status":"succeeded","created_at":now,"currency":"EUR","total_amount":1999}]}),
+                "19.99 EUR",
+            ),
+            (
+                "Gumroad",
+                json!({"sales":[{"price":350,"gumroad_fee":98,"currency":"gbp","created_at":now}]}),
+                "2.52 GBP",
+            ),
+            (
+                "Lemon Squeezy",
+                json!({"data":[{"attributes":{"status":"paid","created_at":now,"currency":"USD","subtotal":495,"discount_total":95}}]}),
+                "4.00 USD",
+            ),
+        ];
+        for (id, doc, value) in values {
+            assert_eq!(
+                parse(id, &doc, today)
+                    .unwrap()
+                    .card(id, "", "")
+                    .unwrap()
+                    .value,
+                value
+            );
+        }
+    }
+    #[test]
     fn reject_missing() {
-        assert!(summarize("Stripe", &json!({"data":[{}]}), Utc::now().date_naive()).is_err());
+        assert!(parse("Stripe", &json!({"data":[{}]}), Utc::now().date_naive()).is_err());
     }
 }
