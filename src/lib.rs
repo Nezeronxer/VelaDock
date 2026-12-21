@@ -13,6 +13,7 @@ pub mod search;
 pub mod storage;
 pub mod timer;
 pub mod usage;
+pub mod wallpaper;
 pub mod wave;
 
 #[cfg(windows)]
@@ -290,6 +291,7 @@ pub struct Settings {
     pub drive: String,
     pub source: BTreeMap<String, String>,
     pub wall_dir: String,
+    pub rotation: wallpaper::Rotation,
     pub default_alert: bool,
     pub whatsapp_notifications: bool,
 }
@@ -365,6 +367,7 @@ impl Default for Settings {
             drive: "C:\\".into(),
             source: BTreeMap::new(),
             wall_dir: String::new(),
+            rotation: Default::default(),
             default_alert: true,
             whatsapp_notifications: false,
         }

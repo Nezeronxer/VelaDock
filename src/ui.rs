@@ -20,6 +20,7 @@ pub struct Dock {
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
     shots: Vec<String>,
+    walls: wallpaper::Gallery,
     hover: Option<(HWND, Instant)>,
     previews: Vec<(HWND, shell::Thumbnail)>,
     preview_time: Instant,
@@ -112,6 +113,7 @@ impl Dock {
         )));
         let mut d = Self {
             popup: Default::default(),
+            walls: Default::default(),
             composed: false,
             animate: shell::animations(),
             light_theme: shell::light_theme(),
@@ -471,6 +473,7 @@ impl Dock {
         self.refresh();
         let time = Local::now();
         self.check_reminders(time);
+        self.wallpaper_tick(time.date_naive());
         let date = time.format("%F").to_string();
         if self.cfg.track && shell::active() && self.last == h {
             let path = shell::exe(h);
@@ -508,7 +511,7 @@ impl Dock {
             "CPU" | "RAM" | "Battery" | "Battery Dots" | "Battery Ring" | "Battery Gauge"
             | "Battery Core" | "Day Number" | "Analog Minimal" | "Now Playing Mini"
             | "Recycle Bin" | "Language" | "Tray" | "Keyboard" | "Notifications"
-            | "Show Desktop" | "Theme Toggle" | "Do Not Disturb" => 1.,
+            | "Show Desktop" | "Theme Toggle" | "Do Not Disturb" | "Wallpaper Gallery" => 1.,
             "Screenshot Capture" => {
                 if self.shots.is_empty() {
                     2.55
@@ -572,6 +575,7 @@ impl Dock {
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
             "widgets" => 1152.,
+            "Wallpaper Gallery" => 1060.,
             "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
             "from" | "to" => 400.,
             "menu" => 310.,
@@ -582,7 +586,7 @@ impl Dock {
     }
     pub fn popup_height(&self) -> f32 {
         match self.page.as_str() {
-            "widgets" => 640.,
+            "widgets" | "Wallpaper Gallery" => 640.,
             "from" | "to" => 416.,
             "Audio Output" | "Microphone" => 425.,
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
@@ -618,6 +622,7 @@ impl Dock {
         self.anchor = None;
         self.launch.drag = None;
         self.launch.docs.clear();
+        self.stop_previews();
         self.launch.pending.clear();
         self.smart.listening = None;
         self.token.clear();
@@ -632,6 +637,7 @@ impl Dock {
     }
     fn go(&mut self, id: &str) {
         self.launch.pending.clear();
+        self.stop_previews();
         self.page = if self.page == id {
             String::new()
         } else {
@@ -642,6 +648,9 @@ impl Dock {
         self.client_secret.clear();
         self.edit.clear();
         self.err.clear();
+        if self.page == "Wallpaper Gallery" {
+            self.wallpaper_open();
+        }
         if id == "Quick Toggles" {
             self.updating = Some(radio::start(self.radio_tab, radio::Action::Read));
         }
@@ -885,6 +894,7 @@ impl Dock {
                             ui.heading(match page.as_str() {
                                 "settings" => "Настройки",
                                 "profiles" => "Профили",
+                                "Wallpaper Gallery" => "Обои",
                                 "switch" => "Открытые окна",
                                 "stack" => stem(&self.launch.stack),
                                 "group" => "Группа приложений",
@@ -901,6 +911,10 @@ impl Dock {
                             });
                         });
                         u.separator();
+                        if page == "Wallpaper Gallery" {
+                            self.wallpapers(&mut u);
+                            return;
+                        }
                         ScrollArea::vertical().id_salt(&page).show(&mut u, |ui| {
                             if !self.err.is_empty() {
                                 ui.colored_label(Color32::LIGHT_RED, &self.err);
@@ -2363,7 +2377,7 @@ impl Dock {
                 self.updating.is_some(),
                 accent,
             ),
-            "Wallpaper Gallery" => label("Обои", "Галерея"),
+            "Wallpaper Gallery" => self.wallpaper_tile(ui, r),
             _ => {
                 if let Some(data) = self.feeds.values.get(id) {
                     if let Some(w) = &data.weather {
@@ -2666,8 +2680,9 @@ impl Dock {
                     shell::open("ms-settings:privacy-microphone");
                 }
             }
-            "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands"
-            | "Wallpaper Gallery" => self.files(ui, id),
+            "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands" => {
+                self.files(ui, id)
+            }
             "Audio Output" | "Microphone" => self.mixer_panel(ui),
             "Brightness" => {
                 if let Some(mut v) = self.brightness.value {
@@ -2830,6 +2845,7 @@ mod reminders;
 mod search;
 mod system;
 mod tiles;
+mod wallpaper;
 mod weather;
 const BLUE: Color32 = rgb(10, 132, 255);
 const GREEN: Color32 = rgb(33, 194, 102);

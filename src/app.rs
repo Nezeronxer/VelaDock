@@ -204,7 +204,10 @@ impl View {
         } else {
             0
         };
-        let anchor = if matches!(dock.page.as_str(), "widgets" | "settings") {
+        let anchor = if matches!(
+            dock.page.as_str(),
+            "widgets" | "settings" | "Wallpaper Gallery"
+        ) {
             None
         } else {
             dock.anchor.map(|x| (x * scale).round() as i32)

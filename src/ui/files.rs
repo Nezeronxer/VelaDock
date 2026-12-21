@@ -431,7 +431,7 @@ impl Dock {
                 }
             }
             "Search" | "Commands" => self.search(ui, id),
-            _ => self.wallpapers(ui),
+            _ => {}
         }
     }
     pub(super) fn search_field(&mut self, ui: &mut Ui, command: bool, rect: Option<Rect>) {
@@ -527,60 +527,5 @@ impl Dock {
         if let Some(k) = remove {
             self.cfg.commands.remove(&k);
         }
-    }
-    fn wallpapers(&mut self, ui: &mut Ui) {
-        if self.cfg.wall_dir.is_empty() {
-            self.cfg.wall_dir = env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())
-                + r"\Web\Wallpaper\Windows";
-        }
-        ui.label("Папка с изображениями");
-        ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut self.cfg.wall_dir);
-            browse(ui, self.hwnd, &mut self.cfg.wall_dir, &mut self.err, true);
-        });
-        if !shell::local_path(&self.cfg.wall_dir) {
-            ui.weak("Выберите локальную папку.");
-            return;
-        }
-        ui.horizontal_wrapped(|u| {
-            for item in fs::read_dir(&self.cfg.wall_dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .take(120)
-            {
-                let path = item.path();
-                if !matches!(
-                    path.extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .as_str(),
-                    "jpg" | "png" | "bmp" | "jpeg"
-                ) {
-                    continue;
-                }
-                let name = path.to_string_lossy().to_string();
-                let preview = self.icons.get(u.ctx(), &name, true);
-                if let Some(im) = preview
-                    && u.add(Button::image((im.id(), im.size_vec2())))
-                        .on_hover_text(stem(&name))
-                        .clicked()
-                {
-                    use windows::{Win32::UI::WindowsAndMessaging::*, core::HSTRING};
-                    let s = HSTRING::from(name);
-                    if let Err(e) = unsafe {
-                        SystemParametersInfoW(
-                            SPI_SETDESKWALLPAPER,
-                            0,
-                            Some(s.as_ptr() as _),
-                            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-                        )
-                    } {
-                        self.err = e.to_string();
-                    }
-                }
-            }
-        });
     }
 }

@@ -208,7 +208,7 @@ mod vm {
                 "Screenshot Capture",
                 "Audio Output",
             ],
-            "launch" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
+            "launch" | "zoomed" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
             "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
             "controls" | "small" | "large" => &[
                 "Theme Toggle",
@@ -344,6 +344,15 @@ mod vm {
                 "Now Playing Mini",
                 "Now Playing Bar",
             ],
+            "walls" => &[
+                "Wallpaper Gallery",
+                "Clock",
+                "RAM",
+                "CPU",
+                "Audio Output",
+                "Notes",
+                "Timer",
+            ],
             "files" => &[
                 "Recently Opened",
                 "Screenshot Capture",
@@ -411,7 +420,11 @@ mod vm {
             cfg.apps.windows_pins = false;
             cfg.pins.push(r"C:\Windows\System32\notepad.exe".into());
         }
-        if preset == "launch" {
+        if matches!(preset, "launch" | "zoomed") {
+            if preset == "zoomed" {
+                cfg.theme = 1;
+                cfg.apps.zoom = 200;
+            }
             let data = folder.join("Sample");
             fs::create_dir(&data)?;
             fs::write(data.join("Disposable-Only.txt"), "VelaDock")?;
@@ -421,7 +434,11 @@ mod vm {
             cfg.pins = [
                 r"C:\Windows\System32\notepad.exe",
                 r"C:\Windows\System32\charmap.exe",
-                r"C:\Windows\System32\mspaint.exe",
+                if std::path::Path::new(r"C:\Windows\System32\mspaint.exe").is_file() {
+                    r"C:\Windows\System32\mspaint.exe"
+                } else {
+                    r"C:\Windows\System32\Taskmgr.exe"
+                },
             ]
             .map(String::from)
             .to_vec();
@@ -549,7 +566,7 @@ mod vm {
             .env("LOCALAPPDATA", &folder)
             .status()?;
         if !status.success() || folder.join("VelaDock").join("failure.log").exists() {
-            return Err("Sample failed".into());
+            return Err(format!("Sample failed: {status}").into());
         }
         fs::remove_dir_all(folder)?;
         Ok(())

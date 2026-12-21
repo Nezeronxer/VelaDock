@@ -139,8 +139,9 @@ fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result
         let n = body.map_or(0, |s| s.len() as u32);
         WinHttpSendRequest(
             req.0,
-            Some(&headers),
-            body.map(|s| s.as_ptr().cast()),
+            // An empty Rust slice still has a non-null dangling address. WinHTTP needs NULL.
+            (!headers.is_empty()).then_some(headers.as_slice()),
+            body.filter(|s| !s.is_empty()).map(|s| s.as_ptr().cast()),
             n,
             n,
             0,
@@ -160,6 +161,11 @@ fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result
         if status != 200 {
             return Err(format!("HTTP {status}"));
         }
+        let limit = if host == "w.wallhaven.cc" {
+            24 << 20
+        } else {
+            4 << 20
+        };
         let mut data = Vec::new();
         loop {
             let mut b = [0u8; 16384];
@@ -168,7 +174,7 @@ fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result
             if len == 0 {
                 break;
             }
-            if data.len() + len as usize > 4 * 1024 * 1024 {
+            if data.len() + len as usize > limit {
                 return Err("Ответ слишком большой".into());
             }
             data.extend_from_slice(&b[..len as usize]);
@@ -187,6 +193,31 @@ fn bearer(host: &str, path: &str, id: &str) -> Result<Value> {
         None,
     )
 }
+pub fn wallpapers(collection: usize, page: u16) -> Result<Vec<veladock::wallpaper::Item>> {
+    let path = veladock::wallpaper::query(collection, page).ok_or("Нет такой подборки")?;
+    let auth = stored("Wallhaven")
+        .map(|key| format!("X-API-Key: {key}\r\n"))
+        .unwrap_or_default();
+    let doc = request("wallhaven.cc", &path, &auth, None)?;
+    Ok(veladock::wallpaper::pictures(&doc))
+}
+
+pub fn wallpaper_file(item: &veladock::wallpaper::Item, preview: bool) -> Result<Vec<u8>> {
+    let veladock::wallpaper::Item::Web { id, extension } = item else {
+        return Err("Нужна сетевая подборка".into());
+    };
+    let prefix = id.get(..2).ok_or("Неизвестная фотография")?;
+    let (host, path) = if preview {
+        ("th.wallhaven.cc", format!("/lg/{prefix}/{id}.jpg"))
+    } else {
+        (
+            "w.wallhaven.cc",
+            format!("/full/{prefix}/wallhaven-{id}.{extension}"),
+        )
+    };
+    download(host, &path, "Accept: image/jpeg, image/png\r\n", None)
+}
+
 pub fn answer(question: String) -> Receiver<Result<String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
