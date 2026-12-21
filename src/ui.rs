@@ -55,7 +55,7 @@ pub struct Dock {
     pub raised: [f32; 3],
     app_menu: Option<(String, Option<HWND>, bool)>,
     recent_window: HWND,
-    icons: HashMap<String, Option<TextureHandle>>,
+    icons: files::Images,
     since: Instant,
     now: u64,
     last_save: u64,
@@ -146,7 +146,7 @@ impl Dock {
             raised: [0.; 3],
             app_menu: None,
             recent_window: HWND::default(),
-            icons: HashMap::new(),
+            icons: files::Images::new(),
             since: Instant::now(),
             now: 0,
             last_save: 0,
@@ -2228,10 +2228,7 @@ impl Dock {
             "Recently Opened" => {
                 text(ui, pos2(r.left() + 16. * s, c.y), "↶", 20. * s, sub);
                 for (i, (path, _)) in self.cfg.recent.iter().take(4).enumerate() {
-                    if let Some(icon) = self.icons.entry(path.clone()).or_insert_with(|| {
-                        shell::icon(path)
-                            .map(|im| ui.ctx().load_texture(path, im, TextureOptions::LINEAR))
-                    }) {
+                    if let Some(icon) = self.icons.get(ui.ctx(), path, false) {
                         let rect = Rect::from_center_size(
                             pos2(r.left() + (46. + 33. * i as f32) * s, c.y),
                             Vec2::splat(25. * s),
@@ -2314,11 +2311,7 @@ impl Dock {
                     text(ui, at + vec2(0., 15. * s), title, 9. * s, fg);
                 }
                 for (i, name) in self.shots.iter().enumerate() {
-                    if let Some(tex) = self
-                        .icons
-                        .entry(name.clone())
-                        .or_insert_with(|| files::thumbnail(ui.ctx(), name))
-                    {
+                    if let Some(tex) = self.icons.get(ui.ctx(), name, true) {
                         let pt = pos2(r.left() + w * (4.5 + i as f32), c.y);
                         p.image(
                             tex.id(),

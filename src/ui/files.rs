@@ -27,17 +27,89 @@ pub(super) fn browse(
         }
     }
 }
-pub(super) fn thumbnail(ctx: &Context, name: &str) -> Option<TextureHandle> {
+fn thumbnail(name: &str) -> Option<ColorImage> {
     let mut reader = image::ImageReader::open(name).ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(128 << 20);
     reader.limits(limits);
     let thumb = reader.decode().ok()?.thumbnail(144, 88).to_rgba8();
-    Some(ctx.load_texture(
-        name,
-        ColorImage::from_rgba_unmultiplied([thumb.width() as _, thumb.height() as _], &thumb),
-        TextureOptions::LINEAR,
+    Some(ColorImage::from_rgba_unmultiplied(
+        [thumb.width() as _, thumb.height() as _],
+        &thumb,
     ))
+}
+
+pub(super) struct Images {
+    requests: std::sync::mpsc::SyncSender<(String, bool)>,
+    results: Receiver<(String, bool, Option<ColorImage>)>,
+    cache: [HashMap<String, Option<TextureHandle>>; 2],
+    pending: usize,
+}
+
+impl Images {
+    pub(super) fn new() -> Self {
+        use std::sync::mpsc::*;
+        use windows::Win32::System::Com::*;
+        let (requests, jobs) = sync_channel::<(String, bool)>(128);
+        let (send, results) = sync_channel(16);
+        std::thread::spawn(move || {
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            for (name, image) in jobs {
+                let value = if image && !shell::local_path(&name) {
+                    None
+                } else if image {
+                    thumbnail(&name)
+                } else {
+                    shell::icon(&name)
+                };
+                if send.send((name, image, value)).is_err() {
+                    break;
+                }
+            }
+            if com {
+                unsafe { CoUninitialize() };
+            }
+        });
+        Self {
+            requests,
+            results,
+            cache: Default::default(),
+            pending: 0,
+        }
+    }
+    pub(super) fn set_custom(&mut self, ctx: &Context, name: &str) -> bool {
+        if let Some(im) = thumbnail(name) {
+            self.cache[1].insert(
+                name.to_owned(),
+                Some(ctx.load_texture(name, im, TextureOptions::LINEAR)),
+            );
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn get(&mut self, ctx: &Context, name: &str, image: bool) -> Option<&TextureHandle> {
+        while let Ok((file, kind, raw)) = self.results.try_recv() {
+            self.pending -= 1;
+            if let Some(slot) = self.cache[kind as usize].get_mut(&file)
+                && slot.is_none()
+            {
+                *slot = raw.map(|rgba| ctx.load_texture(file, rgba, TextureOptions::LINEAR));
+            }
+        }
+        let cache = &mut self.cache[image as usize];
+        if !cache.contains_key(name) && self.requests.try_send((name.to_owned(), image)).is_ok() {
+            self.pending += 1;
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(name.to_owned(), None);
+        }
+        if self.pending != 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        cache.get(name)?.as_ref()
+    }
 }
 
 pub(super) fn installed() -> Vec<String> {
@@ -240,10 +312,7 @@ impl Dock {
                 for (i, (path, ts)) in self.cfg.recent.iter().enumerate() {
                     let age = (Local::now().timestamp() - ts).max(0) / 60;
                     ui.horizontal(|ui| {
-                        if let Some(icon) = self.icons.entry(path.clone()).or_insert_with(|| {
-                            shell::icon(path)
-                                .map(|im| ui.ctx().load_texture(path, im, TextureOptions::LINEAR))
-                        }) {
+                        if let Some(icon) = self.icons.get(ui.ctx(), path, false) {
                             ui.image((icon.id(), Vec2::splat(24.)));
                         }
                         if ui.button(stem(path)).clicked() {
@@ -492,10 +561,7 @@ impl Dock {
                     continue;
                 }
                 let name = path.to_string_lossy().to_string();
-                let preview = self
-                    .icons
-                    .entry(name.clone())
-                    .or_insert_with(|| thumbnail(u.ctx(), &name));
+                let preview = self.icons.get(u.ctx(), &name, true);
                 if let Some(im) = preview
                     && u.add(Button::image((im.id(), im.size_vec2())))
                         .on_hover_text(stem(&name))

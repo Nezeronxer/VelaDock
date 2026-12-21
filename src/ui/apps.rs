@@ -32,12 +32,7 @@ impl Dock {
         if image.is_empty() {
             return false;
         }
-        let icon = self.icons.entry(image.into()).or_insert_with(|| {
-            if image != target && shell::local_path(image) {
-                return files::thumbnail(u.ctx(), image);
-            }
-            shell::icon(image).map(|img| u.ctx().load_texture(image, img, TextureOptions::LINEAR))
-        });
+        let icon = self.icons.get(u.ctx(), image, image != target);
         if let Some(icon) = icon {
             let dim = icon.size_vec2();
             let size = dim * (r.width() / dim.x).min(r.height() / dim.y);
@@ -646,8 +641,7 @@ impl Dock {
         {
             match shell::choose(self.hwnd, false) {
                 Ok(Some(path)) if shell::local_path(&path) => {
-                    if let Some(icon) = files::thumbnail(u.ctx(), &path) {
-                        self.icons.insert(path.clone(), Some(icon));
+                    if self.icons.set_custom(u.ctx(), &path) {
                         self.cfg.apps.icons.insert(target.into(), path);
                         self.save();
                     } else {

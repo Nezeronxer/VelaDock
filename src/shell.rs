@@ -523,6 +523,11 @@ pub fn link_target(path: &str) -> Option<String> {
     }
 }
 pub fn local_path(path: &str) -> bool {
+    // Removable, fixed or RAM. Keep read-only optical drives out of file actions.
+    matches!(drive_type(path), 2 | 3 | 6)
+}
+
+fn drive_type(path: &str) -> u32 {
     let b = path.as_bytes();
     if b.len() < 3
         || !b[0].is_ascii_alphabetic()
@@ -530,13 +535,99 @@ pub fn local_path(path: &str) -> bool {
         || !matches!(b[2], b'\\' | b'/')
         || path.contains('\0')
     {
-        return false;
+        return 0;
     }
     let root = format!("{}:\\", b[0] as char);
-    // Win32 drive types 2, 3 and 6 are removable, fixed and RAM disks.
-    matches!(unsafe { GetDriveTypeW(&HSTRING::from(root)) }, 2 | 3 | 6)
+    unsafe { GetDriveTypeW(&HSTRING::from(root)) }
 }
+// The Shell can load icon providers from disk. Use only from the image worker.
 pub fn icon(path: &str) -> Option<egui::ColorImage> {
+    if !matches!(drive_type(path), 2 | 3 | 5 | 6) {
+        return None;
+    }
+    unsafe {
+        let item: Result<IShellItemImageFactory> =
+            SHCreateItemFromParsingName(&HSTRING::from(path), None);
+        if let Ok(item) = item
+            && let Ok(bmp) = item.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY)
+        {
+            let image = read_bitmap(bmp);
+            let _ = DeleteObject(bmp.into());
+            if image.is_some() {
+                return image;
+            }
+        }
+    }
+    small_icon(path)
+}
+
+fn read_bitmap(bmp: HBITMAP) -> Option<egui::ColorImage> {
+    let mut meta = BITMAP::default();
+    if unsafe {
+        GetObjectW(
+            bmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some(ptr::from_mut(&mut meta).cast()),
+        )
+    } == 0
+    {
+        return None;
+    }
+    let (w, h) = (meta.bmWidth, meta.bmHeight);
+    if !(1..=256).contains(&w) || !(1..=256).contains(&h) {
+        return None;
+    }
+    let mut bytes = vec![0u8; (w * h * 4) as usize];
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as _,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let got = unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let lines = GetDIBits(
+            dc,
+            bmp,
+            0,
+            h as _,
+            Some(bytes.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(dc);
+        lines
+    };
+    if got != h || bytes.as_chunks::<4>().0.iter().all(|b| b[3] == 0) {
+        return None;
+    }
+    for b in bytes.as_chunks_mut::<4>().0 {
+        b.swap(0, 2);
+    }
+    // Some extractors leave straight RGB channels, including white in transparent pixels.
+    let image = if bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|[r, g, b, a]| r.max(g).max(b) > a)
+    {
+        egui::ColorImage::from_rgba_unmultiplied
+    } else {
+        egui::ColorImage::from_rgba_premultiplied
+    };
+    Some(image([w as _, h as _], &bytes))
+}
+
+fn small_icon(path: &str) -> Option<egui::ColorImage> {
     unsafe {
         let mut info = SHFILEINFOW::default();
         if SHGetFileInfoW(
