@@ -15,6 +15,8 @@ use windows::{
     Win32::{Networking::WinHttp::*, Security::Credentials::*},
     core::{HSTRING, PWSTR},
 };
+pub mod auth;
+static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 type Result<T> = std::result::Result<T, String>;
 
 struct Handle(*mut c_void);
@@ -43,9 +45,26 @@ fn token_name(id: &str) -> HSTRING {
     ))
 }
 pub fn save_key(id: &str, key: &str) -> windows::core::Result<()> {
+    let _guard = CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner());
+    write_key(id, key)
+}
+fn write_key(id: &str, key: &str) -> windows::core::Result<()> {
+    if key.len() > 2560 || key.chars().any(char::is_control) {
+        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
     let name = token_name(id);
     if key.is_empty() {
-        return unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) };
+        return match unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) } {
+            Err(e)
+                if e.code()
+                    == windows::core::HRESULT::from_win32(
+                        windows::Win32::Foundation::ERROR_NOT_FOUND.0,
+                    ) =>
+            {
+                Ok(())
+            }
+            result => result,
+        };
     }
     let mut bytes = key.as_bytes().to_vec();
     let item = CREDENTIALW {
@@ -59,6 +78,9 @@ pub fn save_key(id: &str, key: &str) -> windows::core::Result<()> {
     unsafe { CredWriteW(&item, 0) }
 }
 fn key(id: &str) -> Result<String> {
+    auth::access(id, stored(id)?)
+}
+fn stored(id: &str) -> Result<String> {
     unsafe {
         let mut p = ptr::null_mut();
         CredReadW(&token_name(id), CRED_TYPE_GENERIC, None, &mut p).map_err(|_| "Нужен ключ")?;

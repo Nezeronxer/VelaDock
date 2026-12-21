@@ -77,6 +77,57 @@ const FX_CODES: [&str; 12] = [
     "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "TRY", "RUB", "AED", "PLN", "KZT", "UZS",
 ];
 impl Dock {
+    pub(super) fn poll_login(&mut self) {
+        let Some(login) = &self.login else { return };
+        let Some(result) = login.finish() else { return };
+        let name = login.service.clone();
+        self.login = None;
+        match result {
+            Ok(()) => {
+                let id = if let Some(i) = net::CALENDARS.iter().position(|s| s == &name) {
+                    self.cfg.calendars[i] = true;
+                    "Calendar"
+                } else {
+                    &name
+                };
+                self.feeds.refresh(id);
+                self.err.clear();
+                self.save();
+                self.alarm = format!("{} подключён", name);
+            }
+            Err(e) => {
+                self.err = e.clone();
+                self.alarm = short(&e, 23);
+            }
+        }
+        self.alarm_until = self.now + 6;
+    }
+    pub(super) fn sign_in(&mut self, u: &mut Ui, service: &str) {
+        if let Some(login) = &self.login {
+            u.label(format!("Ожидается вход в {} через браузер.", login.service));
+            if u.button("Отменить вход").clicked() {
+                self.login = None;
+            }
+            return;
+        }
+        let microsoft = service == veladock::oauth::OUTLOOK;
+        u.push_id(("auth",service),|u|u.collapsing(if microsoft{"Войти через Microsoft"}else{"Войти через Google"},|u|{
+            u.label(if microsoft{"Укажите ID настольного приложения с адресом возврата http://localhost/ и разрешением Calendars.Read."}
+                else if service=="Gmail"{"Приложение Google для компьютера. Запрашивается доступ к ярлыкам Gmail. VelaDock читает счётчик папки «Входящие»."}
+                else{"Укажите данные настольного приложения в Google Cloud. Запрашивается доступ для чтения."});
+            u.add(TextEdit::singleline(&mut self.client).hint_text("Client ID"));
+            if !microsoft{
+                u.add(TextEdit::singleline(&mut self.client_secret).password(true).hint_text("Client secret"));
+            }
+            u.weak("Параметры входа хранятся в диспетчере учётных данных Windows. Отключение удаляет локальные данные входа.");
+            if u.add_enabled(!self.client.trim().is_empty(),Button::new("Открыть браузер")).clicked(){
+                match net::auth::Login::start(service,self.client.trim(),self.client_secret.trim()){
+                    Ok(login)=>{self.login=Some(login);self.client_secret.clear();self.err.clear();}
+                    Err(e)=>self.err=e,
+                }
+            }
+        }));
+    }
     pub(super) fn fx_inline(&mut self, ui: &mut Ui, r: Rect) {
         let Some(c) = self.feeds.values.get("Currency") else {
             return;
@@ -420,6 +471,9 @@ impl Dock {
             }
             _ => {}
         }
+        if veladock::oauth::scope(id).is_some() {
+            self.sign_in(u, id);
+        }
         let name = veladock::revenue::store(id).unwrap_or(id);
         let input = self.cfg.source.entry(name.into()).or_default();
         u.label(match id {
@@ -446,6 +500,9 @@ impl Dock {
             );
             u.small("Ключ сохраняется в диспетчере учётных данных Windows.");
             if u.button("Отключить").clicked() {
+                if self.login.as_ref().is_some_and(|l| l.service == id) {
+                    self.login = None;
+                }
                 if let Err(e) = net::save_key(id, "") {
                     self.err = e.to_string();
                     return;
@@ -461,6 +518,9 @@ impl Dock {
             {
                 self.err = e.to_string();
                 return;
+            }
+            if !self.token.is_empty() && self.login.as_ref().is_some_and(|l| l.service == id) {
+                self.login = None;
             }
             self.token.clear();
             self.err.clear();

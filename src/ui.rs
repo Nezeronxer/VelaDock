@@ -72,6 +72,9 @@ pub struct Dock {
     radios: radio::State,
     updating: Option<Receiver<Result<radio::State, String>>>,
     token: String,
+    client: String,
+    client_secret: String,
+    login: Option<net::auth::Login>,
     context: String,
     drag: Option<String>,
     offset: f32,
@@ -142,6 +145,9 @@ impl Dock {
             radios: Default::default(),
             updating: None,
             token: String::new(),
+            client: String::new(),
+            client_secret: String::new(),
+            login: None,
             context: String::new(),
             drag: None,
             offset: 0.,
@@ -333,6 +339,7 @@ impl Dock {
             return elapsed;
         }
         self.now = now;
+        self.poll_login();
         if now >= self.alarm_until {
             self.alarm.clear();
         }
@@ -456,6 +463,8 @@ impl Dock {
     }
     pub fn dismiss(&mut self) {
         self.token.clear();
+        self.client.clear();
+        self.client_secret.clear();
         self.hover = None;
         self.drag = None;
         if !self.page.is_empty() {
@@ -470,6 +479,8 @@ impl Dock {
             id.to_owned()
         };
         self.token.clear();
+        self.client.clear();
+        self.client_secret.clear();
         self.edit.clear();
         self.err.clear();
         if id == "Quick Toggles" {

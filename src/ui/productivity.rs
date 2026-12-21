@@ -562,6 +562,8 @@ impl Dock {
                     .changed()
                 {
                     self.token.clear();
+                    self.client.clear();
+                    self.client_secret.clear();
                 }
             }
         });
@@ -571,6 +573,7 @@ impl Dock {
                 .hint_text("Токен OAuth для чтения событий"),
         );
         let service = net::CALENDARS[self.calendar_service];
+        self.sign_in(u, service);
         let mut refresh = false;
         u.horizontal(|u| {
             if u.add_enabled(!self.token.trim().is_empty(), Button::new("Подключить"))
@@ -579,6 +582,9 @@ impl Dock {
                 match net::save_key(service, self.token.trim()) {
                     Ok(()) => {
                         self.cfg.calendars[self.calendar_service] = true;
+                        if self.login.as_ref().is_some_and(|l| l.service == service) {
+                            self.login = None;
+                        }
                         refresh = true;
                     }
                     Err(e) => self.err = e.to_string(),
@@ -587,6 +593,9 @@ impl Dock {
             if self.cfg.calendars[self.calendar_service] && u.button("Отключить").clicked()
             {
                 self.cfg.calendars[self.calendar_service] = false;
+                if self.login.as_ref().is_some_and(|l| l.service == service) {
+                    self.login = None;
+                }
                 if let Err(e) = net::save_key(service, "") {
                     self.err = e.to_string();
                 }

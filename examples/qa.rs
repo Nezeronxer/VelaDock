@@ -155,6 +155,14 @@ mod vm {
                 "Day Number",
                 "Date",
             ],
+            "providers" => &[
+                "Gmail",
+                "GitHub",
+                "Search Console",
+                "Calendar",
+                "WhatsApp",
+                "YouTube",
+            ],
             "weather" => &[
                 "Weather",
                 "Hourly",

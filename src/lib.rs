@@ -2,6 +2,7 @@ pub mod activity;
 pub mod agenda;
 pub mod feeds;
 pub mod launcher;
+pub mod oauth;
 #[cfg(any(windows, test))]
 pub mod opencode;
 pub mod revenue;
