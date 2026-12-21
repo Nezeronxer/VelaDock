@@ -267,7 +267,12 @@ impl ApplicationHandler for Runner {
             // egui-winit marks RedrawRequested itself as repaintable. Rendering schedules its own deadline.
             WindowEvent::RedrawRequested => return f.render(el),
             WindowEvent::DroppedFile(path) => f.dock.pin(path.to_string_lossy().into_owned()),
-            WindowEvent::Focused(false) if f.dock.page != "preview" => f.dock.dismiss(),
+            WindowEvent::Focused(false)
+                if f.dock.page != "preview"
+                    && shell::pid(shell::foreground()) != std::process::id() =>
+            {
+                f.dock.dismiss()
+            }
             _ => {}
         }
         if response.repaint {

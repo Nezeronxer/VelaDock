@@ -25,6 +25,32 @@ pub fn hwnd(w: &Window) -> HWND {
 pub fn home() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("VelaDock")
 }
+pub fn choose(owner: HWND, folder: bool) -> Result<Option<String>> {
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let mut flags =
+            dialog.GetOptions()? | FOS_DONTADDTORECENT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+        flags |= if folder {
+            FOS_PICKFOLDERS
+        } else {
+            FOS_FILEMUSTEXIST
+        };
+        dialog.SetOptions(flags)?;
+        if let Err(e) = dialog.Show(Some(owner)) {
+            return if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                Ok(None)
+            } else {
+                Err(e)
+            };
+        }
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(Some(text?))
+    }
+}
 pub fn open(target: &str) -> bool {
     if target.is_empty() || target.contains('\0') {
         return false;

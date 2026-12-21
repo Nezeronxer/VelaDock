@@ -15,14 +15,18 @@ fn sky(p: &Painter, at: Pos2, radius: f32, code: u8, day: bool) {
         }
         p.circle_filled(sun, radius * 0.58, SUN);
     } else {
-        let path = (0..=16)
-            .map(|n| {
-                let angle = (-0.5 + n as f32 / 16. * 1.5) * std::f32::consts::PI;
-                sun + Vec2::angled(angle + 0.65) * radius * 0.56
-            })
-            .collect();
-        p.add(Shape::line(path, Stroke::new(radius * 0.43, SUN)));
-        p.circle_filled(sun + vec2(0.54, -0.47) * radius, radius * 0.13, SUN);
+        // A curved crescent narrows at the tips.
+        for n in 0..=20 {
+            let t = n as f32 / 20.;
+            let point =
+                sun + Vec2::angled((0.01 + t * 1.42) * std::f32::consts::PI) * radius * 0.54;
+            p.circle_filled(
+                point,
+                radius * (0.045 + 0.29 * (t * std::f32::consts::PI).sin()),
+                SUN,
+            );
+        }
+        p.circle_filled(sun + vec2(0.37, -0.48) * radius, radius * 0.13, SUN);
     }
     if cloud {
         let color = if code <= 2 {

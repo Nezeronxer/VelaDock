@@ -551,7 +551,10 @@ impl Dock {
             }
         }
         u.label("Локальный файл .ics • iCloud или другой календарь");
-        u.add(TextEdit::singleline(&mut self.cfg.ics).desired_width(f32::INFINITY));
+        u.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.cfg.ics);
+            files::browse(ui, self.hwnd, &mut self.cfg.ics, &mut self.err, false);
+        });
         u.small("Повторяющиеся события файла отображаются только в дату начала.");
         u.horizontal(|u| {
             for (i, label) in net::CALENDARS.iter().enumerate() {

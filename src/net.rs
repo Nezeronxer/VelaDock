@@ -322,6 +322,10 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     if let Some(name) = revenue::store(id) {
         return sales(name, opt)?.card(id, "", "");
     }
+    if id == "ChatGPT Usage" && crate::shell::local_path(opt) && std::path::Path::new(opt).is_dir()
+    {
+        return veladock::usage::codex_folder(std::path::Path::new(opt));
+    }
     if id == "ChatGPT Usage" && lower.ends_with(".jsonl") {
         if !crate::shell::local_path(opt) {
             return Err("Укажите локальный файл Codex".into());
@@ -339,20 +343,13 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     }
     if id == "AI Limits" {
         let mut card = Card::new("AI Limits", "");
-        for (i, service) in cfg.ai.iter().enumerate() {
+        for service in &cfg.ai {
             if !veladock::usage::SOURCES.contains(&service.as_str()) {
                 return Err("Выберите два сервиса".into());
             }
             let result = get(service, cfg).unwrap_or_else(|e| Card::new(service, e));
             let name = service.split_whitespace().next().unwrap_or(service);
-            let text = format!("{name}   {}", result.value);
-            if i == 0 {
-                card.title = text.clone();
-            } else {
-                card.value = text.clone();
-            }
-            card.rows.push(text);
-            card.rows.extend(result.rows);
+            veladock::usage::combined(&mut card, name, result);
         }
         return Ok(card);
     }
@@ -686,7 +683,8 @@ impl Feeds {
                 name.clone(),
                 now + Duration::from_secs(if id == "WhatsApp" {
                     5
-                } else if (veladock::usage::SOURCES.contains(&id.as_str()) && id != "GLM Usage")
+                } else if id == "AI Limits" && !cfg.ai.iter().any(|x| x == "GLM Usage")
+                    || (veladock::usage::SOURCES.contains(&id.as_str()) && id != "GLM Usage")
                     || cfg.source.get(id).is_some_and(|s| s.ends_with(".json"))
                 {
                     15

@@ -171,6 +171,13 @@ mod vm {
                 "GitHub Activity",
                 "LeetCode Stats",
             ],
+            "limits" => &[
+                "AI Limits",
+                "ChatGPT Usage",
+                "Claude Plan Usage",
+                "Gemini Usage",
+                "Grok Usage",
+            ],
             "sales" => &["Total Revenue", "Stripe Chart", "Shopify", "Gumroad Chart"],
             "apps" => &[
                 "Audio Output",
@@ -261,7 +268,32 @@ mod vm {
         }
         d.rounds = 2;
         d.rounds_at = vec![600, 655];
-        if preset == "sales" {
+        if preset == "limits" {
+            use serde_json::json;
+            let t = now.timestamp();
+            let claude = json!({"rate_limits":{"five_hour":{"used_percentage":41,"resets_at":t+8040},"seven_day":{"used_percentage":17,"resets_at":t+148000}},"model":{"display_name":"Sample"}});
+            for (id, doc) in [
+                (
+                    "ChatGPT Usage",
+                    json!({"primary":{"used_percent":34,"resets_at":t+9000},"secondary":{"used_percent":21,"resets_at":t+217000}}),
+                ),
+                ("Claude Usage", claude.clone()),
+                ("Claude Plan Usage", claude),
+                (
+                    "Gemini Usage",
+                    json!({"buckets":[{"modelId":"Pro","remainingFraction":0.05,"resetTime":t+7300},{"modelId":"Flash","remainingFraction":0.83,"resetTime":t+38900}]}),
+                ),
+                (
+                    "Grok Usage",
+                    json!({"remainingQueries":10,"maxQueries":50,"resetTime":t+4190}),
+                ),
+            ] {
+                let path = folder.join(format!("{id}.json"));
+                fs::write(&path, serde_json::to_vec(&doc)?)?;
+                cfg.source
+                    .insert(id.into(), path.to_string_lossy().into_owned());
+            }
+        } else if preset == "sales" {
             use serde_json::json;
             let date = chrono::Utc::now().to_rfc3339();
             for (name, doc) in [

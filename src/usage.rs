@@ -1,6 +1,6 @@
 //! Adapters for selected, local usage reports. Never include chat content in a card.
 use crate::feeds::{Card, number};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -18,21 +18,72 @@ pub const SOURCES: [&str; 9] = [
 const EMPTY: &str = "Нет данных об использовании";
 type Result<T> = std::result::Result<T, String>;
 
-fn reset(v: &Value) -> Option<String> {
+#[derive(Clone, Debug)]
+pub struct Meter {
+    pub label: String,
+    pub value: String,
+    pub percent: Option<f32>,
+    pub at: Option<DateTime<Utc>>,
+}
+impl Meter {
+    pub fn remaining(&self, now: DateTime<Utc>) -> String {
+        let Some(end) = self.at else {
+            return String::new();
+        };
+        let secs = (end - now).num_seconds();
+        if secs <= 0 {
+            return "истёк".into();
+        }
+        let minutes = (secs + 59) / 60;
+        if minutes >= 1440 {
+            format!("{}д {}ч", minutes / 1440, minutes % 1440 / 60)
+        } else if minutes >= 60 {
+            format!("{}ч {:02}м", minutes / 60, minutes % 60)
+        } else {
+            format!("{minutes}м")
+        }
+    }
+}
+pub fn combined(card: &mut Card, name: &str, result: Card) {
+    let mut item = result.meters.into_iter().next().unwrap_or_else(|| Meter {
+        label: String::new(),
+        value: result.value.clone(),
+        percent: None,
+        at: None,
+    });
+    item.label = name.into();
+    let text = format!("{name}   {}", result.value);
+    if card.meters.is_empty() {
+        card.title = text.clone();
+    } else {
+        card.value = text.clone();
+    }
+    card.meters.push(item);
+    card.rows.push(text);
+    card.rows.extend(result.rows);
+}
+fn reset(v: &Value) -> Option<DateTime<Utc>> {
     let t = if let Some(n) = v.as_i64() {
         DateTime::from_timestamp(if n > 10_000_000_000 { n / 1000 } else { n }, 0)?
     } else {
         DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc()
     };
-    Some(t.with_timezone(&Local).format("%d.%m %H:%M").to_string())
+    Some(t)
 }
 fn meter(c: &mut Card, label: &str, percent: f64, at: &Value) {
     if !percent.is_finite() || percent < 0.0 {
         return;
     }
     let pct = format!("{percent:.0}%");
-    let suffix = reset(at)
-        .map(|t| format!(" • сброс {t}"))
+    let at = reset(at);
+    c.meters.push(Meter {
+        label: label.into(),
+        value: pct.clone(),
+        percent: Some(percent.clamp(0., 100.) as f32),
+        at,
+    });
+    let suffix = at
+        .map(|t| format!(" • сброс {}", t.with_timezone(&Local).format("%d.%m %H:%M")))
         .unwrap_or_default();
     c.rows.push(format!("{label}   {pct}{suffix}"));
     if c.value.is_empty() {
@@ -134,6 +185,63 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
     Ok(c)
 }
 
+pub fn codex_folder(dir: &std::path::Path) -> Result<Card> {
+    use std::fs;
+    fn list(
+        path: &std::path::Path,
+        depth: u8,
+        candidates: &mut Vec<(std::time::SystemTime, std::path::PathBuf)>,
+        budget: &mut usize,
+    ) {
+        let Ok(entries) = fs::read_dir(path) else {
+            return;
+        };
+        for e in entries.flatten() {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            let Ok(kind) = e.file_type() else { continue };
+            #[cfg(windows)]
+            if e.metadata().map_or(true, |m| {
+                std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0
+            }) {
+                continue;
+            }
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_dir()
+                && depth < 3
+                && (name.len() == 4 || name.len() == 2)
+                && name.bytes().all(|b| b.is_ascii_digit())
+            {
+                list(&e.path(), depth + 1, candidates, budget);
+            } else if kind.is_file()
+                && name.starts_with("rollout-")
+                && name.ends_with(".jsonl")
+                && let Ok(stamp) = e.metadata().and_then(|m| m.modified())
+            {
+                candidates.push((stamp, e.path()));
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    let mut budget = 15000;
+    list(dir, 0, &mut candidates, &mut budget);
+    if budget == 0 {
+        return Err("Слишком много сессий. Укажите папку за месяц.".into());
+    }
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, file) in candidates.into_iter().take(5) {
+        if let Ok(f) = fs::File::open(file)
+            && let Ok(card) = codex(f)
+        {
+            return Ok(card);
+        }
+    }
+    Err(EMPTY.into())
+}
+
 pub fn codex(mut file: impl Read + Seek) -> Result<Card> {
     // Bound reads even for long sessions. Only token_count events are deserialized.
     let end = file.seek(SeekFrom::End(0)).map_err(|_| EMPTY)?;
@@ -200,6 +308,38 @@ pub fn cursor_export(bytes: &[u8]) -> Result<Card> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn session_picker_only_reads_rollout_counters() {
+        use std::fs;
+        let folder = std::env::temp_dir().join(format!("velasessions-{}", std::process::id()));
+        let day = folder.join("2026/01/02");
+        fs::create_dir_all(&day).unwrap();
+        let input =
+            r#"{"type":"event_msg","payload":{"type":"token_count","primary":{"used_percent":4}}}"#;
+        fs::write(day.join("misc.jsonl"), input).unwrap();
+        assert!(codex_folder(&folder).is_err());
+        fs::write(day.join("rollout-a.jsonl"), input).unwrap();
+        assert_eq!(codex_folder(&folder).unwrap().value, "4%");
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn combined_meter_resets() {
+        let t = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let codex = parse(
+            "ChatGPT Usage",
+            &json!({"primary":{"used_percent":25,"resets_at":1800007500}}),
+        )
+        .unwrap();
+        let mut card = Card::default();
+        combined(&mut card, "ChatGPT", codex);
+        combined(&mut card, "OpenCode", Card::new("OpenCode", "120 ток."));
+        assert_eq!(card.meters[0].remaining(t), "2ч 05м");
+        assert_eq!(
+            card.meters[0].remaining(t + chrono::Duration::days(1)),
+            "истёк"
+        );
+        assert_eq!(card.meters[1].percent, None);
+    }
     #[test]
     fn codex_reads_only_usage() {
         let data = concat!(

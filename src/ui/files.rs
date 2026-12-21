@@ -1,6 +1,32 @@
 use super::*;
 use std::{env, fs, path::PathBuf};
 
+pub(super) fn browse(
+    ui: &mut Ui,
+    owner: HWND,
+    field: &mut String,
+    error: &mut String,
+    folder: bool,
+) {
+    if ui
+        .button(if folder {
+            "Папка…"
+        } else {
+            "Файл…"
+        })
+        .clicked()
+    {
+        match shell::choose(owner, folder) {
+            Ok(Some(path)) if shell::local_path(&path) => {
+                *field = path;
+                error.clear();
+            }
+            Ok(Some(_)) => *error = "Выберите путь на локальном диске".into(),
+            Ok(None) => {}
+            Err(e) => *error = e.to_string(),
+        }
+    }
+}
 pub(super) fn thumbnail(ctx: &Context, name: &str) -> Option<TextureHandle> {
     let mut reader = image::ImageReader::open(name).ok()?;
     let mut limits = image::Limits::default();
@@ -378,7 +404,10 @@ impl Dock {
                 + r"\Web\Wallpaper\Windows";
         }
         ui.label("Папка с изображениями");
-        ui.text_edit_singleline(&mut self.cfg.wall_dir);
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.cfg.wall_dir);
+            browse(ui, self.hwnd, &mut self.cfg.wall_dir, &mut self.err, true);
+        });
         if !shell::local_path(&self.cfg.wall_dir) {
             ui.weak("Выберите локальную папку.");
             return;

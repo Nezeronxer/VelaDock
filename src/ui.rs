@@ -406,6 +406,7 @@ impl Dock {
             "Flip Clock" | "Date" => 2.45,
             "Weather Details" | "Weather Status" | "Sunrise & Sunset" | "Stock Watchlist"
             | "Currency" | "GitHub Activity" | "Stock Chart" | "Crypto" | "AI Limits" => 3.35,
+            name if veladock::usage::SOURCES.contains(&name) => 3.35,
             "World Time" => 3.2,
             "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
             "Clock" | "Weather" | "Microphone" => 1.95,
@@ -1942,6 +1943,10 @@ impl Dock {
                 if let Some(data) = self.feeds.values.get(id) {
                     if let Some(w) = &data.weather {
                         weather::draw(ui, r, id, fg, &data.title, w);
+                        return;
+                    }
+                    if !data.meters.is_empty() {
+                        online::meters(ui, r, id, fg, &data.meters);
                         return;
                     }
                     if let Some(a) = &data.activity {

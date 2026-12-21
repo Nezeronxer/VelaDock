@@ -1,4 +1,78 @@
 use super::*;
+pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::usage::Meter]) {
+    let p = ui.painter();
+    let s = r.height() / 52.;
+    let two = bars.len() > 1;
+    let combined = id == "AI Limits";
+    let name = id.split_whitespace().next().unwrap_or(id);
+    let sub = fg.gamma_multiply(0.65);
+    for (i, m) in bars.iter().take(2).enumerate() {
+        let y = r.center().y
+            + if !two {
+                0.
+            } else if i == 0 {
+                -11. * s
+            } else {
+                11. * s
+            };
+        let left = r.left() + 8. * s;
+        let right = r.right() - 8. * s;
+        let title = if combined { m.label.as_str() } else { name };
+        let label = if combined || !two {
+            title.to_string()
+        } else if i == 0 {
+            format!("{}  {}", short(title, 7), short(&m.label, 8))
+        } else {
+            short(&m.label, 14)
+        };
+        let size = if combined || !two { 11. } else { 9. } * s;
+        p.text(pos2(left, y), Align2::LEFT_CENTER, label, strong(size), fg);
+        if let Some(percent) = m.percent {
+            let line = Rect::from_min_size(
+                pos2(
+                    r.left() + r.width() * if combined || !two { 0.35 } else { 0.458 },
+                    y - s * 2.,
+                ),
+                vec2(
+                    r.width() * if combined || !two { 0.22 } else { 0.13 },
+                    4. * s,
+                ),
+            );
+            p.rect_filled(line, 2, fg.gamma_multiply(0.12));
+            if percent > 0. {
+                let fill = Rect::from_min_size(
+                    line.min,
+                    vec2(line.width() * percent / 100., line.height()),
+                );
+                p.rect_filled(
+                    fill,
+                    2,
+                    if percent >= 90. {
+                        RED
+                    } else if percent >= 75. {
+                        rgb(241, 153, 11)
+                    } else {
+                        GREEN
+                    },
+                );
+            }
+            p.text(
+                pos2(right - 32. * s, y),
+                Align2::RIGHT_CENTER,
+                m.remaining(Utc::now()),
+                FontId::proportional(9. * s),
+                sub,
+            );
+        }
+        p.text(
+            pos2(right, y),
+            Align2::RIGHT_CENTER,
+            short(&m.value, 16),
+            strong(11. * s),
+            fg,
+        );
+    }
+}
 const FX_CODES: [&str; 12] = [
     "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "TRY", "RUB", "AED", "PLN", "KZT", "UZS",
 ];
@@ -174,16 +248,20 @@ impl Dock {
                             }
                         });
                     let source = self.cfg.source.entry(service.clone()).or_default();
-                    u.add(
-                        TextEdit::singleline(source)
-                            .hint_text("Локальный файл данных")
-                            .desired_width(f32::INFINITY),
-                    );
+                    u.horizontal(|u| {
+                        u.add(
+                            TextEdit::singleline(&mut *source).hint_text("Локальный файл данных"),
+                        );
+                        files::browse(u, self.hwnd, source, &mut self.err, false);
+                        if service == "ChatGPT Usage" {
+                            files::browse(u, self.hwnd, source, &mut self.err, true);
+                        }
+                    });
                 }
                 u.weak("Для живых данных GLM сохраните ключ в карточке GLM Usage.");
             }
             "ChatGPT Usage" => {
-                u.label("Локальный файл сессии Codex .jsonl или JSON с лимитами. Показываются последние известные значения.");
+                u.label("Файл Codex .jsonl, папка sessions или JSON с лимитами. В папке проверяются пять последних сессий. Содержимое чатов не передаётся.");
             }
             "Claude Usage" | "Claude Plan Usage" => {
                 u.label("JSON со счётчиками rate_limits из строки состояния Claude Code.");
@@ -353,11 +431,13 @@ impl Dock {
             "Instagram" => "Instagram user ID",
             _ => "Источник данных",
         });
-        u.add(
-            TextEdit::singleline(input)
-                .desired_width(f32::INFINITY)
-                .hint_text("Или путь к локальной карточке .json"),
-        );
+        u.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut *input).hint_text("Или путь к карточке .json"));
+            files::browse(ui, self.hwnd, input, &mut self.err, false);
+            if id == "ChatGPT Usage" {
+                files::browse(ui, self.hwnd, input, &mut self.err, true);
+            }
+        });
         if net::needs_key(id) {
             u.add(
                 TextEdit::singleline(&mut self.token)

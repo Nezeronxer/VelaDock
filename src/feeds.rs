@@ -16,6 +16,8 @@ pub struct Card {
     #[serde(skip)]
     pub activity: Option<crate::activity::Activity>,
     #[serde(skip)]
+    pub meters: Vec<crate::usage::Meter>,
+    #[serde(skip)]
     pub rates: BTreeMap<String, f64>,
     #[serde(skip)]
     pub stocks: Vec<(String, String, String)>,
@@ -125,6 +127,10 @@ fn minute(v: &Value) -> Option<u16> {
     let t = local_time(v)?;
     Some((t.hour() * 60 + t.minute()) as u16)
 }
+fn temperature(v: &Value) -> Option<f64> {
+    let t = number(v)?;
+    (-150.0..=100.0).contains(&t).then_some(t.round() + 0.)
+}
 fn code(v: &Value) -> Option<u8> {
     u8::try_from(v.as_u64()?).ok().filter(|n| *n <= 99)
 }
@@ -153,8 +159,8 @@ impl Weather {
             let date = d["time"][i].as_str()?.parse().ok()?;
             days.push((
                 date,
-                number(&d["temperature_2m_min"][i])?,
-                number(&d["temperature_2m_max"][i])?,
+                temperature(&d["temperature_2m_min"][i])?,
+                temperature(&d["temperature_2m_max"][i])?,
                 code(&d["weather_code"][i])?,
             ));
         }
@@ -167,7 +173,7 @@ impl Weather {
             }
             hours.push((
                 at.hour(),
-                number(&h["temperature_2m"][i])?,
+                temperature(&h["temperature_2m"][i])?,
                 code(&h["weather_code"][i])?,
                 h["is_day"][i].as_u64()? == 1,
             ));
@@ -184,7 +190,7 @@ impl Weather {
         let offset = i32::try_from(v["utc_offset_seconds"].as_i64()?).ok()?;
         chrono::FixedOffset::east_opt(offset)?;
         Some(Self {
-            temp: number(&t["temperature_2m"])?,
+            temp: temperature(&t["temperature_2m"])?,
             code: code(&t["weather_code"])?,
             day: t["is_day"].as_u64()? == 1,
             wind: number(&t["wind_speed_10m"])?,
@@ -300,6 +306,7 @@ mod tests {
             "hourly":{"time":["2026-01-01T22:00","2026-01-01T23:00","2026-01-02T00:00","2026-01-02T01:00","2026-01-02T02:00","2026-01-02T03:00","2026-01-02T04:00"],
             "temperature_2m":[9,8,7,6,5,4,3],"weather_code":[1,2,3,4,5,6,7],"is_day":[0,0,0,0,0,0,0]}
         });
+        assert_eq!(temperature(&json!(-0.3)).unwrap().to_string(), "0");
         let w = Weather::parse(&data).unwrap();
         assert_eq!(w.card("City", "Sunrise & Sunset").value, "06:00   18:00");
         assert_eq!(w.sun_position(9 * 3600), Some(0.5));
