@@ -191,6 +191,7 @@ mod vm {
                 "Day Progress",
                 "Clock",
             ],
+            "world" => &["World Clocks", "World Time", "Clock", "Flip Clock"],
             "clocks" => &[
                 "Clock",
                 "Segment Clock",
@@ -319,20 +320,32 @@ mod vm {
             rest: 1,
             mode: 2,
             layout: names.iter().map(|n| String::from(*n)).collect(),
-            todos: vec![
-                (false, "Купить чай".into()),
-                (false, "Позвонить".into()),
-                (true, "Зарядить ноутбук".into()),
-            ],
+            todos: ["Купить чай", "Позвонить", "Зарядить ноутбук"]
+                .into_iter()
+                .map(veladock::timer::Todo::new)
+                .collect(),
             notebook: vec!["Книги на выходные\nЛем, Стругацкие".into()],
-            cities: [
+            clock_count: if preset == "world" { 6 } else { 3 },
+            cities: vec![
                 "Asia/Tokyo".into(),
                 "Europe/Moscow".into(),
                 "Europe/London".into(),
+                "America/New_York".into(),
+                "Asia/Kolkata".into(),
+                "Australia/Sydney".into(),
             ],
             ..Default::default()
         };
         let now = Local::now();
+        cfg.set_done(2, true, now.date_naive());
+        if preset == "timers" {
+            for d in 1..=3 {
+                cfg.days
+                    .entry((now.date_naive() - chrono::Duration::days(d)).to_string())
+                    .or_default()
+                    .completed = 4 - d as u32;
+            }
+        }
         let then = now + chrono::Duration::minutes(30);
         veladock::agenda::add(
             &mut cfg.events,

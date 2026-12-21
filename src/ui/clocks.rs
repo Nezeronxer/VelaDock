@@ -311,9 +311,13 @@ impl Dock {
                 );
             }
             "World Clocks" => {
-                for i in 0..3 {
+                let count = self
+                    .cfg
+                    .clock_count
+                    .min((r.width() / (h * 0.86)).floor().max(1.) as usize);
+                for i in 0..count {
                     let (place, t) = self.zone(i);
-                    let x = r.left() + r.width() * (i as f32 + 0.5) / 3.;
+                    let x = r.left() + r.width() * (i as f32 + 0.5) / count as f32;
                     let m = pos2(x, c.y - 5. * s);
                     let bright = (6..19).contains(&t.hour());
                     p.circle_filled(

@@ -194,6 +194,7 @@ pub struct Day {
     pub hours: [u32; 24],
     pub apps: BTreeMap<String, u32>,
     pub rounds: u32,
+    pub completed: u32,
     pub rounds_at: Vec<u16>,
     pub categories: [[u16; 24]; 5],
 }
@@ -243,10 +244,17 @@ pub struct Settings {
     pub fahrenheit: bool,
     pub talk_key: bool,
     pub todo_key: bool,
-    pub zones: [i32; 3],
+    pub zones: Vec<i32>,
+    pub clock_count: usize,
     pub notes: String,
     pub notebook: Vec<String>,
-    pub todos: Vec<(bool, String)>,
+    pub todos: Vec<timer::Todo>,
+    pub reminders: [u16; 3],
+    pub sounds: [String; 3],
+    pub focus_music: String,
+    pub timer_presets: Vec<u64>,
+    pub event_lead: u16,
+    pub quiet_hours: Option<[u8; 2]>,
     pub events: BTreeMap<String, String>,
     pub calendars: [bool; 2],
     pub ai: [String; 2],
@@ -254,7 +262,7 @@ pub struct Settings {
     pub revenue_goal: String,
     pub goal_currency: String,
     pub ics: String,
-    pub cities: [String; 3],
+    pub cities: Vec<String>,
     pub timer: u64,
     pub focus: u64,
     pub rest: u64,
@@ -307,10 +315,17 @@ impl Default for Settings {
             fahrenheit: false,
             talk_key: false,
             todo_key: false,
-            zones: [0, 180, 540],
+            zones: vec![0, 180, 540, -300, 60, 330],
+            clock_count: 3,
             notes: String::new(),
             notebook: vec![],
             todos: vec![],
+            reminders: [0; 3],
+            sounds: Default::default(),
+            focus_music: String::new(),
+            timer_presets: vec![],
+            event_lead: 0,
+            quiet_hours: None,
             events: BTreeMap::new(),
             calendars: [false; 2],
             ai: ["ChatGPT Usage".into(), "Claude Usage".into()],
@@ -318,7 +333,7 @@ impl Default for Settings {
             revenue_goal: String::new(),
             goal_currency: "USD".into(),
             ics: String::new(),
-            cities: Default::default(),
+            cities: vec![String::new(); 6],
             timer: 60,
             focus: 25,
             rest: 5,
@@ -385,9 +400,19 @@ impl Settings {
             s.pair = "USD/EUR".into();
         }
         s.timer = s.timer.clamp(1, 86400);
+        s.timer_presets.retain(|t| (1..=86400).contains(t));
+        s.timer_presets.truncate(9);
+        s.event_lead = s.event_lead.min(120);
+        for n in &mut s.reminders {
+            *n = (*n).min(360);
+        }
+        s.quiet_hours = s.quiet_hours.filter(|a| a[0] < 24 && a[1] < 24);
         s.focus = s.focus.clamp(1, 180);
         s.rest = s.rest.clamp(1, 60);
         s.long_rest = s.long_rest.clamp(1, 90);
+        s.clock_count = s.clock_count.clamp(1, 6);
+        s.zones.resize(6, 0);
+        s.cities.resize(6, String::new());
         for z in &mut s.zones {
             *z = (*z).clamp(-720, 840)
         }
@@ -533,6 +558,16 @@ mod tests {
         assert_eq!(s.size, 2);
         assert_eq!((s.pair.as_str(), s.amount), ("USD/EUR", 0.));
         assert_eq!(s.layout, ["RAM"]);
+        fs::write(
+            &p,
+            br#"{"cities":["Asia/Tokyo","",""],"zones":[0,180,540],"clock_count":12}"#,
+        )
+        .unwrap();
+        let old = Settings::load(&p).unwrap();
+        assert_eq!(old.clock_count, 6);
+        assert_eq!(old.cities[0], "Asia/Tokyo");
+        assert_eq!(old.cities.len(), 6);
+        assert_eq!(old.zones, [0, 180, 540, 0, 0, 0]);
         fs::write(&p, b"{").unwrap();
         assert!(Settings::load(&p).is_err());
         fs::remove_file(p).unwrap();

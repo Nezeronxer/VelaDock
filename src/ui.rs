@@ -46,6 +46,9 @@ pub struct Dock {
     saved: Vec<u8>,
     pub alarm: String,
     alarm_until: u64,
+    messages: std::collections::VecDeque<(String, usize)>,
+    next_event: i64,
+    reminders: veladock::timer::Reminders,
     pub recording: Option<crate::recorder::Recording>,
     last_memo: Option<std::path::PathBuf>,
     watch: Timer,
@@ -124,6 +127,9 @@ impl Dock {
             saved: vec![],
             alarm: String::new(),
             alarm_until: 0,
+            messages: Default::default(),
+            next_event: 0,
+            reminders: Default::default(),
             recording: None,
             last_memo: None,
             watch: Timer::default(),
@@ -286,7 +292,7 @@ impl Dock {
     fn advance(&mut self) {
         self.cycle.next_phase();
         self.pomo.reset();
-        self.pomo.toggle(self.millis());
+        self.toggle("Pomodoro");
     }
     fn clock_action(&mut self, id: &str) {
         match id {
@@ -354,7 +360,7 @@ impl Dock {
         let mut elapsed = self.layout_has("Brightness") && self.brightness.tick(self.hwnd, now);
         if self.timer.running() && self.timer.remaining_seconds(ms, self.cfg.timer) == 0 {
             self.timer.reset();
-            self.alert("Таймер завершён");
+            self.messages.push_back(("Таймер завершён".into(), 0));
             elapsed = true;
         }
         if self.pomo.running()
@@ -375,11 +381,12 @@ impl Dock {
                     .push((stamp.hour() * 60 + stamp.minute()) as u16);
             }
             self.advance();
-            self.alert(if self.cycle.resting() {
+            let message = if self.cycle.resting() {
                 "Время отдохнуть"
             } else {
                 "Начало фокуса"
-            });
+            };
+            self.messages.push_back((message.into(), 1));
             elapsed = true;
         }
         if dt == 0 {
@@ -401,6 +408,7 @@ impl Dock {
         }
         self.refresh();
         let time = Local::now();
+        self.check_reminders(time);
         let date = time.format("%F").to_string();
         if self.cfg.track && shell::active() && self.last == h {
             let path = shell::exe(h);
@@ -423,13 +431,6 @@ impl Dock {
     fn alert(&mut self, label: &str) {
         self.alarm = label.into();
         self.alarm_until = self.now + 4;
-        if self.cfg.default_alert {
-            std::thread::spawn(|| unsafe {
-                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-                    windows::Win32::UI::WindowsAndMessaging::MB_OK,
-                );
-            });
-        }
     }
     pub fn height(&self) -> f32 {
         [48., 60., 74.][self.cfg.size]
@@ -459,6 +460,7 @@ impl Dock {
             "Clock" if self.cfg.seconds && self.cfg.use12 => 2.8,
             "Clock" if self.cfg.seconds || self.cfg.use12 => 2.4,
             "Clock & Weather" => 1.2,
+            "World Clocks" => 0.94 * self.cfg.clock_count as f32,
             "Flip Clock" | "Date" => 2.45,
             "Weather Details" | "Weather Status" | "Sunrise & Sunset" | "Stock Watchlist"
             | "Currency" | "GitHub Activity" | "Stock Chart" | "Crypto" | "AI Limits" => 3.35,
@@ -510,7 +512,7 @@ impl Dock {
                     271.
                 }
             }
-            "settings" | "Smart Search" | "Phone" | "Talk" => 505.,
+            "settings" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
             "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
             | "Todos" | "Notes" => 500.,
             "preview" => 185.,
@@ -1002,10 +1004,17 @@ impl Dock {
                 let index = usize::from(
                     portion > 0.24
                         && p.y > r.center().y
-                        && self.cfg.todos.iter().filter(|t| !t.0).nth(1).is_some(),
+                        && self.cfg.todos.iter().filter(|t| !t.done).nth(1).is_some(),
                 );
-                if let Some(t) = self.cfg.todos.iter_mut().filter(|t| !t.0).nth(index) {
-                    t.0 = true;
+                if let Some((i, _)) = self
+                    .cfg
+                    .todos
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| !t.done)
+                    .nth(index)
+                {
+                    self.cfg.set_done(i, true, Local::now().date_naive());
                     self.save();
                 } else {
                     self.go(id)
@@ -1084,7 +1093,17 @@ impl Dock {
         let ms = self.millis();
         match id {
             "Timer" => self.timer.toggle(ms),
-            "Pomodoro" => self.pomo.toggle(ms),
+            "Pomodoro" => {
+                if !self.cycle.resting()
+                    && !self.pomo.running()
+                    && self.pomo.elapsed(ms) == 0
+                    && !shell::fullscreen(self.bounds)
+                    && let Some(url) = veladock::timer::music_url(&self.cfg.focus_music)
+                {
+                    shell::open(url.as_str());
+                }
+                self.pomo.toggle(ms);
+            }
             _ => self.watch.toggle(ms),
         }
     }
@@ -1193,7 +1212,9 @@ impl Dock {
             &mut self.cfg.track,
             "Считать экранное время на этом компьютере",
         );
-        ui.checkbox(&mut self.cfg.default_alert, "Звук таймера");
+        ui.collapsing("Звуки и напоминания", |u| {
+            self.sound_settings(u)
+        });
         ui.horizontal_wrapped(|u| {
             u.checkbox(&mut self.cfg.todo_key, "Alt+T • задачи");
             u.checkbox(&mut self.cfg.talk_key, "Alt+Space • голосовые команды");
@@ -1744,7 +1765,7 @@ impl Dock {
                 );
             }
             "Todos" => {
-                let left = self.cfg.todos.iter().filter(|t| !t.0).count();
+                let left = self.cfg.todos.iter().filter(|t| !t.done).count();
                 let total = self.cfg.todos.len();
                 let a = pos2(r.left() + h * 0.46, c.y);
                 let color = if total > 0 && left == 0 { GREEN } else { BLUE };
@@ -1777,7 +1798,14 @@ impl Dock {
                         fg,
                     );
                 }
-                for (i, t) in self.cfg.todos.iter().filter(|t| !t.0).take(2).enumerate() {
+                for (i, t) in self
+                    .cfg
+                    .todos
+                    .iter()
+                    .filter(|t| !t.done)
+                    .take(2)
+                    .enumerate()
+                {
                     let y = if left == 1 {
                         c.y
                     } else {
@@ -1787,7 +1815,7 @@ impl Dock {
                     p.text(
                         pos2(x + 10. * s, y),
                         Align2::LEFT_CENTER,
-                        short(&t.1, 15),
+                        short(&t.title, 15),
                         FontId::proportional(12. * s),
                         fg,
                     );
@@ -2470,6 +2498,7 @@ mod media;
 mod online;
 mod phone;
 mod productivity;
+mod reminders;
 mod search;
 mod system;
 mod weather;

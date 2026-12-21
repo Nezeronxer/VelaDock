@@ -285,11 +285,7 @@ impl Dock {
                             }
                         }
                     });
-                    ui.add(
-                        DragValue::new(&mut self.cfg.timer)
-                            .range(1..=86400)
-                            .suffix(" секунд"),
-                    );
+                    self.timer_settings(ui);
                 } else if id == "Pomodoro" {
                     ui.label(format!(
                         "{}  {}/4",
@@ -305,6 +301,18 @@ impl Dock {
                     ui.add(
                         Slider::new(&mut self.cfg.long_rest, 1..=90).text("После 4 раундов, мин"),
                     );
+                    ui.separator();
+                    ui.label("Открывать музыку в начале фокуса");
+                    ui.add(
+                        TextEdit::singleline(&mut self.cfg.focus_music)
+                            .hint_text("Ссылка YouTube или Spotify")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !self.cfg.focus_music.trim().is_empty()
+                        && veladock::timer::music_url(&self.cfg.focus_music).is_none()
+                    {
+                        ui.colored_label(RED, "Укажите HTTPS-ссылку на YouTube или Spotify.");
+                    }
                 } else {
                     for (i, lap) in self.watch.laps.iter().enumerate().rev() {
                         let start = if i == 0 { 0 } else { self.watch.laps[i - 1] };
@@ -344,7 +352,36 @@ impl Dock {
                 }
             }
             "Todos" => {
-                let done = self.cfg.todos.iter().filter(|t| t.0).count();
+                let now = Local::now().naive_local();
+                let (streak, week) = self.cfg.streak(now.date());
+                ui.strong(format!(
+                    "За неделю    {}    •    Дней подряд    {streak}",
+                    week.iter().sum::<u64>()
+                ));
+                let (area, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 72.), Sense::hover());
+                bars(
+                    ui,
+                    Rect::from_min_max(area.min + vec2(0., 12.), area.max - vec2(0., 17.)),
+                    &week,
+                    GREEN,
+                );
+                for (i, label) in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+                    .iter()
+                    .enumerate()
+                {
+                    let x = area.left() + area.width() * (i as f32 + 0.5) / 7.;
+                    let color = ui.visuals().text_color();
+                    text(ui, pos2(x, area.bottom() - 7.), label, 11., color);
+                    text(
+                        ui,
+                        pos2(x, area.top() + 5.),
+                        &week[i].to_string(),
+                        10.,
+                        color,
+                    );
+                }
+                let done = self.cfg.todos.iter().filter(|t| t.done).count();
                 ui.add(
                     ProgressBar::new(done as f32 / self.cfg.todos.len().max(1) as f32)
                         .text(format!("{done} из {}", self.cfg.todos.len())),
@@ -356,27 +393,58 @@ impl Dock {
                         || response.lost_focus() && u.input(|i| i.key_pressed(Key::Enter)))
                         && !self.edit.trim().is_empty()
                     {
-                        self.cfg
-                            .todos
-                            .insert(0, (false, std::mem::take(&mut self.edit)));
+                        self.cfg.todos.insert(
+                            0,
+                            veladock::timer::Todo::new(std::mem::take(&mut self.edit)),
+                        );
                         response.request_focus();
                     }
                 });
                 let mut remove = None;
-                for (i, (done, title)) in self.cfg.todos.iter_mut().enumerate() {
+                let mut changed = None;
+                for (i, task) in self.cfg.todos.iter_mut().enumerate() {
                     ui.horizontal(|u| {
-                        u.checkbox(done, "");
-                        u.text_edit_singleline(title);
+                        let mut checked = task.done;
+                        if u.checkbox(&mut checked, "").changed() {
+                            changed = Some((i, checked));
+                        }
+                        u.add(TextEdit::singleline(&mut task.title).desired_width(215.));
+                        if !task.done {
+                            let label = task
+                                .due
+                                .map(|t| t.format("%d.%m %H:%M").to_string())
+                                .unwrap_or("Напомнить".into());
+                            u.menu_button(label, |u| {
+                                for (caption, n) in [
+                                    ("Через 5 минут", 5),
+                                    ("Через 15 минут", 15),
+                                    ("Через час", 60),
+                                    ("Через сутки", 1440),
+                                ] {
+                                    if u.button(caption).clicked() {
+                                        task.due = Some(now + chrono::Duration::minutes(n));
+                                        u.close();
+                                    }
+                                }
+                                if u.button("Отменить").clicked() {
+                                    task.due = None;
+                                    u.close();
+                                }
+                            });
+                        }
                         if u.button("×").clicked() {
                             remove = Some(i)
                         }
                     });
                 }
+                if let Some((i, value)) = changed {
+                    self.cfg.set_done(i, value, now.date());
+                }
                 if let Some(i) = remove {
                     self.cfg.todos.remove(i);
                 }
                 if done > 0 && ui.button("Убрать выполненные").clicked() {
-                    self.cfg.todos.retain(|t| !t.0)
+                    self.cfg.todos.retain(|t| !t.done)
                 }
             }
             "7 Days" => {
@@ -389,7 +457,14 @@ impl Dock {
             _ => {
                 ui.checkbox(&mut self.cfg.use12, "12-часовой формат");
                 ui.checkbox(&mut self.cfg.seconds, "Секунды");
-                for (i, z) in self.cfg.zones.iter_mut().enumerate() {
+                ui.add(Slider::new(&mut self.cfg.clock_count, 1..=6).text("Часов на панели"));
+                for (i, z) in self
+                    .cfg
+                    .zones
+                    .iter_mut()
+                    .take(self.cfg.clock_count)
+                    .enumerate()
+                {
                     let city = &mut self.cfg.cities[i];
                     ui.horizontal(|u| {
                         u.label(format!("Город {}", i + 1));
