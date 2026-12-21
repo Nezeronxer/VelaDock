@@ -1,0 +1,407 @@
+pub mod feeds;
+pub mod revenue;
+pub mod timer;
+use chrono::{Datelike, NaiveDate, Timelike};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+pub const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Часы",
+        &[
+            "Clock",
+            "Flip Clock",
+            "World Clocks",
+            "7 Days",
+            "World Time",
+            "Today",
+            "Date",
+            "Day Number",
+            "Analog Minimal",
+            "Segment Clock",
+            "Clock & Weather",
+        ],
+    ),
+    (
+        "Продуктивность",
+        &[
+            "Day Timeline",
+            "Screen Time",
+            "Pomodoro",
+            "Timer",
+            "Stopwatch",
+            "Todos",
+            "Notes",
+            "Calendar",
+            "WhatsApp",
+            "Currency",
+        ],
+    ),
+    (
+        "Система",
+        &[
+            "Top CPU",
+            "Top RAM",
+            "Tray",
+            "Language",
+            "Temperature",
+            "CPU",
+            "RAM",
+            "Network",
+            "Battery",
+            "Battery Ring",
+            "Battery Core",
+            "Battery Dots",
+            "Battery Gauge",
+            "Quick Toggles",
+            "Brightness",
+            "Theme Toggle",
+            "Do Not Disturb",
+            "Notifications",
+            "Show Desktop",
+            "Keyboard",
+            "Month Progress",
+            "Day Progress",
+            "Year Progress",
+        ],
+    ),
+    (
+        "Приложения",
+        &[
+            "Apps",
+            "Recently Opened",
+            "Recycle Bin",
+            "Search",
+            "Commands",
+            "Storage",
+            "Screenshot Capture",
+        ],
+    ),
+    (
+        "Музыка и звук",
+        &[
+            "Now Playing",
+            "Audio Output",
+            "Microphone",
+            "Now Playing (compact)",
+            "Now Playing Mini",
+            "Now Playing Bar",
+        ],
+    ),
+    (
+        "Погода",
+        &[
+            "Weather",
+            "Weather Details",
+            "Today & Forecast",
+            "Weather Status",
+            "Hourly",
+            "Sunrise & Sunset",
+        ],
+    ),
+    ("Рынки", &["Stock Chart", "Stock Watchlist", "Crypto"]),
+    (
+        "Сеть и почта",
+        &[
+            "Wallpaper Gallery",
+            "Gmail",
+            "GitHub Activity",
+            "GitHub",
+            "GitHub Overview",
+            "LeetCode Stats",
+        ],
+    ),
+    ("Разработка", &["Resend", "Linear", "Supabase"]),
+    (
+        "ИИ",
+        &[
+            "AI Limits",
+            "Claude Usage",
+            "Claude Plan Usage",
+            "ChatGPT Usage",
+            "Gemini Usage",
+            "Grok Usage",
+            "DeepSeek Balance",
+            "GLM Usage",
+            "OpenCode Usage",
+            "OpenCode Plan Usage",
+            "Cursor Usage",
+        ],
+    ),
+    (
+        "Аналитика",
+        &["Search Console", "DataFast Chart", "Plausible", "Dub"],
+    ),
+    ("Соцсети", &["X Profile", "TikTok", "YouTube", "Instagram"]),
+    (
+        "Финансы",
+        &[
+            "Total Revenue",
+            "Polar",
+            "Polar Chart",
+            "Stripe",
+            "Stripe Chart",
+            "Dodo Payments",
+            "Dodo Chart",
+            "Shopify",
+            "Shopify Chart",
+            "Lemon Squeezy",
+            "Lemon Squeezy Chart",
+            "Paddle",
+            "Paddle Chart",
+            "Gumroad",
+            "Gumroad Chart",
+        ],
+    ),
+];
+pub const THEMES: [&str; 5] = ["Liquid Glass", "iOS Glass", "Black", "White", "Midnight"];
+pub fn known(name: &str) -> bool {
+    GROUPS.iter().any(|g| g.1.contains(&name))
+}
+
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Day {
+    pub hours: [u32; 24],
+    pub apps: BTreeMap<String, u32>,
+    pub rounds: u32,
+}
+impl Day {
+    pub fn total(&self) -> u64 {
+        self.hours.iter().map(|x| *x as u64).sum()
+    }
+    pub fn track(&mut self, hour: usize, app: &str, seconds: u32) {
+        if seconds > 5 || app.is_empty() || hour >= 24 {
+            return;
+        }
+        self.hours[hour] = self.hours[hour].saturating_add(seconds);
+        let n = self.apps.entry(app.to_owned()).or_default();
+        *n = n.saturating_add(seconds);
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub layout: Vec<String>,
+    pub top: bool,
+    pub theme: usize,
+    pub size: usize,
+    pub mode: usize,
+    pub monitor: usize,
+    pub autohide: bool,
+    pub lift: u16,
+    pub opacity: u8,
+    pub use12: bool,
+    pub seconds: bool,
+    pub zones: [i32; 3],
+    pub notes: String,
+    pub notebook: Vec<String>,
+    pub todos: Vec<(bool, String)>,
+    pub events: BTreeMap<String, String>,
+    pub timer: u64,
+    pub focus: u64,
+    pub rest: u64,
+    pub pins: Vec<String>,
+    pub commands: BTreeMap<String, String>,
+    pub track: bool,
+    pub days: BTreeMap<String, Day>,
+    pub city: String,
+    pub ticker: String,
+    pub tickers: String,
+    pub coin: String,
+    pub pair: String,
+    pub amount: f64,
+    pub user: String,
+    pub drive: String,
+    pub source: BTreeMap<String, String>,
+    pub wall_dir: String,
+    pub default_alert: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            layout: [
+                "Battery",
+                "Audio Output",
+                "Year Progress",
+                "Apps",
+                "CPU",
+                "RAM",
+                "Screen Time",
+                "Clock",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            top: false,
+            theme: 3,
+            size: 1,
+            mode: 1,
+            monitor: 0,
+            autohide: false,
+            lift: 5,
+            opacity: 88,
+            use12: false,
+            seconds: false,
+            zones: [0, 180, 540],
+            notes: String::new(),
+            notebook: vec![],
+            todos: vec![],
+            events: BTreeMap::new(),
+            timer: 60,
+            focus: 25,
+            rest: 5,
+            pins: vec![],
+            commands: BTreeMap::new(),
+            track: true,
+            days: BTreeMap::new(),
+            city: "Moscow".into(),
+            ticker: "AAPL".into(),
+            tickers: "MSFT,AAPL,NVDA".into(),
+            coin: "BTCUSDT".into(),
+            pair: "USD/EUR".into(),
+            amount: 1.,
+            user: String::new(),
+            drive: "C:\\".into(),
+            source: BTreeMap::new(),
+            wall_dir: String::new(),
+            default_alert: true,
+        }
+    }
+}
+impl Settings {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let data = match fs::read(path) {
+            Ok(x) => x,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut s: Self = serde_json::from_slice(&data)?;
+        s.size = s.size.min(2);
+        s.theme = s.theme.min(4);
+        s.mode = s.mode.min(2);
+        s.lift = s.lift.min(100);
+        s.opacity = s.opacity.clamp(35, 100);
+        s.timer = s.timer.clamp(1, 86400);
+        s.focus = s.focus.clamp(1, 180);
+        s.rest = s.rest.clamp(1, 60);
+        for z in &mut s.zones {
+            *z = (*z).clamp(-720, 840)
+        }
+        let mut seen = std::collections::HashSet::new();
+        s.layout.retain(|w| known(w) && seen.insert(w.clone()));
+        Ok(s)
+    }
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        use std::io::Write;
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let tmp = path.with_extension("tmp");
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(self)?)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(tmp, path)
+    }
+    pub fn insert(&mut self, id: &str, mut index: usize) {
+        if !known(id) {
+            return;
+        }
+        if let Some(i) = self.layout.iter().position(|v| v == id) {
+            self.layout.remove(i);
+            if i < index {
+                index -= 1;
+            }
+        }
+        self.layout.insert(index.min(self.layout.len()), id.into());
+    }
+}
+pub fn progress(time: chrono::NaiveDateTime) -> [f32; 3] {
+    let d = time.date();
+    let end = NaiveDate::from_ymd_opt(d.year(), d.month(), 1)
+        .unwrap()
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap();
+    let day = time.num_seconds_from_midnight() as f32 / 86400.;
+    [
+        day,
+        (d.day0() as f32 + day) / (end - d.with_day(1).unwrap()).num_days() as f32,
+        (d.ordinal0() as f32 + day) / if d.leap_year() { 366. } else { 365. },
+    ]
+}
+pub fn full_screen(bounds: [i32; 4], window: [i32; 4]) -> bool {
+    window[0] <= bounds[0]
+        && window[1] <= bounds[1]
+        && window[2] >= bounds[2]
+        && window[3] >= bounds[3]
+}
+pub fn clock(use12: bool, seconds: bool) -> &'static str {
+    match (use12, seconds) {
+        (true, true) => "%I:%M:%S %p",
+        (true, false) => "%I:%M %p",
+        (false, true) => "%H:%M:%S",
+        _ => "%H:%M",
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog() {
+        let all = GROUPS
+            .iter()
+            .flat_map(|g| g.1)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(all.len(), 109);
+        assert!(Settings::default().layout.iter().all(|x| known(x)));
+    }
+    #[test]
+    fn date_progress() {
+        let t = NaiveDate::from_ymd_opt(2024, 2, 29)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        assert_eq!(progress(t), [0.5, 28.5 / 29., 59.5 / 366.]);
+    }
+    #[test]
+    fn drag() {
+        let mut s = Settings::default();
+        s.layout.clear();
+        s.insert("Timer", 100);
+        s.insert("Clock", 0);
+        s.insert("Clock", 2);
+        s.insert("junk", 0);
+        assert_eq!(s.layout, ["Timer", "Clock"]);
+    }
+    #[test]
+    fn settings() {
+        let p = std::env::temp_dir().join(format!("vela-{}.json", std::process::id()));
+        let mut s = Settings::default();
+        s.notes = "заметка 🎧".into();
+        s.layout = vec!["RAM".into(), "RAM".into(), "unknown".into()];
+        s.size = 42;
+        s.save(&p).unwrap();
+        s.save(&p).unwrap();
+        let s = Settings::load(&p).unwrap();
+        assert_eq!(s.notes, "заметка 🎧");
+        assert_eq!(s.size, 2);
+        assert_eq!(s.layout, ["RAM"]);
+        fs::write(&p, b"{").unwrap();
+        assert!(Settings::load(&p).is_err());
+        fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn secondary_screen() {
+        let b = [-1920, 0, 0, 1080];
+        assert!(full_screen(b, b));
+        assert!(!full_screen(b, [0, 0, 1920, 1080]));
+        assert!(!full_screen(b, [-1920, 0, 0, 1040]));
+    }
+    #[test]
+    fn idle_gap() {
+        let mut day = Day::default();
+        day.track(12, "editor", 2);
+        day.track(12, "editor", 100);
+        assert_eq!(day.total(), 2);
+        assert_eq!(day.apps["editor"], 2);
+    }
+}

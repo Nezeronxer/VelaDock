@@ -1,0 +1,693 @@
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    ptr,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
+};
+use veladock::{
+    GROUPS, Settings,
+    feeds::{self, Card, number},
+};
+use windows::{
+    Win32::{Networking::WinHttp::*, Security::Credentials::*},
+    core::{HSTRING, PWSTR},
+};
+type Result<T> = std::result::Result<T, String>;
+
+struct Handle(*mut c_void);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+fn handle(p: *mut c_void) -> Result<Handle> {
+    if p.is_null() {
+        Err(std::io::Error::last_os_error().to_string())
+    } else {
+        Ok(Handle(p))
+    }
+}
+fn token_name(id: &str) -> HSTRING {
+    HSTRING::from(format!(
+        "VelaDock/{}",
+        match id {
+            "Dodo Chart" => "Dodo Payments",
+            "GitHub Overview" => "GitHub",
+            _ => id.trim_end_matches(" Chart"),
+        }
+    ))
+}
+pub fn save_key(id: &str, key: &str) -> windows::core::Result<()> {
+    let name = token_name(id);
+    if key.is_empty() {
+        return unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None) };
+    }
+    let mut bytes = key.as_bytes().to_vec();
+    let item = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(name.as_ptr() as _),
+        CredentialBlobSize: bytes.len() as u32,
+        CredentialBlob: bytes.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        ..Default::default()
+    };
+    unsafe { CredWriteW(&item, 0) }
+}
+fn key(id: &str) -> Result<String> {
+    unsafe {
+        let mut p = ptr::null_mut();
+        CredReadW(&token_name(id), CRED_TYPE_GENERIC, None, &mut p).map_err(|_| "Нужен ключ")?;
+        let n = (*p).CredentialBlobSize as usize;
+        let value = if n > 0 && !(*p).CredentialBlob.is_null() {
+            String::from_utf8_lossy(std::slice::from_raw_parts((*p).CredentialBlob, n)).into_owned()
+        } else {
+            String::new()
+        };
+        CredFree(p.cast());
+        if value.is_empty() || value.chars().any(|c| c.is_control()) {
+            return Err("Проверьте ключ".into());
+        }
+        Ok(value)
+    }
+}
+fn request(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<Value> {
+    let fail = |e: windows::core::Error| e.to_string();
+    unsafe {
+        let session = handle(WinHttpOpen(
+            &HSTRING::from("VelaDock/0.1"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            None,
+            None,
+            0,
+        ))?;
+        WinHttpSetTimeouts(session.0, 5000, 6000, 8000, 10000).map_err(fail)?;
+        let conn = handle(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0))?;
+        let req = handle(WinHttpOpenRequest(
+            conn.0,
+            &HSTRING::from(if body.is_some() { "POST" } else { "GET" }),
+            &HSTRING::from(path),
+            None,
+            None,
+            ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        ))?;
+        WinHttpSetOption(
+            Some(req.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+        )
+        .map_err(fail)?;
+        WinHttpSetOption(
+            Some(req.0),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&WINHTTP_DISABLE_COOKIES.to_ne_bytes()),
+        )
+        .map_err(fail)?;
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        let n = body.map_or(0, |s| s.len() as u32);
+        WinHttpSendRequest(
+            req.0,
+            Some(&headers),
+            body.map(|s| s.as_ptr().cast()),
+            n,
+            n,
+            0,
+        )
+        .map_err(fail)?;
+        WinHttpReceiveResponse(req.0, ptr::null_mut()).map_err(fail)?;
+        let mut status = 0u32;
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            None,
+            Some(ptr::from_mut(&mut status).cast()),
+            &mut 4,
+            ptr::null_mut(),
+        )
+        .map_err(fail)?;
+        if status != 200 {
+            return Err(format!("HTTP {status}"));
+        }
+        let mut data = Vec::new();
+        loop {
+            let mut b = [0u8; 16384];
+            let mut len = 0;
+            WinHttpReadData(req.0, b.as_mut_ptr().cast(), b.len() as _, &mut len).map_err(fail)?;
+            if len == 0 {
+                break;
+            }
+            if data.len() + len as usize > 4 * 1024 * 1024 {
+                return Err("Ответ слишком большой".into());
+            }
+            data.extend_from_slice(&b[..len as usize]);
+        }
+        serde_json::from_slice(&data).map_err(|_| "Некорректный ответ".into())
+    }
+}
+fn json(host: &str, path: &str) -> Result<Value> {
+    request(host, path, "Accept: application/json\r\n", None)
+}
+fn bearer(host: &str, path: &str, id: &str) -> Result<Value> {
+    request(
+        host,
+        path,
+        &format!("Authorization: Bearer {}\r\n", key(id)?),
+        None,
+    )
+}
+fn enc(v: &str) -> String {
+    url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
+}
+pub fn is_weather(id: &str) -> bool {
+    GROUPS[5].1.contains(&id) || matches!(id, "Today" | "Clock & Weather")
+}
+pub fn needs_key(id: &str) -> bool {
+    matches!(
+        id,
+        "TikTok"
+            | "DeepSeek Balance"
+            | "GitHub"
+            | "GitHub Overview"
+            | "Gmail"
+            | "YouTube"
+            | "Linear"
+            | "Instagram"
+            | "X Profile"
+            | "Resend"
+            | "Plausible"
+            | "Dub"
+            | "Supabase"
+            | "Polar"
+            | "Polar Chart"
+            | "Stripe"
+            | "Stripe Chart"
+            | "Shopify"
+            | "Shopify Chart"
+            | "Dodo Payments"
+            | "Dodo Chart"
+            | "Paddle"
+            | "Paddle Chart"
+            | "Gumroad"
+            | "Gumroad Chart"
+            | "Lemon Squeezy"
+            | "Lemon Squeezy Chart"
+            | "DataFast Chart"
+            | "Search Console"
+    )
+}
+fn get(id: &str, cfg: &Settings) -> Result<Card> {
+    let invalid = "Нет данных";
+    let opt = cfg.source.get(id).map(String::as_str).unwrap_or("").trim();
+    if opt.to_lowercase().ends_with(".json") && std::path::Path::new(opt).is_absolute() {
+        use std::io::Read;
+        let mut data = Vec::new();
+        std::fs::File::open(opt)
+            .and_then(|f| f.take(1048577).read_to_end(&mut data))
+            .map_err(|_| "Нет файла")?;
+        if data.len() > 1048576 {
+            return Err("Файл больше 1 МБ".into());
+        }
+        return Card::parse(&data);
+    }
+    if is_weather(id) {
+        let geo = json(
+            "geocoding-api.open-meteo.com",
+            &format!("/v1/search?name={}&count=1&language=ru", enc(&cfg.city)),
+        )?;
+        let city = &geo["results"][0];
+        let lat = number(&city["latitude"]).ok_or("Город не найден")?;
+        let lon = number(&city["longitude"]).ok_or(invalid)?;
+        let data = json(
+            "api.open-meteo.com",
+            &format!(
+                "/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&current=temperature_2m,wind_speed_10m,weather_code,precipitation&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=4"
+            ),
+        )?;
+        return feeds::weather(&cfg.city, id, &data).ok_or(invalid.into());
+    }
+    let mut card = Card::new(id, "");
+    match id {
+        "Currency" => {
+            let (a, b) = cfg.pair.split_once('/').ok_or("USD/EUR")?;
+            if ![a, b]
+                .iter()
+                .all(|x| x.len() == 3 && x.bytes().all(|c| c.is_ascii_uppercase()))
+            {
+                return Err("USD/EUR".into());
+            }
+            let rates = json("open.er-api.com", &format!("/v6/latest/{a}"))?;
+            card.title = format!("{} {a}", cfg.amount);
+            card.value = format!(
+                "{:.2} {b}",
+                cfg.amount * number(&rates["rates"][b]).ok_or(invalid)?
+            );
+            card.rows.push("Курс • ExchangeRate-API".into());
+        }
+        "Stock Chart" | "Stock Watchlist" => {
+            let names = if id == "Stock Chart" {
+                &cfg.ticker
+            } else {
+                &cfg.tickers
+            };
+            for t in names
+                .split(',')
+                .take(5)
+                .map(str::trim)
+                .filter(|x| feeds::ticker(x))
+            {
+                let q = json(
+                    "query1.finance.yahoo.com",
+                    &format!("/v8/finance/chart/{t}?interval=15m&range=1d"),
+                )?;
+                let a = feeds::quote(t, &q).ok_or(invalid)?;
+                if id == "Stock Chart" {
+                    return Ok(a);
+                }
+                card.rows.push(format!("{}   {}", a.title, a.value));
+            }
+            card.value = card.rows.first().ok_or("Выберите акции")?.clone();
+        }
+        "Crypto" => {
+            let t = &cfg.coin;
+            if !feeds::ticker(t) {
+                return Err("Проверьте пару".into());
+            }
+            let data = json(
+                "api.binance.com",
+                &format!("/api/v3/klines?symbol={t}&interval=1h&limit=24"),
+            )?;
+            card.points = data
+                .as_array()
+                .ok_or(invalid)?
+                .iter()
+                .filter_map(|r| number(&r[4]))
+                .map(|v| v as f32)
+                .collect();
+            let last = card.points.last().ok_or(invalid)?;
+            let first = number(&data[0][1]).ok_or(invalid)?;
+            card.title = format!("{t}  {:+.2}%", (*last as f64 / first - 1.) * 100.);
+            card.value = format!("{last:.4}");
+        }
+        "DeepSeek Balance" => {
+            let v = bearer("api.deepseek.com", "/user/balance", id)?;
+            for b in v["balance_infos"].as_array().ok_or(invalid)? {
+                card.rows.push(format!(
+                    "{} {}",
+                    b["total_balance"].as_str().ok_or(invalid)?,
+                    b["currency"].as_str().ok_or(invalid)?
+                ));
+            }
+            card.value = card.rows.first().ok_or(invalid)?.clone();
+        }
+        "GitHub" | "GitHub Overview" => {
+            let data = bearer("api.github.com", "/notifications?per_page=100", id)?;
+            for r in data.as_array().ok_or(invalid)? {
+                card.rows
+                    .push(r["subject"]["title"].as_str().unwrap_or_default().into());
+            }
+            card.value = format!("{} новых", card.rows.len());
+            if id == "GitHub Overview" {
+                let prs = bearer(
+                    "api.github.com",
+                    "/search/issues?q=is:pr+is:open+author:@me&per_page=1",
+                    id,
+                )?;
+                let repos = bearer(
+                    "api.github.com",
+                    "/user/repos?affiliation=owner&per_page=100",
+                    id,
+                )?;
+                let stars: u64 = repos
+                    .as_array()
+                    .ok_or(invalid)?
+                    .iter()
+                    .filter_map(|v| v["stargazers_count"].as_u64())
+                    .sum();
+                card.title = format!("{} PR  •  {stars} ★", prs["total_count"]);
+            }
+        }
+        "GitHub Activity" => {
+            if opt.is_empty() {
+                return Err("Имя GitHub".into());
+            }
+            let v = json(
+                "api.github.com",
+                &format!("/users/{}/events/public?per_page=100", enc(opt)),
+            )?;
+            let mut days = [0; 30];
+            let now = chrono::Utc::now().date_naive();
+            for e in v.as_array().ok_or(invalid)? {
+                if let Some(date) = e["created_at"]
+                    .as_str()
+                    .and_then(|t| t.get(..10))
+                    .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
+                {
+                    let age = (now - date).num_days();
+                    if (0..30).contains(&age) {
+                        days[29 - age as usize] += 1
+                    }
+                }
+            }
+            card.title = format!("{opt} • 30 дн.");
+            card.value = format!("{} событий", days.iter().sum::<i32>());
+            card.points = days.map(|n| n as f32).to_vec();
+        }
+        "Gmail" => {
+            let v = bearer(
+                "gmail.googleapis.com",
+                "/gmail/v1/users/me/labels/INBOX",
+                id,
+            )?;
+            card.value = format!("{} новых", v["messagesUnread"].as_u64().ok_or(invalid)?);
+        }
+        "YouTube" => {
+            let v = json(
+                "www.googleapis.com",
+                &format!(
+                    "/youtube/v3/channels?part=statistics&id={}&key={}",
+                    enc(opt),
+                    enc(&key(id)?)
+                ),
+            )?;
+            card.value = v["items"][0]["statistics"]["subscriberCount"]
+                .as_str()
+                .ok_or(invalid)?
+                .into();
+        }
+        "LeetCode Stats" => {
+            if opt.is_empty() {
+                return Err("Имя LeetCode".into());
+            }
+            let body = serde_json::json!({"query":"query($name: String!) { matchedUser(username:$name) { submitStats { acSubmissionNum { difficulty count } } userCalendar { streak } } }","variables":{"name":opt}});
+            let data = request(
+                "leetcode.com",
+                "/graphql/",
+                "Content-Type: application/json\r\n",
+                Some(&body.to_string()),
+            )?;
+            let u = &data["data"]["matchedUser"];
+            card.title = format!("Серия • {}", u["userCalendar"]["streak"]);
+            card.value = format!(
+                "{} задач",
+                u["submitStats"]["acSubmissionNum"][0]["count"]
+                    .as_u64()
+                    .ok_or(invalid)?
+            );
+        }
+        _ => return services(id, opt),
+    }
+    Ok(card)
+}
+#[derive(Default)]
+pub struct Feeds {
+    pub values: HashMap<String, Card>,
+    next: HashMap<String, Instant>,
+    pending: HashMap<String, Receiver<Result<Card>>>,
+}
+impl Feeds {
+    pub fn refresh(&mut self, id: &str) {
+        self.next.remove(id);
+        self.pending.remove(id);
+        self.values.remove(id);
+    }
+    pub fn tick(&mut self, cfg: &Settings) {
+        let now = Instant::now();
+        self.pending.retain(|id, rx| {
+            let value = match rx.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(_) => Err("Ошибка загрузки".into()),
+            };
+            self.values
+                .insert(id.clone(), value.unwrap_or_else(|e| Card::new(id, e)));
+            false
+        });
+        for id in &cfg.layout {
+            if !(is_weather(id)
+                || matches!(id.as_str(), "Currency" | "WhatsApp")
+                || GROUPS[6..].iter().any(|g| g.1.contains(&id.as_str())))
+                || id == "Wallpaper Gallery"
+            {
+                continue;
+            }
+            if self.pending.len() >= 4
+                || self.pending.contains_key(id)
+                || self.next.get(id).is_some_and(|n| now < *n)
+            {
+                continue;
+            }
+            let (tx, rx) = mpsc::channel();
+            let name = id.clone();
+            self.next.insert(
+                name.clone(),
+                now + Duration::from_secs(
+                    if cfg.source.get(id).is_some_and(|s| s.ends_with(".json")) {
+                        15
+                    } else if is_weather(id) {
+                        900
+                    } else {
+                        300
+                    },
+                ),
+            );
+            self.pending.insert(name.clone(), rx);
+            let input = Settings {
+                city: cfg.city.clone(),
+                tickers: cfg.tickers.clone(),
+                ticker: cfg.ticker.clone(),
+                coin: cfg.coin.clone(),
+                amount: cfg.amount,
+                pair: cfg.pair.clone(),
+                source: cfg.source.clone(),
+                ..Default::default()
+            };
+            std::thread::spawn(move || {
+                let _ = tx.send(get(&name, &input));
+            });
+        }
+    }
+}
+
+fn services(id: &str, opt: &str) -> Result<Card> {
+    let now = chrono::Utc::now().date_naive();
+    let ago = |days| now - chrono::Duration::days(days);
+    let invalid = "Сервис не вернул данные";
+    let post = |host: &str, path: &str, body: Value| {
+        request(
+            host,
+            path,
+            &format!(
+                "Authorization: Bearer {}\r\nContent-Type: application/json\r\n",
+                key(id)?
+            ),
+            Some(&body.to_string()),
+        )
+    };
+    let mut c = Card::new(id, "");
+    let uid = enc(opt.trim_start_matches('@'));
+    match id {
+        "X Profile" => {
+            let v = bearer(
+                "api.x.com",
+                &format!("/2/users/by/username/{uid}?user.fields=public_metrics"),
+                id,
+            )?;
+            c.value = v["data"]["public_metrics"]["followers_count"]
+                .as_u64()
+                .ok_or(invalid)?
+                .to_string();
+        }
+        "Instagram" => {
+            let v = bearer(
+                "graph.instagram.com",
+                &format!("/v23.0/{uid}?fields=username,followers_count"),
+                id,
+            )?;
+            c.value = v["followers_count"].as_u64().ok_or(invalid)?.to_string();
+        }
+        "TikTok" => {
+            let v = bearer(
+                "open.tiktokapis.com",
+                "/v2/user/info/?fields=display_name,follower_count",
+                id,
+            )?;
+            c.value = v["data"]["user"]["follower_count"]
+                .as_u64()
+                .ok_or(invalid)?
+                .to_string();
+        }
+        "Resend" => {
+            let v = bearer("api.resend.com", "/emails?limit=100", id)?;
+            let list = v["data"].as_array().ok_or(invalid)?;
+            let recent = list
+                .iter()
+                .filter(|r| {
+                    r["created_at"]
+                        .as_str()
+                        .and_then(|s| s.get(..10))
+                        .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
+                        .is_some_and(|t| t >= ago(6))
+                })
+                .collect::<Vec<_>>();
+            let ok = recent
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r["last_event"].as_str(),
+                        Some("delivered" | "opened" | "clicked")
+                    )
+                })
+                .count();
+            c.value = format!("{ok} / {} за 7 дн.", recent.len());
+            if v["has_more"] == true {
+                c.rows.push("По последним 100 письмам".into());
+            }
+        }
+        "Linear" => {
+            let body = serde_json::json!({"query":"{viewer {assignedIssues(first: 50) {nodes {title state {type}}}}}"});
+            let v = request(
+                "api.linear.app",
+                "/graphql",
+                &format!(
+                    "Authorization: {}\r\nContent-Type: application/json\r\n",
+                    key(id)?
+                ),
+                Some(&body.to_string()),
+            )?;
+            let list = v["data"]["viewer"]["assignedIssues"]["nodes"]
+                .as_array()
+                .ok_or(invalid)?;
+            let mut active = 0;
+            for r in list {
+                match r["state"]["type"].as_str() {
+                    Some("started") => active += 1,
+                    Some("canceled" | "completed") => continue,
+                    _ => {}
+                }
+                c.rows.push(r["title"].as_str().unwrap_or_default().into());
+            }
+            c.value = format!("{active} / {} в работе", c.rows.len());
+        }
+        "Supabase" => {
+            let v = bearer(
+                "api.supabase.com",
+                &format!("/v1/projects/{uid}/health?services=auth&services=db&services=rest"),
+                id,
+            )?;
+            for s in v.as_array().ok_or(invalid)? {
+                c.rows.push(format!("{}   {}", s["name"], s["status"]));
+            }
+            c.value = if c.rows.is_empty() {
+                return Err(invalid.into());
+            } else if v.as_array().unwrap().iter().all(|s| s["healthy"] == true) {
+                "OK".into()
+            } else {
+                "Проверить".into()
+            };
+        }
+        "Plausible" => {
+            let v = post(
+                "plausible.io",
+                "/api/v2/query",
+                serde_json::json!({"site_id":opt,"metrics":["visitors"],"date_range":[ago(6).to_string(),now.to_string()]}),
+            )?;
+            c.value = format!(
+                "{} за 7 дн.",
+                v["results"][0]["metrics"][0].as_u64().ok_or(invalid)?
+            );
+        }
+        "Dub" => {
+            let v = bearer("api.dub.co", "/analytics?event=clicks&interval=7d", id)?;
+            c.value = format!("{} кликов", v["clicks"].as_u64().ok_or(invalid)?);
+        }
+        "Search Console" => {
+            let v = post(
+                "www.googleapis.com",
+                &format!("/webmasters/v3/sites/{}/searchAnalytics/query", enc(opt)),
+                serde_json::json!({"startDate":ago(28).to_string(),"endDate":ago(1).to_string(),"dimensions":["date"]}),
+            )?;
+            c.points = v["rows"]
+                .as_array()
+                .ok_or(invalid)?
+                .iter()
+                .filter_map(|r| number(&r["clicks"]))
+                .map(|n| n as _)
+                .collect();
+            c.value = format!("{:.0} кликов", c.points.iter().sum::<f32>());
+        }
+        "DataFast Chart" => {
+            let v = bearer(
+                "datafa.st",
+                &format!(
+                    "/api/v1/analytics/timeseries?fields=visitors&interval=day&startAt={}&endAt={now}",
+                    ago(13)
+                ),
+                id,
+            )?;
+            let list = v["data"]
+                .as_array()
+                .or_else(|| v.as_array())
+                .or_else(|| v["visitors"].as_array())
+                .ok_or(invalid)?;
+            c.points = list
+                .iter()
+                .filter_map(|r| number(&r["visitors"]).or_else(|| number(r)))
+                .map(|n| n as f32)
+                .collect();
+            if c.points.is_empty() {
+                return Err(invalid.into());
+            }
+            c.value = format!("{:.0} за 7 дн.", c.points.iter().rev().take(7).sum::<f32>());
+        }
+        _ => {
+            let v = match id.trim_end_matches(" Chart") {
+                "Polar" => bearer("api.polar.sh", "/v1/orders/?limit=100", id)?,
+                "Stripe" => bearer(
+                    "api.stripe.com",
+                    &format!(
+                        "/v1/balance_transactions?limit=100&created%5Bgte%5D={}",
+                        ago(29).and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp()
+                    ),
+                    id,
+                )?,
+                "Dodo" | "Dodo Payments" => {
+                    bearer("live.dodopayments.com", "/payments?page_size=100", id)?
+                }
+                "Paddle" => bearer(
+                    "api.paddle.com",
+                    "/transactions?status=completed&per_page=30",
+                    id,
+                )?,
+                "Lemon Squeezy" => {
+                    bearer("api.lemonsqueezy.com", "/v1/orders?page%5Bsize%5D=100", id)?
+                }
+                "Shopify" => {
+                    if opt.is_empty()
+                        || opt.len() > 63
+                        || !opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    {
+                        return Err("Укажите магазин".into());
+                    }
+                    request(
+                        &format!("{opt}.myshopify.com"),
+                        "/admin/api/2026-10/orders.json?status=any&limit=100&fields=financial_status,created_at,currency,current_subtotal_price",
+                        &format!("X-Shopify-Access-Token: {}\r\n", key(id)?),
+                        None,
+                    )?
+                }
+                "Gumroad" => bearer(
+                    "api.gumroad.com",
+                    &format!("/v2/sales?after={}", ago(30)),
+                    id,
+                )?,
+                _ => return Err("Укажите JSON".into()),
+            };
+            return veladock::revenue::summarize(id, &v, now);
+        }
+    }
+    Ok(c)
+}

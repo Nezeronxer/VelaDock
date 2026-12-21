@@ -1,0 +1,50 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod graphics;
+#[cfg(windows)]
+mod metrics;
+#[cfg(windows)]
+mod net;
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
+mod ui;
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("VelaDock requires Windows 10 or 11.");
+}
+
+#[cfg(windows)]
+fn main() {
+    use windows::{
+        Win32::{
+            Foundation::*,
+            System::{Com::*, Threading::*},
+        },
+        core::w,
+    };
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) == Some("--guard") {
+        shell::watchdog(&args[1..]);
+        return;
+    }
+    unsafe {
+        let Ok(_lock) = CreateMutexW(None, false, w!("Local\\VelaDock.Desktop")) else {
+            return;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let _ = std::fs::create_dir_all(shell::home());
+    std::panic::set_hook(Box::new(|p| {
+        let _ = std::fs::write(shell::home().join("failure.log"), p.to_string());
+    }));
+    if let Err(e) = app::run() {
+        shell::show_error(&e.to_string());
+    }
+}

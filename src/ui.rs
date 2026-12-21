@@ -1,0 +1,1619 @@
+use crate::{
+    metrics::{self, Metrics},
+    net, shell,
+};
+use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
+use egui::*;
+use std::{collections::HashMap, path::Path, sync::mpsc::Receiver, time::Instant};
+use veladock::{
+    GROUPS, Settings, THEMES,
+    timer::{Timer, duration},
+};
+use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
+
+pub struct Dock {
+    hover: Option<(HWND, Instant)>,
+    previews: Vec<(HWND, Rect, shell::Thumbnail)>,
+    preview_time: Instant,
+    pub cfg: Settings,
+    pub hwnd: HWND,
+    pub taskbar: shell::Taskbar,
+    pub monitors: usize,
+    pub bounds: [i32; 4],
+    pub warp: bool,
+    pub page: String,
+    pub quit: bool,
+    rx: Receiver<Metrics>,
+    m: Metrics,
+    last: HWND,
+    apps: Vec<shell::App>,
+    pins: Vec<String>,
+    icons: HashMap<String, Option<TextureHandle>>,
+    since: Instant,
+    now: u64,
+    last_save: u64,
+    saved: Vec<u8>,
+    alarm: String,
+    watch: Timer,
+    timer: Timer,
+    pomo: Timer,
+    resting: bool,
+    group: usize,
+    filter: String,
+    edit: String,
+    query: String,
+    selected: NaiveDate,
+    err: String,
+    brightness: Option<f32>,
+    storage: Option<(u64, u64)>,
+    bin: Option<(i64, i64)>,
+    recent: Vec<String>,
+    programs: Vec<String>,
+    pub feeds: net::Feeds,
+    token: String,
+    context: String,
+    drag: Option<String>,
+    offset: f32,
+}
+impl Dock {
+    pub fn new(cfg: Settings, hwnd: HWND) -> Self {
+        let mut d = Self {
+            hover: None,
+            previews: vec![],
+            preview_time: Instant::now(),
+            cfg,
+            hwnd,
+            taskbar: shell::Taskbar::new(),
+            monitors: 1,
+            bounds: [0; 4],
+            warp: false,
+            page: String::new(),
+            quit: false,
+            rx: metrics::sample(),
+            m: Metrics::default(),
+            last: shell::foreground(),
+            apps: vec![],
+            pins: shell::links(false),
+            icons: HashMap::new(),
+            since: Instant::now(),
+            now: 0,
+            last_save: 0,
+            saved: vec![],
+            alarm: String::new(),
+            watch: Timer::default(),
+            timer: Timer::default(),
+            pomo: Timer::default(),
+            resting: false,
+            group: 0,
+            filter: String::new(),
+            edit: String::new(),
+            query: String::new(),
+            selected: Local::now().date_naive(),
+            err: String::new(),
+            brightness: None,
+            storage: None,
+            bin: None,
+            recent: vec![],
+            programs: vec![],
+            feeds: net::Feeds::default(),
+            token: String::new(),
+            context: String::new(),
+            drag: None,
+            offset: 0.,
+        };
+        d.refresh();
+        d
+    }
+    pub fn pin(&mut self, path: String) {
+        if !self.cfg.pins.contains(&path) && !self.pins.contains(&path) {
+            self.cfg.pins.push(path);
+        }
+        if !self.cfg.layout.iter().any(|w| w == "Apps") {
+            self.cfg.insert("Apps", 0)
+        }
+    }
+    fn refresh(&mut self) {
+        let apps = shell::windows();
+        self.apps
+            .retain(|a| apps.iter().any(|x| x.handle == a.handle));
+        for a in apps {
+            if let Some(old) = self.apps.iter_mut().find(|x| x.handle == a.handle) {
+                *old = a
+            } else {
+                self.apps.push(a)
+            }
+        }
+        self.taskbar.refresh();
+        if self.layout_has("Storage") {
+            self.storage = shell::storage(&self.cfg.drive);
+        }
+        if self.layout_has("Recycle Bin") {
+            self.bin = shell::trash();
+        }
+        if self.layout_has("Recently Opened") && self.now.is_multiple_of(5) {
+            self.recent = shell::links(true);
+        }
+        self.feeds.tick(&self.cfg);
+    }
+    fn layout_has(&self, id: &str) -> bool {
+        self.cfg.layout.iter().any(|x| x == id) || self.page == id
+    }
+    fn save(&mut self) {
+        if let Ok(bytes) = serde_json::to_vec(&self.cfg)
+            && bytes != self.saved
+        {
+            match self.cfg.save(&shell::home().join("settings.json")) {
+                Ok(()) => self.saved = bytes,
+                Err(e) => self.err = e.to_string(),
+            }
+        }
+        self.last_save = self.now;
+    }
+    fn phase(&self) -> u64 {
+        if self.resting {
+            self.cfg.rest * 60
+        } else {
+            self.cfg.focus * 60
+        }
+    }
+    pub fn tick(&mut self) -> bool {
+        let h = shell::foreground();
+        if h != self.hwnd && !h.is_invalid() {
+            self.last = h
+        }
+        let now = self.since.elapsed().as_secs();
+        let dt = now - self.now;
+        if dt == 0 {
+            return false;
+        }
+        self.now = now;
+        while let Ok(m) = self.rx.try_recv() {
+            self.m = m
+        }
+        self.refresh();
+        let time = Local::now();
+        let date = time.format("%F").to_string();
+        if self.cfg.track && shell::active() && self.last == h {
+            let path = shell::exe(h);
+            if let Some(app) = Path::new(&path).file_name() {
+                self.cfg.days.entry(date.clone()).or_default().track(
+                    time.hour() as _,
+                    &app.to_string_lossy(),
+                    dt.min(6) as _,
+                );
+            }
+            while self.cfg.days.len() > 365 {
+                self.cfg.days.pop_first();
+            }
+        }
+        if self.timer.running() && self.timer.elapsed(now) >= self.cfg.timer {
+            self.timer.reset();
+            self.alert("Таймер завершён");
+        }
+        if self.pomo.running() && self.pomo.elapsed(now) >= self.phase() {
+            if !self.resting {
+                self.cfg.days.entry(date).or_default().rounds += 1
+            }
+            self.resting = !self.resting;
+            self.pomo.reset();
+            self.pomo.toggle(now);
+            self.alert(if self.resting {
+                "Время отдохнуть"
+            } else {
+                "Начало фокуса"
+            });
+        }
+        if self.now - self.last_save >= if self.page.is_empty() { 15 } else { 2 } {
+            self.save()
+        }
+        true
+    }
+    fn alert(&mut self, label: &str) {
+        self.alarm = label.into();
+        if self.cfg.default_alert {
+            std::thread::spawn(|| unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                    windows::Win32::UI::WindowsAndMessaging::MB_OK,
+                );
+            });
+        }
+    }
+    pub fn height(&self) -> f32 {
+        [48., 60., 74.][self.cfg.size]
+    }
+    fn tile_width(&self, id: &str) -> f32 {
+        let h = self.height();
+        let ratio = match id {
+            "Apps" => {
+                return (self.pins.len() + self.cfg.pins.len() + self.apps.len() + 1) as f32
+                    * (h - 9.)
+                    + 8.;
+            }
+            "CPU" | "RAM" | "Battery" | "Battery Ring" | "Battery Gauge" | "Battery Core"
+            | "Day Number" | "Analog Minimal" | "Now Playing Mini" | "Recycle Bin" | "Language"
+            | "Tray" | "Keyboard" | "Notifications" | "Show Desktop" | "Screenshot Capture"
+            | "Theme Toggle" | "Do Not Disturb" => 1.,
+            "Now Playing" | "7 Days" | "Hourly" | "Today & Forecast" => 4.2,
+            "Clock" if self.cfg.seconds || self.cfg.use12 => 2.55,
+            "Clock" | "Date" | "Flip Clock" | "World Time" | "Weather" | "Timer" | "Stopwatch"
+            | "Microphone" => 1.95,
+            _ => 2.8,
+        };
+        ratio * h
+    }
+    pub fn width(&self) -> f32 {
+        (self
+            .cfg
+            .layout
+            .iter()
+            .map(|w| self.tile_width(w) + 4.)
+            .sum::<f32>()
+            + 44.)
+            .max(130.)
+    }
+    pub fn popup_width(&self) -> f32 {
+        match self.page.as_str() {
+            "widgets" => 1152.,
+            "menu" => 310.,
+            "settings" => 650.,
+            _ => 510.,
+        }
+    }
+    pub fn popup_height(&self) -> f32 {
+        match self.page.as_str() {
+            "widgets" => 640.,
+            "menu" => {
+                if self.context.is_empty() {
+                    169.
+                } else {
+                    245.
+                }
+            }
+            "settings" => 505.,
+            "preview" => 185.,
+            _ => 350.,
+        }
+    }
+    fn go(&mut self, id: &str) {
+        self.page = if self.page == id {
+            String::new()
+        } else {
+            id.to_owned()
+        };
+        self.token.clear();
+        self.edit.clear();
+        self.err.clear();
+        if id == "Brightness" {
+            self.brightness = metrics::brightness(self.hwnd, None)
+        }
+        if id == "Recently Opened" {
+            self.recent = shell::links(true)
+        }
+        if id == "Commands" {
+            self.programs = files::installed()
+        }
+        if id == "Calendar" {
+            self.selected = Local::now().date_naive()
+        }
+        if id == "widgets" {
+            self.filter.clear()
+        }
+        if self.page.is_empty() {
+            self.save();
+        }
+    }
+
+    pub fn ui(&mut self, ctx: &Context) {
+        if self.page != "preview" {
+            self.previews.clear();
+        }
+        let light = self.cfg.theme == 3;
+        if ctx.style().visuals.dark_mode == light {
+            ctx.set_visuals(if light {
+                Visuals::light()
+            } else {
+                Visuals::dark()
+            })
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.page.clear();
+            self.drag = None;
+            self.alarm.clear();
+            self.save();
+        }
+        if let Err(e) = self.taskbar.apply(self.cfg.mode) {
+            self.cfg.mode = 0;
+            self.err = e.to_string();
+        }
+        let bg = [
+            rgb(26, 38, 52),
+            rgb(60, 75, 98),
+            rgb(13, 14, 16),
+            rgb(248, 248, 252),
+            rgb(18, 19, 44),
+        ][self.cfg.theme];
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(bg))
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                let h = self.height().min(r.height());
+                let bar = Rect::from_min_size(
+                    pos2(
+                        r.left(),
+                        if self.cfg.top {
+                            r.top()
+                        } else {
+                            r.bottom() - h
+                        },
+                    ),
+                    vec2(r.width(), h),
+                );
+                let bounds = r.shrink2(vec2(((r.width() - self.popup_width()) * 0.5).max(0.), 0.));
+                let panel = if self.cfg.top {
+                    Rect::from_min_max(pos2(bounds.left(), bar.bottom() + 8.), bounds.max)
+                } else {
+                    Rect::from_min_max(bounds.min, pos2(bounds.right(), bar.top() - 8.))
+                };
+                if panel.height() > 32. && !self.page.is_empty() {
+                    ui.painter().rect_filled(
+                        panel,
+                        16,
+                        if light {
+                            rgb(240, 242, 248)
+                        } else {
+                            rgb(20, 25, 32)
+                        },
+                    );
+                    let mut u = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(panel.shrink(12.))
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    u.set_clip_rect(panel);
+                    u.spacing_mut().item_spacing = vec2(8., 7.);
+                    if self.page == "widgets" {
+                        self.gallery(&mut u)
+                    } else if self.page == "preview" {
+                        self.preview(&mut u)
+                    } else {
+                        let page = self.page.clone();
+                        u.horizontal(|ui| {
+                            ui.heading(match page.as_str() {
+                                "settings" => "Настройки",
+                                "menu" => "VelaDock",
+                                s => s,
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button(" × ").clicked() {
+                                    self.go(&page)
+                                }
+                            });
+                        });
+                        u.separator();
+                        ScrollArea::vertical().id_salt(&page).show(&mut u, |ui| {
+                            if !self.err.is_empty() {
+                                ui.colored_label(Color32::LIGHT_RED, &self.err);
+                            }
+                            match page.as_str() {
+                                "menu" => self.menu(ui),
+                                "settings" => self.settings(ui),
+                                _ => self.detail(ui, &page),
+                            }
+                        });
+                    }
+                }
+                self.bar(ui, bar);
+                if !self.alarm.is_empty() {
+                    let a = Rect::from_center_size(bar.center(), vec2(260., h - 6.));
+                    ui.painter().rect_filled(a, 12, rgb(31, 111, 230));
+                    text(
+                        ui,
+                        a.center(),
+                        &format!("{}     ×", self.alarm),
+                        17.,
+                        Color32::WHITE,
+                    );
+                    if ctx.input(|i| i.pointer.any_click()) {
+                        self.alarm.clear()
+                    }
+                }
+            });
+    }
+    fn bar(&mut self, ui: &mut Ui, r: Rect) {
+        let h = r.height();
+        let more = Rect::from_min_size(pos2(r.right() - 37., r.top()), vec2(37., h));
+        let response = ui.interact(more, Id::new("menu"), Sense::click_and_drag());
+        text(ui, more.center(), "•••", 15., ui.visuals().text_color());
+        if response.clicked() || response.secondary_clicked() {
+            self.context.clear();
+            self.go("menu")
+        }
+        if response.dragged() {
+            let p = shell::cursor();
+            self.cfg.top = p.y < (self.bounds[1] + self.bounds[3]) / 2;
+        }
+        if response.drag_stopped() {
+            self.save()
+        }
+        response.on_hover_text("Меню • потяните к верхнему или нижнему краю");
+        let area = Rect::from_min_max(r.min, pos2(more.left(), r.bottom()));
+        let mut sub = ui.new_child(UiBuilder::new().max_rect(area));
+        sub.set_clip_rect(area);
+        let ui = &mut sub;
+        let overflow = (self.width() - r.width()).max(0.);
+        if ui.rect_contains_pointer(area) {
+            self.offset -= ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x)
+        }
+        self.offset = self.offset.clamp(0., overflow);
+        let mut x = area.left() + 5. - self.offset + (r.width() - self.width()).max(0.) / 2.;
+        let mut dest = self.cfg.layout.len();
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        for (index, id) in self.cfg.layout.clone().iter().enumerate() {
+            let w = self.tile_width(id);
+            let rect = Rect::from_min_size(pos2(x, r.top() + 4.), vec2(w, h - 8.));
+            x += w + 4.;
+            if pointer.is_some_and(|p| p.x < rect.center().x) {
+                dest = dest.min(index);
+            }
+            if !area.intersects(rect) {
+                continue;
+            }
+            let resp = ui.interact(rect, Id::new(("tile", id)), Sense::click_and_drag());
+            self.paint(ui, rect, id, resp.hovered());
+            if id == "Apps"
+                && (self.page.is_empty() || self.page == "preview")
+                && resp.hovered()
+                && let Some(pos) = pointer
+            {
+                let i = ((pos.x - rect.left() - 4.) / (self.height() - 9.)) as usize;
+                let first = self.pins.len() + self.cfg.pins.len() + 1;
+                if let Some(app) = i.checked_sub(first).and_then(|i| self.apps.get(i)) {
+                    if let Some((h, since)) = self.hover
+                        && h == app.handle
+                    {
+                        if since.elapsed().as_millis() > 420 && !resp.dragged() && !resp.clicked() {
+                            self.page = "preview".into();
+                            self.preview_time = Instant::now();
+                        }
+                    } else {
+                        self.hover = Some((app.handle, Instant::now()));
+                    }
+                } else {
+                    self.hover = None;
+                }
+            } else if id == "Apps" && self.page.is_empty() {
+                self.hover = None;
+            }
+            if resp.secondary_clicked() {
+                self.context = id.clone();
+                self.go("menu");
+            }
+            if resp.drag_started() {
+                self.drag = Some(id.clone());
+            }
+            if resp.dragged() && self.page != "widgets" {
+                let y = shell::cursor().y;
+                if y < self.bounds[1] + 70 {
+                    self.cfg.top = true
+                } else if y > self.bounds[3] - 70 {
+                    self.cfg.top = false
+                }
+            }
+            if id == "Audio Output"
+                && resp.dragged()
+                && resp
+                    .interact_pointer_pos()
+                    .is_some_and(|p| p.y > rect.center().y)
+            {
+                self.drag = None;
+                self.change_volume(rect, resp.interact_pointer_pos().unwrap())
+            }
+            if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                self.click(id, rect, p);
+            }
+            if self.page == "widgets" {
+                let pt = rect.right_top() + vec2(-7., 7.);
+                ui.painter().circle_filled(pt, 8., rgb(240, 57, 59));
+                text(ui, pt, "−", 14., Color32::WHITE);
+                if ui
+                    .interact(
+                        Rect::from_center_size(pt, vec2(19., 19.)),
+                        Id::new(("remove", id)),
+                        Sense::click(),
+                    )
+                    .clicked()
+                {
+                    self.cfg.layout.retain(|w| w != id);
+                }
+            }
+            if self.drag.is_some() && pointer.is_some_and(|p| rect.contains(p)) {
+                let x = if dest <= index {
+                    rect.left()
+                } else {
+                    rect.right()
+                };
+                ui.painter().vline(x, r.y_range(), Stroke::new(3_f32, BLUE));
+            }
+        }
+        if let Some(id) = self.drag.clone() {
+            if let Some(p) = pointer {
+                let layer = ui
+                    .ctx()
+                    .layer_painter(LayerId::new(Order::Tooltip, Id::new("floating")));
+                layer.text(
+                    p + vec2(8., -16.),
+                    Align2::LEFT_BOTTOM,
+                    &id,
+                    FontId::proportional(15.),
+                    BLUE,
+                );
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                if pointer.is_some_and(|p| r.contains(p)) {
+                    self.cfg.insert(&id, dest);
+                }
+                self.drag = None;
+                self.save();
+            }
+        }
+        if ui.input(|i| i.pointer.secondary_clicked())
+            && pointer.is_some_and(|p| area.contains(p))
+            && self.page != "menu"
+        {
+            self.context.clear();
+            self.go("menu")
+        }
+    }
+    fn change_volume(&mut self, r: Rect, p: Pos2) {
+        let v = ((p.x - r.left() - 10.) / (r.width() - 20.)).clamp(0., 1.);
+        if metrics::volume(v).is_ok() {
+            self.m.volume = Some(v);
+            self.m.muted = false;
+        }
+    }
+
+    fn click(&mut self, id: &str, r: Rect, p: Pos2) {
+        let portion = (p.x - r.left()) / r.width();
+        match id {
+            "Apps" => {
+                let i = ((p.x - r.left() - 4.) / (self.height() - 9.)) as usize;
+                if i == 0 {
+                    shell::shortcut(&[VK_LWIN])
+                } else if let Some(path) = self.pins.iter().chain(&self.cfg.pins).nth(i - 1) {
+                    shell::open(path);
+                } else if let Some(a) = self.apps.get(i - 1 - self.pins.len() - self.cfg.pins.len())
+                {
+                    self.page.clear();
+                    self.hover = None;
+                    shell::activate(a.handle, self.last);
+                }
+            }
+            "Audio Output" => {
+                if p.y > r.center().y {
+                    self.change_volume(r, p)
+                } else if portion < 0.3 {
+                    let _ = metrics::mute(false);
+                } else {
+                    self.go(id)
+                }
+            }
+            "Microphone" => {
+                if let Err(e) = metrics::mute(portion < 0.5) {
+                    self.err = e.to_string();
+                    self.go("Microphone")
+                }
+            }
+            s if s.starts_with("Now Playing") => {
+                shell::shortcut(&[if id == "Now Playing Mini" || id.ends_with("(compact)") {
+                    VK_MEDIA_PLAY_PAUSE
+                } else if portion < 0.25 {
+                    VK_MEDIA_PREV_TRACK
+                } else if portion > 0.75 {
+                    VK_MEDIA_NEXT_TRACK
+                } else {
+                    VK_MEDIA_PLAY_PAUSE
+                }])
+            }
+            "Timer" | "Stopwatch" | "Pomodoro" if portion > 0.68 => self.toggle(id),
+            "Todos" if portion < 0.25 => {
+                if let Some(t) = self.cfg.todos.iter_mut().find(|t| !t.0) {
+                    t.0 = true
+                } else {
+                    self.go(id)
+                }
+            }
+            "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Temperature" => {
+                shell::open("taskmgr.exe");
+            }
+            "Tray" => shell::shortcut(&[VK_LWIN, VK_B]),
+            "Notifications" => {
+                shell::shortcut(&[VK_LWIN, if shell::win11() { VK_N } else { VK_A }])
+            }
+            "Show Desktop" => shell::shortcut(&[VK_LWIN, VK_D]),
+            "Language" => shell::shortcut(&[VK_LWIN, VK_SPACE]),
+            "Keyboard" => {
+                shell::open("osk.exe");
+            }
+            "Do Not Disturb" => {
+                shell::open("ms-settings:notifications");
+            }
+            "Theme Toggle" => {
+                if let Err(e) = shell::theme() {
+                    self.alert(&e.to_string())
+                }
+            }
+            "Screenshot Capture" => {
+                if portion > 0.68 {
+                    shell::open("shell:Screenshots");
+                } else if portion < 0.33 {
+                    shell::shortcut(&[VK_LWIN, VK_SNAPSHOT])
+                } else {
+                    shell::shortcut(&[VK_LWIN, VK_SHIFT, VK_S])
+                }
+            }
+            "Quick Toggles" => {
+                shell::open(
+                    [
+                        "ms-settings:network-wifi",
+                        "ms-settings:bluetooth",
+                        "ms-settings:network-mobilehotspot",
+                        "ms-settings:network-airplanemode",
+                    ][(portion * 4.).min(3.) as usize],
+                );
+            }
+            _ => self.go(id),
+        }
+    }
+    fn toggle(&mut self, id: &str) {
+        match id {
+            "Timer" => self.timer.toggle(self.now),
+            "Pomodoro" => self.pomo.toggle(self.now),
+            _ => self.watch.toggle(self.now),
+        }
+    }
+    fn menu(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().button_padding = vec2(8., 3.);
+        let id = self.context.clone();
+        if !id.is_empty() {
+            if ui.button(format!("Открыть   {id}")).clicked() {
+                self.go(&id)
+            }
+            if ui.button("Убрать с панели").clicked() {
+                self.cfg.layout.retain(|w| w != &id);
+                self.page.clear();
+                self.save();
+            }
+            ui.separator();
+        }
+        if ui.button("+   Виджеты…").clicked() {
+            self.go("widgets")
+        }
+        if ui.button("⚙   Настройки…").clicked() {
+            self.go("settings")
+        }
+        if ui
+            .button(if self.cfg.top {
+                "Перенести вниз"
+            } else {
+                "Перенести вверх"
+            })
+            .clicked()
+        {
+            self.cfg.top = !self.cfg.top;
+            self.page.clear();
+            self.save();
+        }
+        if ui.button("Выйти из VelaDock").clicked() {
+            self.quit = true
+        }
+    }
+    fn settings(&mut self, ui: &mut Ui) {
+        ui.strong("Оформление");
+        ui.horizontal_wrapped(|ui| {
+            for (i, t) in THEMES.iter().enumerate() {
+                ui.selectable_value(&mut self.cfg.theme, i, *t);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Размер");
+            for (i, t) in ["S", "M", "L"].into_iter().enumerate() {
+                ui.selectable_value(&mut self.cfg.size, i, t);
+            }
+        });
+        ui.add(Slider::new(&mut self.cfg.opacity, 35..=100).text("Непрозрачность стекла, %"));
+        ui.add(Slider::new(&mut self.cfg.lift, 0..=100).text("Отступ от края"));
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.cfg.top, true, "Сверху");
+            ui.selectable_value(&mut self.cfg.top, false, "Снизу");
+            ui.checkbox(&mut self.cfg.autohide, "Автоскрытие");
+            for n in 0..self.monitors {
+                ui.selectable_value(&mut self.cfg.monitor, n, format!("Экран {}", n + 1));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Панель Windows");
+            for (i, t) in ["Оставить", "Автоскрытие", "Скрыть"].iter().enumerate()
+            {
+                ui.selectable_value(&mut self.cfg.mode, i, *t);
+            }
+        });
+        ui.checkbox(
+            &mut self.cfg.track,
+            "Считать экранное время на этом компьютере",
+        );
+        ui.checkbox(&mut self.cfg.default_alert, "Звук таймера");
+        let mut a = shell::startup();
+        if ui
+            .checkbox(&mut a, "Запускать при входе в Windows")
+            .changed()
+            && let Err(e) = shell::autorun(a)
+        {
+            self.err = e.to_string();
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Виджеты").clicked() {
+                self.go("widgets")
+            }
+            if ui.button("Вернуть начальный набор").clicked() {
+                self.cfg.layout = Settings::default().layout;
+            }
+            if ui.button("Папка данных").clicked() {
+                shell::open(&shell::home().to_string_lossy());
+            }
+            if ui.button("Обновления").clicked() {
+                shell::open("https://github.com/Nezeronxer/VelaDock/releases/latest");
+            }
+        });
+        ui.small(format!(
+            "VelaDock {}   •   Direct3D 11   •   {}",
+            env!("CARGO_PKG_VERSION"),
+            if self.warp { "WARP" } else { "GPU" }
+        ));
+        if ui.button("Завершить работу").clicked() {
+            self.quit = true;
+        }
+    }
+    fn gallery(&mut self, ui: &mut Ui) {
+        let full = ui.available_rect_before_wrap();
+        let side = (full.width() * 0.2).clamp(125., 220.);
+        let mut left = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
+            full.min,
+            pos2(full.left() + side, full.bottom()),
+        )));
+        left.add(
+            TextEdit::singleline(&mut self.filter)
+                .hint_text("Поиск виджетов")
+                .desired_width(side - 14.),
+        );
+        ScrollArea::vertical().id_salt("cats").show(&mut left, |u| {
+            for (i, g) in std::iter::once("Все виджеты")
+                .chain(GROUPS.iter().map(|g| g.0))
+                .enumerate()
+            {
+                let selected = self.group == i;
+                let b = Button::new(RichText::new(g).size(14.).color(if selected {
+                    Color32::WHITE
+                } else {
+                    u.visuals().text_color()
+                }))
+                .fill(if selected { BLUE } else { Color32::TRANSPARENT });
+                if u.add_sized([side - 12., 29.], b).clicked() {
+                    self.group = i;
+                    self.filter.clear();
+                }
+            }
+        });
+        ui.painter().vline(
+            full.left() + side,
+            full.y_range(),
+            Stroke::new(1_f32, Color32::from_gray(90)),
+        );
+        let mut right = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
+            pos2(full.left() + side + 15., full.top()),
+            full.max,
+        )));
+        right.horizontal(|u| {
+            u.heading(if self.group == 0 {
+                "Все виджеты"
+            } else {
+                GROUPS[self.group - 1].0
+            });
+            u.weak(format!("{} на панели", self.cfg.layout.len()));
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                if u.button(" × ").clicked() {
+                    self.go("widgets")
+                }
+            });
+        });
+        let filter = self.filter.to_lowercase();
+        ScrollArea::vertical()
+            .id_salt(("gallery", self.group, &filter))
+            .show(&mut right, |u| {
+                let cols = ((u.available_width() / 210.) as usize).clamp(1, 3);
+                let w = (u.available_width() - 12. * cols as f32) / cols as f32;
+                for (i, (cat, names)) in GROUPS.iter().enumerate() {
+                    if self.group != 0 && i + 1 != self.group {
+                        continue;
+                    }
+                    let names: Vec<_> = names
+                        .iter()
+                        .filter(|s| {
+                            s.to_lowercase().contains(&filter)
+                                || cat.to_lowercase().contains(&filter)
+                        })
+                        .collect();
+                    if names.is_empty() {
+                        continue;
+                    }
+                    u.add_space(10.);
+                    u.strong(*cat);
+                    for row in names.chunks(cols) {
+                        u.horizontal(|u| {
+                            for &&name in row {
+                                u.vertical(|u| {
+                                    let (rect, resp) = u
+                                        .allocate_exact_size(vec2(w, 65.), Sense::click_and_drag());
+                                    let tile = Rect::from_center_size(
+                                        rect.center(),
+                                        vec2(self.tile_width(name).min(w - 3.), 58.),
+                                    );
+                                    self.paint(u, tile, name, resp.hovered());
+                                    if resp.clicked() {
+                                        self.cfg.insert(name, 0);
+                                        self.offset = 0.;
+                                        self.save();
+                                    }
+                                    if resp.drag_started() {
+                                        self.drag = Some(name.to_string());
+                                    }
+                                    let (label, _) =
+                                        u.allocate_exact_size(vec2(w, 16.), Sense::hover());
+                                    text(
+                                        u,
+                                        label.center(),
+                                        &format!(
+                                            "{}{}",
+                                            if self.cfg.layout.iter().any(|x| x == name) {
+                                                "✓  "
+                                            } else {
+                                                ""
+                                            },
+                                            name
+                                        ),
+                                        12.,
+                                        u.visuals().text_color(),
+                                    );
+                                });
+                            }
+                        });
+                    }
+                }
+            });
+    }
+
+    fn paint(&mut self, ui: &mut Ui, r: Rect, id: &str, hover: bool) {
+        if !ui.is_rect_visible(r) {
+            return;
+        }
+        let mut child = ui.new_child(UiBuilder::new().max_rect(r));
+        child.set_clip_rect(ui.clip_rect().intersect(r));
+        let ui = &child;
+        let p = ui.painter();
+        let c = r.center();
+        let h = r.height();
+        let fg = if self.cfg.theme == 3 {
+            rgb(20, 22, 29)
+        } else {
+            Color32::WHITE
+        };
+        let sub = fg.gamma_multiply(0.72);
+        let tint = if self.cfg.theme == 3 {
+            Color32::from_black_alpha(14)
+        } else {
+            Color32::from_white_alpha(18)
+        };
+        let accent = match id {
+            "Pomodoro" if self.resting => GREEN,
+            "Pomodoro" => RED,
+            "Stopwatch" => rgb(239, 144, 19),
+            _ => BLUE,
+        };
+        let radius = (h * 0.26) as u8;
+        p.rect_filled(r, radius, tint);
+        if hover || matches!(id, "Pomodoro" | "Timer") {
+            p.rect_stroke(
+                r,
+                radius,
+                Stroke::new(if hover { 1.5_f32 } else { 1. }, accent),
+                StrokeKind::Inside,
+            );
+        }
+        let now = Local::now();
+        let time = now
+            .format(veladock::clock(self.cfg.use12, self.cfg.seconds))
+            .to_string();
+        let date = now.format("%d.%m.%Y").to_string();
+        let day = self.cfg.days.get(&now.format("%F").to_string());
+        let m = &self.m;
+        let s = h / 52.;
+        let label = |title: &str, value: &str| {
+            let x = r.left() + 10. * s;
+            let n = (r.width() / (8. * s)).max(2.) as usize;
+            p.text(
+                pos2(x, c.y - 10. * s),
+                Align2::LEFT_CENTER,
+                short(title, n),
+                FontId::proportional(11. * s),
+                sub,
+            );
+            p.text(
+                pos2(x, c.y + 8. * s),
+                Align2::LEFT_CENTER,
+                short(value, n),
+                FontId::proportional(17. * s),
+                fg,
+            );
+        };
+        let symbol = |a: &str| text(ui, c, a, 19. * s, fg);
+        let ring = |v: f32, title: &str| {
+            arc(ui, c, h * 0.41, 1., sub.gamma_multiply(0.25));
+            arc(ui, c, h * 0.41, v / 100., accent);
+            text(ui, c - vec2(0., 4. * s), &format!("{v:.0}"), 14. * s, fg);
+            text(ui, c + vec2(0., 9. * s), title, 8. * s, sub);
+        };
+        match id {
+            "Apps" => {
+                let step = self.height() - 9.;
+                let center = |i: usize| pos2(r.left() + 4. + (i as f32 + 0.5) * step, c.y);
+                for i in [-1., 1.] {
+                    for j in [-1., 1.] {
+                        p.rect_filled(
+                            Rect::from_center_size(
+                                center(0) + vec2(i, j) * 6.7 * s,
+                                vec2(11., 11.) * s,
+                            ),
+                            1,
+                            fg,
+                        );
+                    }
+                }
+                let pins = self
+                    .pins
+                    .iter()
+                    .chain(&self.cfg.pins)
+                    .map(|k| (k.as_str(), None));
+                for (i, (path, app)) in pins
+                    .chain(self.apps.iter().map(|a| (a.path.as_str(), Some(a))))
+                    .enumerate()
+                {
+                    let pt = center(i + 1);
+                    let rect = Rect::from_center_size(pt, Vec2::splat(31. * s));
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    let icon = self.icons.entry(path.to_owned()).or_insert_with(|| {
+                        shell::icon(path)
+                            .map(|im| ui.ctx().load_texture(path, im, TextureOptions::LINEAR))
+                    });
+                    if let Some(icon) = icon {
+                        p.image(
+                            icon.id(),
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        let name = app.map_or(path, |a| &a.title);
+                        text(ui, pt, &short(name, 2), 14., fg);
+                    }
+                    if let Some(a) = app {
+                        let width = if a.handle == self.last { 15. } else { 4. };
+                        p.rect_filled(
+                            Rect::from_center_size(pos2(pt.x, r.bottom() - 4.), vec2(width, 3.)),
+                            2,
+                            BLUE,
+                        );
+                    }
+                }
+            }
+            "CPU" => ring(m.cpu, "CPU"),
+            "RAM" => ring(m.ram, "RAM"),
+            "Top CPU" | "Top RAM" => {
+                let v = if id == "Top CPU" {
+                    &m.top_cpu
+                } else {
+                    &m.top_ram
+                };
+                for (i, (name, n)) in v.iter().enumerate() {
+                    let y = r.top() + (10. + 16. * i as f32) * s;
+                    p.text(
+                        pos2(r.left() + 6., y),
+                        Align2::LEFT_CENTER,
+                        short(name, 13),
+                        FontId::proportional(10. * s),
+                        fg,
+                    );
+                    p.text(
+                        pos2(r.right() - 6., y),
+                        Align2::RIGHT_CENTER,
+                        format!("{n:.0}{}", if id == "Top CPU" { "%" } else { "M" }),
+                        FontId::proportional(10. * s),
+                        fg,
+                    );
+                }
+            }
+            "Temperature" => label(
+                &format!("CPU {:.0}%   RAM {:.0}%", m.cpu, m.ram),
+                &m.temperature
+                    .map_or("Нет датчика".into(), |t| format!("{t:.0} °C")),
+            ),
+            "Network" => {
+                chart(ui, r.shrink(5.), &m.incoming, BLUE.gamma_multiply(0.55));
+                label(
+                    &format!("↑ {}", metrics::speed(m.up)),
+                    &format!("↓ {}", metrics::speed(m.down)),
+                )
+            }
+            "Battery" | "Battery Ring" | "Battery Gauge" | "Battery Dots" | "Battery Core" => {
+                if let Some((n, ac)) = m.power {
+                    match id {
+                        "Battery Ring" => ring(n as f32, "%"),
+                        "Battery Gauge" => {
+                            arc(ui, c, h * 0.4, n as f32 / 100., GREEN);
+                            symbol(&n.to_string());
+                        }
+                        "Battery Core" | "Battery Dots" => {
+                            dots(
+                                ui,
+                                r,
+                                n as f32 / 100.,
+                                if id == "Battery Core" { 12 } else { 36 },
+                                GREEN,
+                                sub,
+                                &format!("{n}%"),
+                            );
+                        }
+                        _ => {
+                            p.rect_filled(r, radius, if n < 15 { RED } else { BLUE });
+                            text(
+                                ui,
+                                c,
+                                &format!("{}{n}", if ac { "⚡" } else { "" }),
+                                15. * s,
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                } else {
+                    symbol("AC")
+                }
+            }
+            "Day Progress" | "Month Progress" | "Year Progress" => {
+                let i = if id == "Day Progress" {
+                    0
+                } else if id == "Month Progress" {
+                    1
+                } else {
+                    2
+                };
+                let v = veladock::progress(now.naive_local())[i];
+                dots(
+                    ui,
+                    r,
+                    v,
+                    [48, 30, 48][i],
+                    fg,
+                    sub,
+                    &format!(
+                        "{}      {:.0}%",
+                        [
+                            now.format("%d.%m").to_string(),
+                            now.format("%m.%Y").to_string(),
+                            now.year().to_string()
+                        ][i],
+                        v * 100.
+                    ),
+                );
+            }
+            "Audio Output" | "Brightness" => {
+                let val = if id == "Brightness" {
+                    self.brightness
+                } else {
+                    m.volume
+                };
+                let v = val.unwrap_or_default();
+                let title = if id == "Brightness" {
+                    "☀   Яркость"
+                } else if m.muted {
+                    "×   Без звука"
+                } else {
+                    "♪   Динамики"
+                };
+                let top = c.y - h * 0.22;
+                p.text(
+                    pos2(r.left() + 9., top),
+                    Align2::LEFT_CENTER,
+                    title,
+                    FontId::proportional(12. * s),
+                    fg,
+                );
+                p.text(
+                    pos2(r.right() - 9., top),
+                    Align2::RIGHT_CENTER,
+                    if val.is_some() {
+                        format!("{:.0}%", 100. * v)
+                    } else {
+                        "—".into()
+                    },
+                    FontId::proportional(11. * s),
+                    sub,
+                );
+                let bar =
+                    Rect::from_center_size(c + vec2(0., h * 0.19), vec2(r.width() - 20., h * 0.25));
+                p.rect_filled(bar, 10, tint);
+                let end = bar.left() + v * bar.width();
+                p.rect_filled(
+                    Rect::from_min_max(bar.min, pos2(end, bar.bottom())),
+                    10,
+                    accent,
+                );
+                p.circle_filled(pos2(end, bar.center().y), h * 0.115, Color32::WHITE);
+            }
+            "Microphone" => symbol(&format!(
+                "{}     {}",
+                if m.mic_muted == Some(true) {
+                    "Mic ×"
+                } else {
+                    "Mic"
+                },
+                if m.muted { "×" } else { "♪" }
+            )),
+            id if id.starts_with("Now Playing") => {
+                let play = if m.song.playing { "II" } else { "▶" };
+                if id == "Now Playing Mini" {
+                    arc(ui, c, h * 0.39, m.song.progress, BLUE);
+                    symbol(play)
+                } else {
+                    let t = if m.song.title.is_empty() {
+                        "Нет воспроизведения"
+                    } else {
+                        &m.song.title
+                    };
+                    text(
+                        ui,
+                        c - vec2(0., 10. * s),
+                        &short(t, (r.width() / 7.) as _),
+                        12. * s,
+                        fg,
+                    );
+                    text(
+                        ui,
+                        c + vec2(0., 9. * s),
+                        &if id.ends_with("(compact)") {
+                            format!("{}    {play}", short(&m.song.artist, 10))
+                        } else {
+                            format!("◀◀       {play}       ▶▶")
+                        },
+                        13. * s,
+                        fg,
+                    );
+                    p.line_segment(
+                        [
+                            r.left_bottom() - vec2(0., 2.),
+                            r.left_bottom() + vec2(r.width() * m.song.progress, -2.),
+                        ],
+                        Stroke::new(3_f32, accent),
+                    );
+                }
+            }
+            "Timer" | "Stopwatch" | "Pomodoro" => {
+                let (timer, title, sec) = match id {
+                    "Timer" => (
+                        &self.timer,
+                        "Таймер",
+                        self.timer.remaining(self.now, self.cfg.timer),
+                    ),
+                    "Stopwatch" => (&self.watch, "Секундомер", self.watch.elapsed(self.now)),
+                    _ => (
+                        &self.pomo,
+                        if self.resting {
+                            "Перерыв"
+                        } else {
+                            "Фокус"
+                        },
+                        self.pomo.remaining(self.now, self.phase()),
+                    ),
+                };
+                label(title, &duration(sec));
+                let a = pos2(r.right() - 0.42 * h, c.y);
+                p.circle_filled(a, 0.31 * h, accent);
+                text(
+                    ui,
+                    a,
+                    if timer.running() { "II" } else { "▶" },
+                    13. * s,
+                    Color32::WHITE,
+                );
+            }
+            "Todos" => {
+                let done = self.cfg.todos.iter().filter(|x| x.0).count();
+                label(
+                    &format!("✓   {done} / {}", self.cfg.todos.len()),
+                    self.cfg
+                        .todos
+                        .iter()
+                        .find(|x| !x.0)
+                        .map_or("Задачи", |t| &t.1),
+                );
+            }
+            "Notes" => label(
+                "Заметки",
+                self.cfg
+                    .notebook
+                    .first()
+                    .unwrap_or(&self.cfg.notes)
+                    .lines()
+                    .next()
+                    .unwrap_or("+ Новая"),
+            ),
+            "Calendar" => label(
+                &date,
+                self.cfg
+                    .events
+                    .range(now.format("%F").to_string()..)
+                    .next()
+                    .and_then(|(_, e)| e.lines().next())
+                    .unwrap_or("Нет событий"),
+            ),
+            "Screen Time" | "Day Timeline" => {
+                let total = day.map_or(0, |d| d.total());
+                label(
+                    "Экранное время",
+                    &format!("{} ч {} м", total / 3600, total / 60 % 60),
+                );
+                if let Some(d) = day {
+                    let a =
+                        Rect::from_min_max(pos2(r.right() - 48. * s, c.y), r.max - vec2(6., 6.));
+                    chart(ui, a, &d.hours.map(|n| n as f32), BLUE);
+                }
+            }
+            "Clock" => label(&date, &time),
+            "Date" => label(&now.format("%a").to_string(), &date),
+            "Flip Clock" => {
+                for (i, v) in [now.hour(), now.minute()].iter().enumerate() {
+                    let b = Rect::from_center_size(
+                        pos2(r.left() + (0.25 + 0.5 * i as f32) * r.width(), c.y),
+                        vec2(r.width() / 2. - 5., h - 6.),
+                    );
+                    p.rect_filled(b, 8, rgb(30, 32, 36));
+                    text(ui, b.center(), &format!("{v:02}"), 25. * s, Color32::WHITE);
+                    p.hline(b.x_range(), c.y, Stroke::new(1_f32, Color32::BLACK));
+                }
+            }
+            "Segment Clock" => {
+                p.text(
+                    c,
+                    Align2::CENTER_CENTER,
+                    now.format("%H:%M:%S").to_string(),
+                    FontId::monospace(23. * s),
+                    fg,
+                );
+            }
+            "Day Number" => {
+                text(
+                    ui,
+                    c - vec2(0., 14. * s),
+                    &now.format("%a").to_string(),
+                    11. * s,
+                    RED,
+                );
+                text(
+                    ui,
+                    c + vec2(0., 6. * s),
+                    &now.day().to_string(),
+                    23. * s,
+                    fg,
+                );
+            }
+            "Analog Minimal" => analog(ui, c, h * 0.43, now.hour(), now.minute(), fg),
+            "World Time" => {
+                let z = self.cfg.zones[0];
+                label(
+                    &format!("UTC {:+.2}", z as f32 / 60.),
+                    &(Utc::now() + chrono::Duration::minutes(z.into()))
+                        .format("%H:%M")
+                        .to_string(),
+                );
+            }
+            "World Clocks" => {
+                for (i, z) in self.cfg.zones.iter().enumerate() {
+                    let t = Utc::now() + chrono::Duration::minutes((*z).into());
+                    analog(
+                        ui,
+                        pos2(r.left() + r.width() * (i as f32 + 0.5) / 3., c.y),
+                        h * 0.39,
+                        t.hour(),
+                        t.minute(),
+                        fg,
+                    )
+                }
+            }
+            "7 Days" => {
+                for i in 0..7 {
+                    let d = now.date_naive()
+                        + chrono::Duration::days(i - now.weekday().num_days_from_monday() as i64);
+                    let pt = pos2(r.left() + (i as f32 + 0.5) * r.width() / 7., c.y);
+                    text(
+                        ui,
+                        pt - vec2(0., 10. * s),
+                        &d.format("%a").to_string(),
+                        10. * s,
+                        sub,
+                    );
+                    text(
+                        ui,
+                        pt + vec2(0., 8. * s),
+                        &d.day().to_string(),
+                        15. * s,
+                        if d == now.date_naive() { RED } else { fg },
+                    );
+                }
+            }
+            "Storage" => {
+                if let Some((a, b)) = self.storage {
+                    label("Свободно", &format!("{:.1} ГБ", a as f64 / 1073741824.));
+                    p.hline(
+                        r.left()..=r.left() + r.width() * (1. - a as f32 / b as f32),
+                        r.bottom() - 3.,
+                        Stroke::new(3_f32, RED),
+                    );
+                } else {
+                    symbol("—")
+                }
+            }
+            "Recycle Bin" => symbol(&self.bin.map_or("♲".into(), |(n, _)| format!("♲ {n}"))),
+            "Recently Opened" => label(
+                "Недавние",
+                self.recent.first().map_or("Открыть", |x| stem(x)),
+            ),
+            "Search" => label("Поиск", "Сеть или папка"),
+            "Commands" => label("Команды", ">_   Запуск"),
+            "Screenshot Capture" => symbol("▣     ⌗     ▤"),
+            "Tray" => symbol("⌃"),
+            "Language" => symbol(&shell::language(self.last)),
+            "Theme Toggle" => symbol("◐"),
+            "Show Desktop" => symbol("▭"),
+            "Keyboard" => symbol("⌨"),
+            "Do Not Disturb" => symbol("☾"),
+            "Notifications" => symbol("☷"),
+            "Quick Toggles" => symbol("WiFi   BT   ◎   ✈"),
+            "Wallpaper Gallery" => label("Обои", "Галерея"),
+            _ => {
+                if let Some(data) = self.feeds.values.get(id) {
+                    if !data.points.is_empty() {
+                        chart(ui, r.shrink(7.), &data.points, GREEN.gamma_multiply(0.55));
+                    }
+                    label(&data.title, &data.value);
+                } else {
+                    label(id, "Подключить")
+                }
+            }
+        }
+    }
+
+    fn detail(&mut self, ui: &mut Ui, id: &str) {
+        match id {
+            "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands"
+            | "Wallpaper Gallery" => self.files(ui, id),
+            "Audio Output" | "Microphone" => {
+                if let Some(mut v) = self.m.volume
+                    && ui
+                        .add(Slider::new(&mut v, 0.0..=1.0).text("Громкость"))
+                        .changed()
+                {
+                    let _ = metrics::volume(v);
+                    self.m.volume = Some(v);
+                }
+                for (mic, title) in [(false, "Динамики"), (true, "Микрофон")] {
+                    if ui.button(format!("{title} • вкл / выкл")).clicked()
+                        && let Err(e) = metrics::mute(mic)
+                    {
+                        self.err = e.to_string();
+                    }
+                }
+                if ui.button("Выбрать устройство").clicked() {
+                    shell::open("ms-settings:sound");
+                }
+            }
+            "Brightness" => {
+                if let Some(mut v) = self.brightness {
+                    if ui
+                        .add(Slider::new(&mut v, 0.0..=1.0).text("Яркость"))
+                        .changed()
+                    {
+                        self.brightness = metrics::brightness(self.hwnd, Some(v));
+                    }
+                } else {
+                    ui.label("Монитор не отвечает по DDC/CI.");
+                }
+                if ui.button("Настройки экрана").clicked() {
+                    shell::open("ms-settings:display");
+                }
+            }
+            "Network" => {
+                ui.label(format!(
+                    "↓ {}    ↑ {}",
+                    metrics::speed(self.m.down),
+                    metrics::speed(self.m.up)
+                ));
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 130.), Sense::hover());
+                chart(ui, r, &self.m.incoming, BLUE);
+                if ui.button("Сеть и Интернет").clicked() {
+                    shell::open("ms-settings:network-status");
+                }
+            }
+            id if id.starts_with("Battery") => {
+                ui.label(self.m.power.map_or(
+                    "Батарея не обнаружена".into(),
+                    |(v, ac)| {
+                        format!(
+                            "{v}% • {}",
+                            if ac {
+                                "от сети"
+                            } else {
+                                "от батареи"
+                            }
+                        )
+                    },
+                ));
+                if ui.button("Электропитание").clicked() {
+                    shell::open("ms-settings:powersleep");
+                }
+            }
+            id if id.starts_with("Now Playing") => {
+                ui.label(&self.m.song.title);
+                ui.weak(&self.m.song.artist);
+                ui.add(ProgressBar::new(self.m.song.progress));
+                ui.horizontal(|u| {
+                    for (k, t) in [
+                        (VK_MEDIA_PREV_TRACK, "◀◀"),
+                        (VK_MEDIA_PLAY_PAUSE, "▶ / II"),
+                        (VK_MEDIA_NEXT_TRACK, "▶▶"),
+                    ] {
+                        if u.button(t).clicked() {
+                            shell::shortcut(&[k])
+                        }
+                    }
+                });
+            }
+            "CPU" | "RAM" | "Temperature" | "Top CPU" | "Top RAM" | "Language" | "Tray"
+            | "Theme Toggle" | "Quick Toggles" | "Do Not Disturb" | "Notifications"
+            | "Keyboard" | "Show Desktop" | "Screenshot Capture" => {
+                if ui.button("Выполнить").clicked() {
+                    self.page.clear();
+                    self.click(id, ui.max_rect(), ui.max_rect().center())
+                }
+            }
+            "Timer" | "Stopwatch" | "Pomodoro" | "Notes" | "Todos" | "Calendar"
+            | "Day Timeline" | "Screen Time" | "Day Progress" | "Year Progress"
+            | "Month Progress" => self.productivity(ui, id),
+            _ if GROUPS[0].1.contains(&id) && !matches!(id, "Today" | "Clock & Weather") => {
+                self.productivity(ui, id)
+            }
+            _ => self.online(ui, id),
+        }
+    }
+}
+impl Drop for Dock {
+    fn drop(&mut self) {
+        self.save();
+    }
+}
+mod files;
+mod online;
+mod productivity;
+const BLUE: Color32 = rgb(10, 132, 255);
+const GREEN: Color32 = rgb(33, 194, 102);
+const RED: Color32 = rgb(245, 65, 59);
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+fn stem(path: &str) -> &str {
+    Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+}
+fn short(v: &str, n: usize) -> String {
+    let mut chars = v.chars();
+    let mut s: String = chars.by_ref().take(n).collect();
+    if chars.next().is_some() {
+        s.pop();
+        s.push('…');
+    }
+    s
+}
+fn text(ui: &Ui, at: Pos2, s: &str, size: f32, color: Color32) {
+    ui.painter().text(
+        at,
+        Align2::CENTER_CENTER,
+        s,
+        FontId::proportional(size),
+        color,
+    );
+}
+fn arc(ui: &Ui, c: Pos2, r: f32, v: f32, color: Color32) {
+    let pts = (0..=48)
+        .map(|i| {
+            c + Vec2::angled(std::f32::consts::TAU * (i as f32 / 48. * v.clamp(0., 1.) - 0.25)) * r
+        })
+        .collect();
+    ui.painter()
+        .add(Shape::line(pts, Stroke::new(r * 0.15, color)));
+}
+fn chart(ui: &Ui, r: Rect, data: &[f32], color: Color32) {
+    if data.len() < 2 {
+        return;
+    }
+    let max = data.iter().copied().fold(f32::MIN, f32::max);
+    let min = data.iter().copied().fold(f32::MAX, f32::min);
+    let pts = data
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            pos2(
+                r.left() + r.width() * i as f32 / (data.len() - 1) as f32,
+                r.bottom() - r.height() * (n - min) / (max - min).max(0.00001),
+            )
+        })
+        .collect();
+    ui.painter()
+        .add(Shape::line(pts, Stroke::new(1.5_f32, color)));
+}
+fn dots(ui: &Ui, r: Rect, v: f32, n: usize, fg: Color32, sub: Color32, label: &str) {
+    let cols = n / 3;
+    let step = (r.width() - 12.) / cols as f32;
+    for i in 0..n {
+        let c = r.min
+            + vec2(
+                6. + step * (0.5 + (i % cols) as f32),
+                r.height() * (0.16 + 0.175 * (i / cols) as f32),
+            );
+        ui.painter().circle_filled(
+            c,
+            (step * 0.37).min(r.height() * 0.078),
+            if (i as f32) < v * n as f32 {
+                fg
+            } else {
+                sub.gamma_multiply(0.22)
+            },
+        );
+    }
+    text(
+        ui,
+        r.center() + vec2(0., r.height() * 0.29),
+        label,
+        r.height() * 0.21,
+        sub,
+    );
+}
+fn analog(ui: &Ui, c: Pos2, r: f32, h: u32, m: u32, color: Color32) {
+    let tick = |f: f32| Vec2::angled((f - 0.25) * std::f32::consts::TAU) * r;
+    for i in 0..12 {
+        ui.painter()
+            .circle_filled(c + tick(i as f32 / 12.), 1., color);
+    }
+    for (f, l) in [
+        ((h as f32 + m as f32 / 60.) / 12., 0.55),
+        (m as f32 / 60., 0.85),
+    ] {
+        ui.painter()
+            .line_segment([c, c + tick(f) * l], Stroke::new(1.7_f32, color));
+    }
+    ui.painter().circle_filled(c, 1.7, RED);
+}
