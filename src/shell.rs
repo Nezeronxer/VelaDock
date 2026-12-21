@@ -115,8 +115,11 @@ pub fn pid(h: HWND) -> u32 {
     id
 }
 pub fn exe(h: HWND) -> String {
+    process_path(pid(h))
+}
+pub fn process_path(id: u32) -> String {
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid(h)) else {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else {
             return String::new();
         };
         let mut b = [0; 2048];

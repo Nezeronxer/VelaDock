@@ -45,10 +45,11 @@ fn main() {
         Some("--audio-test") => vm::audio_test(&mut report),
         Some("--vm-test") => vm::run(&mut report),
         Some("--displays") => vm::displays::check(&mut report),
+        Some("--mixer") => vm::mixer::check(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi --displays or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -74,6 +75,7 @@ fn main() {
 #[path = "qa"]
 mod vm {
     pub mod displays;
+    pub mod mixer;
     use std::{
         env, fs, io,
         mem::size_of,

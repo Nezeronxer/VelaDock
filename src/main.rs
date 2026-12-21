@@ -2,6 +2,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod controls;
 #[cfg(windows)]
 mod display;

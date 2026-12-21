@@ -17,13 +17,14 @@ use windows::{
     },
     core::Result,
 };
-pub fn endpoint(mic: bool) -> Result<IAudioEndpointVolume> {
+fn device(mic: bool) -> Result<IMMDevice> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        devices
-            .GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eMultimedia)?
-            .Activate(CLSCTX_ALL, None)
+        devices.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eMultimedia)
     }
+}
+pub fn endpoint(mic: bool) -> Result<IAudioEndpointVolume> {
+    unsafe { device(mic)?.Activate(CLSCTX_ALL, None) }
 }
 pub fn mute(mic: bool) -> Result<()> {
     unsafe {
@@ -145,6 +146,7 @@ pub struct Metrics {
     pub up: f32,
     pub top_cpu: Vec<(String, f32)>,
     pub top_ram: Vec<(String, f32)>,
+    pub output: String,
     pub volume: Option<f32>,
     pub muted: bool,
     pub mic_muted: Option<bool>,
@@ -158,13 +160,19 @@ const TOP: u8 = 1;
 const SENSORS: u8 = 2;
 const MEDIA: u8 = 4;
 const NET: u8 = 8;
+const AUDIO: u8 = 16;
 pub fn demand(layout: &[String], gallery: bool) -> u8 {
-    let mut mask = if gallery { TOP | SENSORS | NET } else { 0 };
+    let mut mask = if gallery {
+        TOP | SENSORS | NET | AUDIO
+    } else {
+        0
+    };
     for id in layout {
         mask |= match id.as_str() {
             "Top CPU" | "Top RAM" => TOP,
             "Temperature" => SENSORS,
             "Network" => NET,
+            "Audio Output" | "Microphone" | "Recorder" | "Talk" => AUDIO,
             s if s.starts_with("Now Playing") => MEDIA,
             _ => 0,
         }
@@ -257,16 +265,24 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
                     v.remove(0);
                 }
             }
-            let d = endpoint(false).ok();
-            unsafe {
-                m.volume = d.as_ref().and_then(|d| d.GetMasterVolumeLevelScalar().ok());
-                m.muted = d
-                    .and_then(|d| d.GetMute().ok())
-                    .is_some_and(|b| b.as_bool());
-                m.mic_muted = endpoint(true)
-                    .and_then(|d| d.GetMute())
-                    .ok()
-                    .map(|b| b.as_bool());
+            if mask & AUDIO != 0 {
+                let speaker = device(false).ok();
+                m.output = speaker
+                    .as_ref()
+                    .and_then(crate::audio::name)
+                    .unwrap_or_default();
+                unsafe {
+                    let d: Option<IAudioEndpointVolume> =
+                        speaker.and_then(|s| s.Activate(CLSCTX_ALL, None).ok());
+                    m.volume = d.as_ref().and_then(|d| d.GetMasterVolumeLevelScalar().ok());
+                    m.muted = d
+                        .and_then(|d| d.GetMute().ok())
+                        .is_some_and(|b| b.as_bool());
+                    m.mic_muted = endpoint(true)
+                        .and_then(|d| d.GetMute())
+                        .ok()
+                        .map(|b| b.as_bool());
+                }
             }
             m.power = shell::battery();
             if mask & MEDIA != 0 {

@@ -39,6 +39,7 @@ pub struct Dock {
     demand: std::sync::Arc<std::sync::atomic::AtomicU8>,
     cover: Option<TextureHandle>,
     m: Metrics,
+    mixer: Option<crate::audio::Mixer>,
     last: HWND,
     apps: Vec<shell::App>,
     pins: Vec<String>,
@@ -121,6 +122,7 @@ impl Dock {
             demand,
             cover: None,
             m: Metrics::default(),
+            mixer: None,
             last: shell::foreground(),
             apps: vec![],
             pins: shell::pinned(),
@@ -416,6 +418,11 @@ impl Dock {
         }
         self.now = now;
         self.poll_login();
+        if matches!(self.page.as_str(), "Audio Output" | "Microphone") {
+            self.refresh_mixer();
+        } else {
+            self.mixer = None;
+        }
         if now >= self.alarm_until {
             self.alarm.clear();
         }
@@ -541,6 +548,7 @@ impl Dock {
         match self.page.as_str() {
             "widgets" => 640.,
             "from" | "to" => 416.,
+            "Audio Output" | "Microphone" => 425.,
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
             "menu" => {
                 let base = if self.context == "Apps" && self.app_menu.is_some() {
@@ -600,6 +608,9 @@ impl Dock {
         self.err.clear();
         if id == "Quick Toggles" {
             self.updating = Some(radio::start(self.radio_tab, radio::Action::Read));
+        }
+        if matches!(id, "Audio Output" | "Microphone") {
+            self.refresh_mixer();
         }
         if id == "Brightness" {
             self.brightness.refresh()
@@ -1789,19 +1800,27 @@ impl Dock {
                     m.volume
                 };
                 let v = val.unwrap_or_default();
+                let speaker = short(m.output.split(" (").next().unwrap_or_default(), 11);
                 let title = if id == "Brightness" {
-                    "☀   Яркость"
+                    "Яркость"
                 } else if m.muted {
-                    "×   Без звука"
+                    "Без звука"
+                } else if speaker.is_empty() {
+                    "Динамики"
                 } else {
-                    "♪   Динамики"
+                    &speaker
                 };
                 let top = c.y - h * 0.22;
+                if id == "Brightness" {
+                    text(ui, pos2(r.left() + 17. * s, top), "☀", 16. * s, sub);
+                } else {
+                    media::speaker(p, pos2(r.left() + 17. * s, top), s, sub, m.muted);
+                }
                 p.text(
-                    pos2(r.left() + 9., top),
+                    pos2(r.left() + 31. * s, top),
                     Align2::LEFT_CENTER,
                     title,
-                    FontId::proportional(12. * s),
+                    strong(12. * s),
                     fg,
                 );
                 p.text(
@@ -2483,26 +2502,7 @@ impl Dock {
             }
             "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands"
             | "Wallpaper Gallery" => self.files(ui, id),
-            "Audio Output" | "Microphone" => {
-                if let Some(mut v) = self.m.volume
-                    && ui
-                        .add(Slider::new(&mut v, 0.0..=1.0).text("Громкость"))
-                        .changed()
-                {
-                    let _ = metrics::volume(v);
-                    self.m.volume = Some(v);
-                }
-                for (mic, title) in [(false, "Динамики"), (true, "Микрофон")] {
-                    if ui.button(format!("{title} • вкл / выкл")).clicked()
-                        && let Err(e) = metrics::mute(mic)
-                    {
-                        self.err = e.to_string();
-                    }
-                }
-                if ui.button("Выбрать устройство").clicked() {
-                    shell::open("ms-settings:sound");
-                }
-            }
+            "Audio Output" | "Microphone" => self.mixer_panel(ui),
             "Brightness" => {
                 if let Some(mut v) = self.brightness.value {
                     if ui

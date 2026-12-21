@@ -36,8 +36,11 @@ pub fn recycle(owner: HWND, paths: &[String]) -> Result<bool> {
 }
 
 fn app_id(store: IPropertyStore) -> Option<HSTRING> {
+    string_property(store, &PKEY_AppUserModel_ID)
+}
+pub fn string_property(store: IPropertyStore, key: &PROPERTYKEY) -> Option<HSTRING> {
     unsafe {
-        let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let mut value = store.GetValue(key).ok()?;
         let mut text = [0; 512];
         let result = PropVariantToString(&value, &mut text);
         let _ = PropVariantClear(&mut value);

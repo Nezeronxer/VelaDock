@@ -21,7 +21,144 @@ fn skip(p: &Painter, pt: Pos2, h: f32, dir: f32, fg: Color32) {
         p.add(Shape::convex_polygon(points.to_vec(), fg, Stroke::NONE));
     }
 }
+pub(super) fn speaker(p: &Painter, c: Pos2, s: f32, color: Color32, muted: bool) {
+    p.circle_filled(c, 10. * s, color.gamma_multiply(0.09));
+    let stroke = Stroke::new(1.3 * s, color);
+    p.add(Shape::closed_line(
+        [
+            (-6., -2.),
+            (-4., -2.),
+            (-0.4, -5.),
+            (-0.4, 5.),
+            (-4., 2.),
+            (-6., 2.),
+        ]
+        .map(|(x, y)| c + vec2(x, y) * s)
+        .to_vec(),
+        stroke,
+    ));
+    if muted {
+        p.line_segment([c + vec2(-6., -6.) * s, c + vec2(6., 6.) * s], stroke);
+    } else {
+        for r in [3.5, 6.5] {
+            p.add(Shape::line(
+                (0..=8)
+                    .map(|i| c + Vec2::angled((i as f32 - 4.) * 0.17) * r * s)
+                    .collect(),
+                stroke,
+            ));
+        }
+    }
+}
+
 impl Dock {
+    pub(super) fn refresh_mixer(&mut self) {
+        match crate::audio::Mixer::read() {
+            Ok(mixer) => self.mixer = Some(mixer),
+            Err(e) => {
+                self.mixer = None;
+                self.err = e.to_string();
+            }
+        }
+    }
+    pub(super) fn mixer_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal(|u| {
+            let level = self.m.volume.unwrap_or_default();
+            let mut v = (level * 100.).round();
+            u.strong("Громкость");
+            u.spacing_mut().slider_width = 214.;
+            if u.add_enabled(
+                self.m.volume.is_some(),
+                Slider::new(&mut v, 0.0..=100.).integer().suffix("%"),
+            )
+            .changed()
+            {
+                match metrics::volume(v / 100.) {
+                    Ok(()) => {
+                        self.m.volume = Some(v / 100.);
+                        self.m.muted = false
+                    }
+                    Err(e) => self.err = e.to_string(),
+                }
+            }
+        });
+        ui.horizontal_wrapped(|u| {
+            for (mic, title, muted) in [
+                (false, "Выход", self.m.muted),
+                (true, "Микрофон", self.m.mic_muted.unwrap_or(false)),
+            ] {
+                if u.selectable_label(
+                    !muted,
+                    format!("{title}   {}", if muted { "выкл" } else { "вкл" }),
+                )
+                .clicked()
+                {
+                    match metrics::mute(mic) {
+                        Err(e) => self.err = e.to_string(),
+                        Ok(()) if mic => self.m.mic_muted = Some(!muted),
+                        Ok(()) => self.m.muted = !muted,
+                    }
+                }
+            }
+            if u.link("Настройки Windows").clicked() {
+                shell::open("ms-settings:sound");
+            }
+        });
+        let Some(mixer) = self.mixer.as_mut() else {
+            return;
+        };
+        ui.separator();
+        ui.strong("Устройства вывода");
+        let mut change = None;
+        for output in &mixer.outputs {
+            if ui
+                .radio(output.selected, short(&output.name, 57))
+                .on_hover_text(&output.name)
+                .clicked()
+                && !output.selected
+            {
+                change = Some(output.id.clone());
+            }
+        }
+        ui.separator();
+        ui.strong("Громкость приложений");
+        if mixer.channels.is_empty() {
+            ui.weak("Сейчас нет звуковых сеансов");
+        }
+        for channel in &mut mixer.channels {
+            ui.horizontal(|u| {
+                u.add_sized([150., 22.], Label::new(short(&channel.name, 19)));
+                u.spacing_mut().slider_width = 172.;
+                let mut v = channel.volume * 100.;
+                if u.add(Slider::new(&mut v, 0.0..=100.).integer().suffix("%"))
+                    .changed()
+                    && let Err(e) = channel.gain(v / 100.)
+                {
+                    self.err = e.to_string();
+                }
+                if u.button(if channel.muted {
+                    "Включить"
+                } else {
+                    "Без звука"
+                })
+                .clicked()
+                    && let Err(e) = channel.toggle()
+                {
+                    self.err = e.to_string();
+                }
+            });
+        }
+        if let Some(id) = change {
+            match crate::audio::select(&id) {
+                Ok(()) => {
+                    self.err.clear();
+                    self.refresh_mixer();
+                }
+                Err(e) => self.err = format!("Выберите устройство в настройках Windows. {e}"),
+            }
+        }
+    }
+
     pub(super) fn media_tile(&self, ui: &Ui, r: Rect, id: &str, fg: Color32) {
         let p = ui.painter();
         let song = &self.m.song;

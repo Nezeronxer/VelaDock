@@ -466,6 +466,12 @@ impl ApplicationHandler for Runner {
                 view.last[0] = i32::MIN;
                 f.next = Instant::now();
             }
+            // Preserve very short clicks on sliders even when release precedes WM_PAINT.
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+                ..
+            } if view.visible => return f.render(idx, el),
             WindowEvent::RedrawRequested => return f.render(idx, el),
             WindowEvent::HoveredFile(_) if idx == f.active => f.dock.file_hover(true),
             WindowEvent::HoveredFileCancelled => f.dock.file_hover(false),
