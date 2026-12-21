@@ -267,6 +267,199 @@ impl Weather {
         c
     }
 }
+pub fn github_pages(
+    mut fetch: impl FnMut(usize) -> Result<Value, String>,
+    size: usize,
+    mut visit: impl FnMut(&Value),
+) -> Result<String, String> {
+    let mut seen = std::collections::HashSet::new();
+    for page in 1..=10 {
+        let data = fetch(page)?;
+        let rows = data.as_array().ok_or("Нет списка GitHub")?;
+        let previous = seen.len();
+        for item in rows {
+            if item["id"].is_null() {
+                return Err("Нет идентификатора GitHub".into());
+            }
+            if seen.insert(item["id"].to_string()) {
+                visit(item);
+            }
+        }
+        if rows.len() < size {
+            return Ok(String::new());
+        }
+        if seen.len() == previous {
+            break;
+        }
+    }
+    Ok("+".into())
+}
+
+pub fn supabase_count(v: &Value) -> Option<u64> {
+    if !v["error"].is_null() {
+        return None;
+    }
+    v["result"].as_array()?.first()?["count"].as_u64()
+}
+
+pub fn resend(
+    today: NaiveDate,
+    mut fetch: impl FnMut(&str) -> Result<Value, String>,
+) -> Result<Card, String> {
+    let invalid = "Нет списка писем Resend";
+    let mut sent = 0;
+    let mut delivered = 0;
+    let mut cursor = String::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut partial = true;
+    'pages: for _ in 0..10 {
+        let v = fetch(&cursor)?;
+        let list = v["data"].as_array().ok_or(invalid)?;
+        for item in list {
+            let date = item["created_at"]
+                .as_str()
+                .and_then(|s| s.get(..10))
+                .and_then(|s| s.parse::<NaiveDate>().ok())
+                .ok_or(invalid)?;
+            if (today - date).num_days() > 6 {
+                partial = false;
+                break 'pages;
+            }
+            let id = item["id"].as_str().ok_or(invalid)?;
+            if date > today || !seen.insert(id.to_owned()) {
+                continue;
+            }
+            match item["last_event"].as_str().ok_or(invalid)? {
+                "scheduled" | "canceled" | "cancelled" | "failed" | "suppressed" => continue,
+                "delivered" | "opened" | "clicked" => delivered += 1,
+                _ => {}
+            }
+            sent += 1;
+        }
+        if v["has_more"] != true {
+            partial = false;
+            break;
+        }
+        let next = list.last().and_then(|x| x["id"].as_str()).ok_or(invalid)?;
+        if cursor == next {
+            break;
+        }
+        cursor = next.into();
+    }
+    let mut c = Card::new(
+        "Resend",
+        format!("{delivered} / {sent}{}", if partial { "*" } else { "" }),
+    );
+    c.rows.push(format!(
+        "7 дней по UTC    доставлено {delivered}    отправлено {sent}"
+    ));
+    if partial {
+        c.rows
+            .push("* Показана часть писем, до 1000 последних.".into());
+    }
+    Ok(c)
+}
+
+pub fn linear(
+    mut fetch: impl FnMut(Option<&str>) -> Result<Value, String>,
+) -> Result<Card, String> {
+    let invalid = "Нет списка задач Linear";
+    let mut c = Card::new("Linear", "");
+    let mut cursor = None::<String>;
+    let mut active = 0;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..10 {
+        let v = fetch(cursor.as_deref())?;
+        let issues = &v["data"]["viewer"]["assignedIssues"];
+        for item in issues["nodes"].as_array().ok_or(invalid)? {
+            if !seen.insert(item["id"].as_str().ok_or(invalid)?.to_owned()) {
+                continue;
+            }
+            match item["state"]["type"].as_str().ok_or(invalid)? {
+                "started" => active += 1,
+                "canceled" | "completed" => continue,
+                _ => {}
+            }
+            c.rows.push(
+                item["title"]
+                    .as_str()
+                    .ok_or(invalid)?
+                    .chars()
+                    .take(160)
+                    .collect(),
+            );
+        }
+        let info = &issues["pageInfo"];
+        if info["hasNextPage"] != true {
+            cursor = None;
+            break;
+        }
+        let next = info["endCursor"].as_str().ok_or(invalid)?;
+        if cursor.as_deref() == Some(next) {
+            break;
+        }
+        cursor = Some(next.into());
+    }
+    c.value = format!(
+        "{active} / {} в работе{}",
+        c.rows.len(),
+        if cursor.is_some() { "*" } else { "" }
+    );
+    if cursor.is_some() {
+        c.rows
+            .insert(0, "* Показана часть задач, до 500 последних.".into());
+    }
+    Ok(c)
+}
+
+// Weekly totals count unique visitors. A person can appear on several days.
+pub fn visitors(
+    id: &str,
+    end: NaiveDate,
+    previous: &Value,
+    current: &Value,
+    days: Option<&Value>,
+) -> Option<Card> {
+    let total = |v: &Value| {
+        if days.is_some() {
+            v["results"][0]["metrics"][0].as_u64()
+        } else {
+            v["totals"]["visitors"].as_u64()
+        }
+    };
+    let (old, new) = (total(previous)?, total(current)?);
+    let change = match (old, new) {
+        (0, 0) => "0%".into(),
+        (0, _) => "с нуля".into(),
+        _ => format!("{:+.1}%", (new as f64 / old as f64 - 1.) * 100.),
+    };
+    let mut c = Card::new(
+        &format!("{}  {change}", id.trim_end_matches(" Chart")),
+        new.to_string(),
+    );
+    c.rows
+        .push(format!("Посетители за 7 дней    {new}    {change}"));
+    c.rows.push(format!("Прошлые 7 дней    {old}"));
+    c.points = vec![0.; 14];
+    let mut insert = |when: &Value, n: &Value| {
+        let day = when.as_str()?.get(..10)?.parse::<NaiveDate>().ok()?;
+        let slot = usize::try_from(13 - (end - day).num_days()).ok()?;
+        *c.points.get_mut(slot)? = n.as_u64()? as f32;
+        Some(())
+    };
+    if let Some(v) = days {
+        for item in v["results"].as_array()? {
+            insert(&item["dimensions"][0], &item["metrics"][0])?;
+        }
+    } else {
+        for v in [previous, current] {
+            for item in v["data"].as_array()? {
+                insert(&item["timestamp"], &item["visitors"])?;
+            }
+        }
+    }
+    Some(c)
+}
 pub fn rates(v: &Value) -> Option<Card> {
     let mut c = Card::new("Курсы", v["time_last_update_utc"].as_str().unwrap_or(""));
     for (name, n) in v["rates"].as_object()? {
@@ -290,6 +483,82 @@ impl Card {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn mail_stops_at_the_week_boundary_and_skips_scheduled_and_duplicates() {
+        let mail = |id: i32, date: &str, state: &str| json!({"id":id.to_string(),"created_at":format!("{date} 01:00:00+00"),"last_event":state});
+        let sent = mail(3, "2026-12-21", "opened");
+        let result=resend("2026-12-21".parse().unwrap(),|cursor|Ok(match cursor {
+            ""=>json!({"data":[mail(4,"2026-12-21","scheduled"),sent],"has_more":true}),
+            "3"=>json!({"data":[sent,mail(2,"2026-12-15","bounced"),mail(1,"2026-12-14","delivered")],"has_more":true}),
+            _=>panic!("unexpected page")
+        })).unwrap();
+        assert_eq!(result.value, "1 / 2");
+    }
+    #[test]
+    fn github_deduplicates_and_flags_truncated_pages() {
+        let mut names = vec![];
+        let marker = github_pages(
+            |page| {
+                Ok(if page == 1 {
+                    json!([{"id":3},{"id":2}])
+                } else {
+                    json!([{"id":2},{"id":1}])
+                })
+            },
+            2,
+            |item| names.push(item["id"].as_u64().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(marker, "+");
+        assert_eq!(names, [3, 2, 1]);
+        assert_eq!(
+            github_pages(|_| Ok(json!([])), 50, |_| unreachable!()).unwrap(),
+            ""
+        );
+    }
+    #[test]
+    fn supabase_missing_count_is_not_zero() {
+        assert_eq!(
+            supabase_count(&json!({"result":[{"count":42}],"error":null})),
+            Some(42)
+        );
+        assert_eq!(supabase_count(&json!({"result":[],"error":null})), None);
+        assert_eq!(
+            supabase_count(&json!({"result":[{"count":0}],"error":"denied"})),
+            None
+        );
+    }
+    #[test]
+    fn linear_counts_open_assignments_across_pages() {
+        let task = |id: &str, state: &str| json!({"id":id,"title":id,"state":{"type":state}});
+        let card=linear(|cursor| {
+            let nodes=if cursor.is_none() {vec![task("A","started"),task("B","completed")]}else {
+                assert_eq!(cursor,Some("more"));
+                vec![task("A","started"),task("C","unstarted")]
+            };
+            Ok(json!({"data":{"viewer":{"assignedIssues":{"nodes":nodes,"pageInfo":{"hasNextPage":cursor.is_none(),"endCursor":"more"}}}}}))
+        }).unwrap();
+        assert_eq!(card.rows, ["A", "C"]);
+        assert_eq!(card.value, "1 / 2 в работе");
+    }
+    #[test]
+    fn weekly_visitors_are_distinct_and_points_keep_their_dates() {
+        let end = "2026-12-21".parse().unwrap();
+        let a = json!({"totals":{"visitors": 4}, "data":[{"timestamp":"2026-12-08T00:00:00Z","visitors":4}]});
+        let b = json!({"totals":{"visitors": 6}, "data":[{"timestamp":"2026-12-21T00:00:00Z","visitors":6},{"timestamp":"2026-12-20T00:00:00Z","visitors":5}]});
+        let c = visitors("DataFast Chart", end, &a, &b, None).unwrap();
+        assert_eq!(c.value, "6");
+        assert_eq!(c.title, "DataFast  +50.0%");
+        assert_eq!(c.points[0], 4.);
+        assert_eq!(c.points[11..], [0., 5., 6.]);
+        let curr = json!({"results":[{"metrics":[6]}]});
+        let prev = json!({"results":[{"metrics":[0]}]});
+        let days = json!({"results":[{"dimensions":["2026-12-21"],"metrics":[6]}]});
+        let c = visitors("Plausible", end, &prev, &curr, Some(&days)).unwrap();
+        assert_eq!(c.points[13], 6.);
+        assert!(c.title.ends_with("с нуля"));
+        assert!(visitors("DataFast", end, &b, &curr, None).is_none());
+    }
     #[test]
     fn reject_invalid() {
         for name in ["", "?a=b", "../../x", "a#b", "foo bar"] {

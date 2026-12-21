@@ -87,11 +87,14 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
                 streak: 5,
             })
         }
-        "Stock" | "Stock Chart" | "Metric" | "Crypto" | "DataFast" | "Search Console"
-        | "Plausible" | "Dub" => {
+        "Stock" | "Stock Chart" | "Metric" | "Crypto" | "DataFast" | "DataFast Chart"
+        | "Search Console" | "Plausible" | "Dub" => {
             if matches!(id, "Stock" | "Stock Chart") {
                 card.title = "AAPL  +1.53%".into();
                 card.rows.push("Apple".into());
+            }
+            if matches!(id, "DataFast" | "DataFast Chart" | "Plausible") {
+                card.title = format!("{}  +7.8%", id.trim_end_matches(" Chart"));
             }
             if matches!(id, "Metric" | "Crypto") {
                 card.title = "BTCUSD  +2.12%".into();

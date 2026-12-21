@@ -609,30 +609,53 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             card.value = card.rows.first().ok_or(invalid)?.clone();
         }
         "GitHub" | "GitHub Overview" => {
-            let data = bearer("api.github.com", "/notifications?per_page=100", id)?;
-            for r in data.as_array().ok_or(invalid)? {
-                card.rows
-                    .push(r["subject"]["title"].as_str().unwrap_or_default().into());
-            }
-            card.value = format!("{} новых", card.rows.len());
+            let more = feeds::github_pages(
+                |page| {
+                    bearer(
+                        "api.github.com",
+                        &format!("/notifications?per_page=50&page={page}"),
+                        id,
+                    )
+                },
+                50,
+                |r| {
+                    card.rows.push(
+                        r["subject"]["title"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(160)
+                            .collect(),
+                    );
+                },
+            )?;
+            card.value = format!("{}{more} новых", card.rows.len());
             if id == "GitHub Overview" {
                 let prs = bearer(
                     "api.github.com",
                     "/search/issues?q=is:pr+is:open+author:@me&per_page=1",
                     id,
                 )?;
-                let repos = bearer(
-                    "api.github.com",
-                    "/user/repos?affiliation=owner&per_page=100",
-                    id,
+                let mut stars = 0u64;
+                let more = feeds::github_pages(
+                    |page| {
+                        bearer(
+                            "api.github.com",
+                            &format!(
+                                "/user/repos?affiliation=owner&per_page=100&sort=full_name&page={page}"
+                            ),
+                            id,
+                        )
+                    },
+                    100,
+                    |r| {
+                        stars = stars.saturating_add(r["stargazers_count"].as_u64().unwrap_or(0));
+                    },
                 )?;
-                let stars: u64 = repos
-                    .as_array()
-                    .ok_or(invalid)?
-                    .iter()
-                    .filter_map(|v| v["stargazers_count"].as_u64())
-                    .sum();
-                card.title = format!("{} PR  •  {stars} ★", prs["total_count"]);
+                card.title = format!(
+                    "{} PR  •  {stars}{more} ★",
+                    prs["total_count"].as_u64().ok_or(invalid)?
+                );
             }
         }
         "GitHub Activity" => {
@@ -1054,56 +1077,33 @@ fn services(id: &str, opt: &str) -> Result<Card> {
                 .to_string();
         }
         "Resend" => {
-            let v = bearer("api.resend.com", "/emails?limit=100", id)?;
-            let list = v["data"].as_array().ok_or(invalid)?;
-            let recent = list
-                .iter()
-                .filter(|r| {
-                    r["created_at"]
-                        .as_str()
-                        .and_then(|s| s.get(..10))
-                        .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
-                        .is_some_and(|t| t >= ago(6))
-                })
-                .collect::<Vec<_>>();
-            let ok = recent
-                .iter()
-                .filter(|r| {
-                    matches!(
-                        r["last_event"].as_str(),
-                        Some("delivered" | "opened" | "clicked")
-                    )
-                })
-                .count();
-            c.value = format!("{ok} / {} за 7 дн.", recent.len());
-            if v["has_more"] == true {
-                c.rows.push("По последним 100 письмам".into());
-            }
+            return feeds::resend(now, |after| {
+                let mut path = "/emails?limit=100".to_owned();
+                if !after.is_empty() {
+                    std::thread::sleep(Duration::from_millis(500));
+                    path.push_str("&after=");
+                    path.push_str(&enc(after));
+                }
+                bearer("api.resend.com", &path, id)
+            });
         }
         "Linear" => {
-            let body = serde_json::json!({"query":"{viewer {assignedIssues(first: 50) {nodes {title state {type}}}}}"});
-            let v = request(
-                "api.linear.app",
-                "/graphql",
-                &format!(
-                    "Authorization: {}\r\nContent-Type: application/json\r\n",
-                    key(id)?
-                ),
-                Some(&body.to_string()),
-            )?;
-            let list = v["data"]["viewer"]["assignedIssues"]["nodes"]
-                .as_array()
-                .ok_or(invalid)?;
-            let mut active = 0;
-            for r in list {
-                match r["state"]["type"].as_str() {
-                    Some("started") => active += 1,
-                    Some("canceled" | "completed") => continue,
-                    _ => {}
-                }
-                c.rows.push(r["title"].as_str().unwrap_or_default().into());
-            }
-            c.value = format!("{active} / {} в работе", c.rows.len());
+            let headers = format!(
+                "Authorization: {}\r\nContent-Type: application/json\r\n",
+                key(id)?
+            );
+            return feeds::linear(|after| {
+                let body = serde_json::json!({
+                    "query":"query($after: String) {viewer {assignedIssues(first: 50, after: $after) {nodes {id title state {type}} pageInfo {hasNextPage endCursor}}}}",
+                    "variables":{"after": after}
+                });
+                request(
+                    "api.linear.app",
+                    "/graphql",
+                    &headers,
+                    Some(&body.to_string()),
+                )
+            });
         }
         "Supabase" => {
             let v = bearer(
@@ -1111,27 +1111,50 @@ fn services(id: &str, opt: &str) -> Result<Card> {
                 &format!("/v1/projects/{uid}/health?services=auth&services=db&services=rest"),
                 id,
             )?;
-            for s in v.as_array().ok_or(invalid)? {
-                c.rows.push(format!("{}   {}", s["name"], s["status"]));
+            let services = v.as_array().filter(|a| !a.is_empty()).ok_or(invalid)?;
+            for s in services {
+                c.rows.push(format!(
+                    "{}   {}",
+                    s["name"].as_str().ok_or(invalid)?,
+                    s["status"].as_str().ok_or(invalid)?
+                ));
             }
-            c.value = if c.rows.is_empty() {
-                return Err(invalid.into());
-            } else if v.as_array().unwrap().iter().all(|s| s["healthy"] == true) {
-                "OK".into()
+            c.value = if services.iter().all(|s| s["healthy"] == true) {
+                "OK"
             } else {
-                "Проверить".into()
-            };
+                "Проверить"
+            }
+            .into();
+            let response = bearer(
+                "api.supabase.com",
+                &format!("/v1/projects/{uid}/analytics/endpoints/usage.api-requests-count"),
+                id,
+            );
+            if let Some(requests) = response.as_ref().ok().and_then(feeds::supabase_count) {
+                c.title = format!("Supabase   {}", c.value);
+                c.value = format!("{requests} API");
+                c.rows.insert(0, format!("Запросы API   {requests}"));
+            } else {
+                c.rows
+                    .push("Счётчик API недоступен. Проверьте право analytics_usage_read.".into());
+            }
         }
         "Plausible" => {
-            let v = post(
-                "plausible.io",
-                "/api/v2/query",
-                serde_json::json!({"site_id":opt,"metrics":["visitors"],"date_range":[ago(6).to_string(),now.to_string()]}),
-            )?;
-            c.value = format!(
-                "{} за 7 дн.",
-                v["results"][0]["metrics"][0].as_u64().ok_or(invalid)?
-            );
+            let query = |start, end, dimensions: &[&str]| {
+                post(
+                    "plausible.io",
+                    "/api/v2/query",
+                    serde_json::json!({"site_id":opt,"metrics":["visitors"],"date_range":[start,end], "dimensions":dimensions}),
+                )
+            };
+            return feeds::visitors(
+                id,
+                now,
+                &query(ago(13), ago(7), &[])?,
+                &query(ago(6), now, &[])?,
+                Some(&query(ago(13), now, &["time:day"])?),
+            )
+            .ok_or(invalid.into());
         }
         "Dub" => {
             let v = bearer("api.dub.co", "/analytics?event=clicks&interval=7d", id)?;
@@ -1153,28 +1176,17 @@ fn services(id: &str, opt: &str) -> Result<Card> {
             c.value = format!("{:.0} кликов", c.points.iter().sum::<f32>());
         }
         "DataFast" | "DataFast Chart" => {
-            let v = bearer(
-                "datafa.st",
-                &format!(
-                    "/api/v1/analytics/timeseries?fields=visitors&interval=day&startAt={}&endAt={now}",
-                    ago(13)
-                ),
-                id,
-            )?;
-            let list = v["data"]
-                .as_array()
-                .or_else(|| v.as_array())
-                .or_else(|| v["visitors"].as_array())
-                .ok_or(invalid)?;
-            c.points = list
-                .iter()
-                .filter_map(|r| number(&r["visitors"]).or_else(|| number(r)))
-                .map(|n| n as f32)
-                .collect();
-            if c.points.is_empty() {
-                return Err(invalid.into());
-            }
-            c.value = format!("{:.0} за 7 дн.", c.points.iter().rev().take(7).sum::<f32>());
+            let week = |start, end| {
+                bearer(
+                    "datafa.st",
+                    &format!(
+                        "/api/v1/analytics/timeseries?fields=visitors&interval=day&startAt={start}&endAt={end}"
+                    ),
+                    id,
+                )
+            };
+            return feeds::visitors(id, now, &week(ago(13), ago(7))?, &week(ago(6), now)?, None)
+                .ok_or(invalid.into());
         }
         _ => return Err("Укажите источник".into()),
     }

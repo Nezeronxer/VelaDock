@@ -2595,9 +2595,10 @@ impl Dock {
                     }
                     if !data.points.is_empty() {
                         let market = matches!(id, "Stock Chart" | "Crypto");
-                        let color = if market && data.stale {
+                        let trend = market || matches!(id, "DataFast Chart" | "Plausible");
+                        let color = if trend && data.stale {
                             sub
-                        } else if market && data.title.contains("  -") {
+                        } else if trend && data.title.contains("  -") {
                             RED
                         } else {
                             GREEN
@@ -2623,7 +2624,7 @@ impl Dock {
                             strong(12. * s),
                             fg,
                         );
-                        if market && let Some(change) = data.title.split_whitespace().nth(1) {
+                        if trend && let Some((_, change)) = data.title.split_once("  ") {
                             p.text(
                                 pos2(x, y + 13. * s),
                                 Align2::LEFT_CENTER,
@@ -2633,7 +2634,7 @@ impl Dock {
                             );
                         }
                         let rect = Rect::from_min_max(
-                            pos2(x, if market { c.y + 6. * s } else { c.y - 3. * s }),
+                            pos2(x, if trend { c.y + 6. * s } else { c.y - 3. * s }),
                             r.max - vec2(8., 5.) * s,
                         );
                         chart(ui, rect, &data.points, color);
