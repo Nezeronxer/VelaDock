@@ -161,11 +161,13 @@ mod vm {
                 "Today & Forecast",
                 "Sunrise & Sunset",
                 "Weather Details",
+                "Weather Status",
                 "Clock & Weather",
             ],
             "connect" => &[
                 "Currency",
                 "Stock Chart",
+                "Stock Watchlist",
                 "Crypto",
                 "GitHub Activity",
                 "LeetCode Stats",
@@ -287,7 +289,7 @@ mod vm {
             cfg.revenue_goal = "100".into();
         } else if preset == "connect" {
             cfg.source
-                .insert("GitHub Activity".into(), "rust-lang".into());
+                .insert("GitHub Activity".into(), "torvalds".into());
             cfg.source
                 .insert("LeetCode Stats".into(), "leetcode".into());
         }

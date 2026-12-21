@@ -1,5 +1,7 @@
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 #[derive(Default, Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct Card {
@@ -10,7 +12,13 @@ pub struct Card {
     #[serde(skip)]
     pub events: crate::agenda::Events,
     #[serde(skip)]
-    pub sun: Option<[u16; 2]>,
+    pub weather: Option<Weather>,
+    #[serde(skip)]
+    pub activity: Option<crate::activity::Activity>,
+    #[serde(skip)]
+    pub rates: BTreeMap<String, f64>,
+    #[serde(skip)]
+    pub stocks: Vec<(String, String, String)>,
 }
 impl Card {
     pub fn new(title: &str, value: impl Into<String>) -> Self {
@@ -65,83 +73,188 @@ pub fn quote(ticker: &str, json: &Value) -> Option<Card> {
         .collect();
     Some(c)
 }
-pub fn weather(city: &str, id: &str, v: &Value) -> Option<Card> {
-    let d = &v["daily"];
-    let t = &v["current"];
-    let temp = number(&t["temperature_2m"])?;
-    let code = t["weather_code"].as_i64()?;
-    let condition = match code {
+pub fn crypto(symbol: &str, data: &Value) -> Option<Card> {
+    let candles = if let Some(rows) = data.as_array() {
+        rows
+    } else {
+        data["result"]
+            .as_object()?
+            .values()
+            .find_map(|v| v.as_array())?
+    };
+    let day = candles.get(candles.len().checked_sub(24)?..)?;
+    let first = number(&day.first()?[1])?;
+    let last = number(&day.last()?[4])?;
+    if first <= 0. || last <= 0. {
+        return None;
+    }
+    let decimals = if last < 1. {
+        8
+    } else if last < 100. {
+        4
+    } else {
+        2
+    };
+    let mut c = Card::new(
+        &format!("{symbol}  {:+.2}%", (last / first - 1.) * 100.),
+        format!("{last:.decimals$}"),
+    );
+    c.points = day
+        .iter()
+        .map(|c| Some(number(&c[4])? as f32))
+        .collect::<Option<_>>()?;
+    Some(c)
+}
+
+#[derive(Clone, Debug)]
+pub struct Weather {
+    pub temp: f64,
+    pub code: u8,
+    pub day: bool,
+    pub wind: f64,
+    pub rain: f64,
+    pub offset: i32,
+    pub sun: Option<[u16; 2]>,
+    pub hours: Vec<(u32, f64, u8, bool)>,
+    pub days: Vec<(NaiveDate, f64, f64, u8)>,
+}
+fn local_time(v: &Value) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(v.as_str()?, "%Y-%m-%dT%H:%M").ok()
+}
+fn minute(v: &Value) -> Option<u16> {
+    let t = local_time(v)?;
+    Some((t.hour() * 60 + t.minute()) as u16)
+}
+fn code(v: &Value) -> Option<u8> {
+    u8::try_from(v.as_u64()?).ok().filter(|n| *n <= 99)
+}
+pub fn condition(code: u8) -> &'static str {
+    match code {
         0 => "Ясно",
-        1..=3 => "Облачно",
+        1 => "Малооблачно",
+        2..=3 => "Облачно",
         45 | 48 => "Туман",
         51..=57 => "Морось",
         71..=77 | 85 | 86 => "Снег",
         95.. => "Гроза",
         _ => "Дождь",
-    };
-    let mut c = Card::new(city, format!("{temp:.0}°  {condition}"));
-    let minutes = |v: &Value| {
-        let t = v.as_str()?.get(11..16)?;
-        let (h, m) = t.split_once(':')?;
-        Some(h.parse::<u16>().ok()?.min(23) * 60 + m.parse::<u16>().ok()?.min(59))
-    };
-    c.sun = minutes(&d["sunrise"][0])
-        .zip(minutes(&d["sunset"][0]))
-        .map(|(a, b)| [a, b]);
-    for i in 0..4 {
-        let hi = number(&d["temperature_2m_max"][i])?;
-        let lo = number(&d["temperature_2m_min"][i])?;
-        c.rows.push(format!(
-            "{}     {lo:.0}° … {hi:.0}°",
-            d["time"][i].as_str()?
-        ));
     }
-    match id {
-        "Weather Details" => {
-            c.value = format!(
-                "{:.1} км/ч  {:.1} мм",
-                number(&t["wind_speed_10m"])?,
-                number(&t["precipitation"])?
-            );
-        }
-        "Sunrise & Sunset" => {
-            c.value = format!(
-                "{}   {}",
-                d["sunrise"][0].as_str()?.get(11..16)?,
-                d["sunset"][0].as_str()?.get(11..16)?
-            );
-        }
-        "Today & Forecast" => {
-            c.value = (0..4)
-                .map(|i| Some(format!("{:.0}°", number(&d["temperature_2m_max"][i])?)))
-                .collect::<Option<Vec<_>>>()?
-                .join("  ");
-        }
-        "Hourly" => {
-            c.rows.clear();
-            let hour: usize = t["time"].as_str()?.get(11..13)?.parse().ok()?;
-            for i in hour..hour + 6 {
-                let n = number(&v["hourly"]["temperature_2m"][i])?;
-                c.points.push(n as _);
-                c.rows.push(format!(
-                    "{}    {n:.0}°",
-                    v["hourly"]["time"][i].as_str()?.get(11..16)?
-                ));
-            }
-            c.value = c
-                .points
-                .iter()
-                .map(|t| format!("{t:.0}°"))
-                .collect::<Vec<_>>()
-                .join(" ");
-        }
-        "Today" | "Clock & Weather" | "7 Days" => {
-            c.value = format!("{temp:.0}°");
-        }
-        _ => {}
-    }
-    Some(c)
 }
+pub fn hm(n: u16) -> String {
+    format!("{:02}:{:02}", n / 60, n % 60)
+}
+impl Weather {
+    pub fn parse(v: &Value) -> Option<Self> {
+        let d = &v["daily"];
+        let t = &v["current"];
+        let h = &v["hourly"];
+        let mut days = Vec::new();
+        for i in 0..4 {
+            let date = d["time"][i].as_str()?.parse().ok()?;
+            days.push((
+                date,
+                number(&d["temperature_2m_min"][i])?,
+                number(&d["temperature_2m_max"][i])?,
+                code(&d["weather_code"][i])?,
+            ));
+        }
+        let start = local_time(&t["time"])?;
+        let mut hours = Vec::new();
+        for (i, time) in h["time"].as_array()?.iter().enumerate() {
+            let at = local_time(time)?;
+            if at < start.with_minute(0)? {
+                continue;
+            }
+            hours.push((
+                at.hour(),
+                number(&h["temperature_2m"][i])?,
+                code(&h["weather_code"][i])?,
+                h["is_day"][i].as_u64()? == 1,
+            ));
+            if hours.len() == 6 {
+                break;
+            }
+        }
+        if hours.len() != 6 {
+            return None;
+        }
+        let sun = minute(&d["sunrise"][0])
+            .zip(minute(&d["sunset"][0]))
+            .map(|(a, b)| [a, b]);
+        let offset = i32::try_from(v["utc_offset_seconds"].as_i64()?).ok()?;
+        chrono::FixedOffset::east_opt(offset)?;
+        Some(Self {
+            temp: number(&t["temperature_2m"])?,
+            code: code(&t["weather_code"])?,
+            day: t["is_day"].as_u64()? == 1,
+            wind: number(&t["wind_speed_10m"])?,
+            rain: number(&t["precipitation"])?,
+            offset,
+            sun,
+            hours,
+            days,
+        })
+    }
+    pub fn sun_position(&self, seconds: i64) -> Option<f32> {
+        let [rise, set] = self.sun?;
+        if rise >= set {
+            return None;
+        }
+        let local = (seconds + i64::from(self.offset)).rem_euclid(86400) as f32 / 60.;
+        Some(((local - rise as f32) / (set - rise) as f32).clamp(0., 1.))
+    }
+    pub fn card(&self, city: &str, id: &str) -> Card {
+        let mut c = Card::new(city, format!("{:.0}°  {}", self.temp, condition(self.code)));
+        c.weather = Some(self.clone());
+        for (date, lo, hi, cond) in &self.days {
+            c.rows.push(format!(
+                "{:02}.{:02}     {lo:.0}° … {hi:.0}°     {}",
+                date.day(),
+                date.month(),
+                condition(*cond)
+            ));
+        }
+        match id {
+            "Weather Details" => c.value = format!("{:.1} км/ч  {:.1} мм", self.wind, self.rain),
+            "Sunrise & Sunset" => {
+                c.value = self
+                    .sun
+                    .map(|[a, b]| format!("{}   {}", hm(a), hm(b)))
+                    .unwrap_or_else(|| "Нет данных о восходе".into())
+            }
+            "Hourly" => {
+                c.rows.clear();
+                for (hour, n, code, _) in &self.hours {
+                    c.points.push(*n as f32);
+                    c.rows
+                        .push(format!("{hour:02}:00    {n:.0}°    {}", condition(*code)));
+                }
+            }
+            "Today" | "Clock & Weather" | "7 Days" => c.value = format!("{:.0}°", self.temp),
+            _ => {}
+        }
+        c
+    }
+}
+pub fn rates(v: &Value) -> Option<Card> {
+    let mut c = Card::new("Курсы", v["time_last_update_utc"].as_str().unwrap_or(""));
+    for (name, n) in v["rates"].as_object()? {
+        if name.len() == 3
+            && name.bytes().all(|b| b.is_ascii_uppercase())
+            && let Some(n) = number(n).filter(|n| *n > 0. && *n < 1e15)
+        {
+            c.rates.insert(name.clone(), n);
+        }
+    }
+    (!c.rates.is_empty()).then_some(c)
+}
+impl Card {
+    pub fn convert(&self, amount: f64, from: &str, to: &str) -> Option<f64> {
+        let sum = amount * (self.rates.get(to)? / self.rates.get(from)?);
+        (sum.is_finite() && sum >= 0.).then_some(sum)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +269,20 @@ mod tests {
         assert!(Card::parse(br#"{"value":"10%","points":[1,2]}"#).is_ok());
     }
     #[test]
+    fn crypto_day() {
+        let mut candles = vec![json!([1, "5", "7", "1", "6"]); 25];
+        candles[0][1] = Value::Null;
+        for data in [
+            json!(candles),
+            json!({"result":{"XBTUSDT":candles,"last":1}}),
+        ] {
+            let c = crypto("BTCUSDT", &data).unwrap();
+            assert_eq!(c.title, "BTCUSDT  +20.00%");
+            assert_eq!(c.points.len(), 24);
+        }
+        assert!(crypto("BTC", &json!([])).is_none());
+    }
+    #[test]
     fn stock() {
         let c=quote("X",&json!({"chart":{"result":[{"meta":{"regularMarketPrice":9,"chartPreviousClose":10},"indicators":{"quote":[{"close":[11,null,9]}]}}]}})).unwrap();
         assert_eq!(c.value, "9.00");
@@ -164,11 +291,32 @@ mod tests {
     }
     #[test]
     fn forecast() {
-        let data = json!({"daily":{"time":["a","b","c","d"],"temperature_2m_max":[12,10,9,8],"temperature_2m_min":[1,3,2,0],"sunrise":["2026-01-01T06:05"],"sunset":["2026-01-01T19:50"]},"current":{"temperature_2m":9,"weather_code":3}});
-        assert_eq!(
-            weather("City", "Sunrise & Sunset", &data).unwrap().value,
-            "06:05   19:50"
-        );
-        assert!(weather("City", "Hourly", &data).is_none());
+        let mut data = json!({
+            "utc_offset_seconds":10800,
+            "daily":{"time":["2026-01-01","2026-01-02","2026-01-03","2026-01-04"],
+                "temperature_2m_max":[12,10,9,8],"temperature_2m_min":[1,3,2,0],
+                "weather_code":[1,2,3,4],"sunrise":["2026-01-01T06:00"],"sunset":["2026-01-01T18:00"]},
+            "current":{"temperature_2m":9,"weather_code":3,"time":"2026-01-01T23:45","wind_speed_10m":1,"precipitation":5,"is_day":0},
+            "hourly":{"time":["2026-01-01T22:00","2026-01-01T23:00","2026-01-02T00:00","2026-01-02T01:00","2026-01-02T02:00","2026-01-02T03:00","2026-01-02T04:00"],
+            "temperature_2m":[9,8,7,6,5,4,3],"weather_code":[1,2,3,4,5,6,7],"is_day":[0,0,0,0,0,0,0]}
+        });
+        let w = Weather::parse(&data).unwrap();
+        assert_eq!(w.card("City", "Sunrise & Sunset").value, "06:00   18:00");
+        assert_eq!(w.sun_position(9 * 3600), Some(0.5));
+        assert_eq!(w.card("City", "Hourly").points, [8., 7., 6., 5., 4., 3.]);
+        assert_eq!(w.hours[1].0, 0);
+        data["daily"]["sunrise"][0] = Value::Null;
+        assert!(Weather::parse(&data).unwrap().sun.is_none());
+        data["hourly"]["weather_code"][2] = Value::Null;
+        assert!(Weather::parse(&data).is_none());
+    }
+    #[test]
+    fn two_way_rates() {
+        let rates =
+            rates(&json!({"rates":{"USD":1.0,"EUR":0.75,"JPY":150,"BAD":0,"WORSE":100}})).unwrap();
+        assert_eq!(rates.convert(2., "EUR", "JPY"), Some(400.));
+        assert_eq!(rates.convert(400., "JPY", "EUR"), Some(2.));
+        assert!(rates.convert(1., "BAD", "USD").is_none());
+        assert!(rates.convert(f64::INFINITY, "EUR", "USD").is_none());
     }
 }

@@ -76,6 +76,10 @@ fn key(id: &str) -> Result<String> {
     }
 }
 fn request(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<Value> {
+    let bytes = download(host, path, headers, body)?;
+    serde_json::from_slice(&bytes).map_err(|_| "Некорректный ответ".into())
+}
+fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<Vec<u8>> {
     let fail = |e: windows::core::Error| e.to_string();
     unsafe {
         let session = handle(WinHttpOpen(
@@ -146,7 +150,7 @@ fn request(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<
             }
             data.extend_from_slice(&b[..len as usize]);
         }
-        serde_json::from_slice(&data).map_err(|_| "Некорректный ответ".into())
+        Ok(data)
     }
 }
 fn json(host: &str, path: &str) -> Result<Value> {
@@ -174,6 +178,7 @@ pub fn needs_key(id: &str) -> bool {
             | "GLM Usage"
             | "GitHub"
             | "GitHub Overview"
+            | "GitHub Activity"
             | "Gmail"
             | "YouTube"
             | "Linear"
@@ -288,6 +293,15 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         if let Ok(card) = Card::parse(&bytes) {
             return Ok(card);
         }
+        if is_weather(id) || id == "Currency" {
+            let doc = serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?;
+            return if id == "Currency" {
+                feeds::rates(&doc)
+            } else {
+                feeds::Weather::parse(&doc).map(|w| w.card(&cfg.city, id))
+            }
+            .ok_or(invalid.into());
+        }
         if revenue::store(id).is_some() {
             return revenue::parse(
                 id,
@@ -360,30 +374,19 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         let data = json(
             "api.open-meteo.com",
             &format!(
-                "/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&current=temperature_2m,wind_speed_10m,weather_code,precipitation&hourly=temperature_2m&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=4"
+                "/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&current=temperature_2m,wind_speed_10m,weather_code,precipitation,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=4"
             ),
         )?;
-        return feeds::weather(&cfg.city, id, &data).ok_or(invalid.into());
+        return feeds::Weather::parse(&data)
+            .map(|w| w.card(&cfg.city, id))
+            .ok_or(invalid.into());
     }
     let mut card = Card::new(id, "");
     match id {
         "WhatsApp" if cfg.whatsapp_notifications => return crate::notifications::whatsapp(),
         "WhatsApp" => return Err("Подключить".into()),
         "Currency" => {
-            let (a, b) = cfg.pair.split_once('/').ok_or("USD/EUR")?;
-            if ![a, b]
-                .iter()
-                .all(|x| x.len() == 3 && x.bytes().all(|c| c.is_ascii_uppercase()))
-            {
-                return Err("USD/EUR".into());
-            }
-            let rates = json("open.er-api.com", &format!("/v6/latest/{a}"))?;
-            card.title = format!("{} {a}", cfg.amount);
-            card.value = format!(
-                "{:.2} {b}",
-                cfg.amount * number(&rates["rates"][b]).ok_or(invalid)?
-            );
-            card.rows.push("Курс • ExchangeRate-API".into());
+            return feeds::rates(&json("open.er-api.com", "/v6/latest/USD")?).ok_or(invalid.into());
         }
         "Stock Chart" | "Stock Watchlist" => {
             let names = if id == "Stock Chart" {
@@ -397,15 +400,25 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 .map(str::trim)
                 .filter(|x| feeds::ticker(x))
             {
-                let q = json(
+                let result = json(
                     "query1.finance.yahoo.com",
                     &format!("/v8/finance/chart/{t}?interval=15m&range=1d"),
-                )?;
-                let a = feeds::quote(t, &q).ok_or(invalid)?;
+                )
+                .and_then(|q| feeds::quote(t, &q).ok_or(invalid.into()));
                 if id == "Stock Chart" {
-                    return Ok(a);
+                    return result;
                 }
-                card.rows.push(format!("{}   {}", a.title, a.value));
+                match result {
+                    Ok(a) => {
+                        let change = a.title.split_whitespace().nth(1).unwrap_or("");
+                        card.stocks.push((t.into(), a.value.clone(), change.into()));
+                        card.rows.push(format!("{}   {}", a.title, a.value));
+                    }
+                    Err(message) => {
+                        card.stocks.push((t.into(), "—".into(), String::new()));
+                        card.rows.push(format!("{t}   {message}"));
+                    }
+                }
             }
             card.value = card.rows.first().ok_or("Выберите акции")?.clone();
         }
@@ -414,21 +427,24 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             if !feeds::ticker(t) {
                 return Err("Проверьте пару".into());
             }
-            let data = json(
-                "api.binance.com",
-                &format!("/api/v3/klines?symbol={t}&interval=1h&limit=24"),
-            )?;
-            card.points = data
-                .as_array()
-                .ok_or(invalid)?
-                .iter()
-                .filter_map(|r| number(&r[4]))
-                .map(|v| v as f32)
-                .collect();
-            let last = card.points.last().ok_or(invalid)?;
-            let first = number(&data[0][1]).ok_or(invalid)?;
-            card.title = format!("{t}  {:+.2}%", (*last as f64 / first - 1.) * 100.);
-            card.value = format!("{last:.4}");
+            let (host, path) = if cfg.binance {
+                (
+                    "api.binance.com",
+                    format!("/api/v3/klines?symbol={t}&interval=1h&limit=24"),
+                )
+            } else {
+                (
+                    "api.kraken.com",
+                    format!("/0/public/OHLC?pair={t}&interval=60"),
+                )
+            };
+            let mut result =
+                feeds::crypto(t, &json(host, &path)?).ok_or("Проверьте торговую пару")?;
+            result.rows.push(format!(
+                "{} • 24 часовые свечи",
+                if cfg.binance { "Binance" } else { "Kraken" }
+            ));
+            return Ok(result);
         }
         "DeepSeek Balance" => {
             let v = bearer("api.deepseek.com", "/user/balance", id)?;
@@ -469,30 +485,36 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             }
         }
         "GitHub Activity" => {
-            if opt.is_empty() {
+            if opt.is_empty()
+                || opt.len() > 39
+                || !opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
                 return Err("Имя GitHub".into());
             }
-            let v = json(
-                "api.github.com",
-                &format!("/users/{}/events/public?per_page=100", enc(opt)),
-            )?;
-            let mut days = [0; 30];
-            let now = chrono::Utc::now().date_naive();
-            for e in v.as_array().ok_or(invalid)? {
-                if let Some(date) = e["created_at"]
-                    .as_str()
-                    .and_then(|t| t.get(..10))
-                    .and_then(|s| s.parse::<chrono::NaiveDate>().ok())
-                {
-                    let age = (now - date).num_days();
-                    if (0..30).contains(&age) {
-                        days[29 - age as usize] += 1
-                    }
-                }
+            if let Ok(token) = key(id) {
+                let body = serde_json::json!({"query":"query($name: String!) { user(login:$name) { contributionsCollection { contributionCalendar { weeks { contributionDays { date contributionCount } } } } } }","variables":{"name":opt}});
+                let data = request(
+                    "api.github.com",
+                    "/graphql",
+                    &format!("Content-Type: application/json\r\nAuthorization: Bearer {token}\r\n"),
+                    Some(&body.to_string()),
+                )?;
+                return veladock::activity::graphql(opt, &data)
+                    .ok_or("Нет календаря GitHub".into());
             }
-            card.title = format!("{opt} • 30 дн.");
-            card.value = format!("{} событий", days.iter().sum::<i32>());
-            card.points = days.map(|n| n as f32).to_vec();
+            let raw = download(
+                "github.com",
+                &format!("/users/{opt}/contributions"),
+                "Accept: text/html\r\nAccept-Language: en-US\r\n",
+                None,
+            )?;
+            return veladock::activity::public(
+                opt,
+                std::str::from_utf8(&raw).map_err(|_| invalid)?,
+            )
+            .ok_or(
+                "Календарь недоступен. Проверьте имя пользователя или подключите GraphQL.".into(),
+            );
         }
         "Gmail" => {
             let v = bearer(
@@ -520,15 +542,39 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             if opt.is_empty() {
                 return Err("Имя LeetCode".into());
             }
-            let body = serde_json::json!({"query":"query($name: String!) { matchedUser(username:$name) { submitStats { acSubmissionNum { difficulty count } } userCalendar { streak } } }","variables":{"name":opt}});
-            let data = request(
-                "leetcode.com",
-                "/graphql/",
-                "Content-Type: application/json\r\n",
-                Some(&body.to_string()),
-            )?;
+            let query = |extra: &str| {
+                let body = serde_json::json!({"query":format!("query($name: String!) {{ matchedUser(username:$name) {{ submitStats {{ acSubmissionNum {{ difficulty count }} }} {extra} }} }}"),"variables":{"name":opt}});
+                request(
+                    "leetcode.com",
+                    "/graphql/",
+                    "Content-Type: application/json\r\n",
+                    Some(&body.to_string()),
+                )
+            };
+            let mut data = query("userCalendar { streak }")?;
+            if data["data"]["matchedUser"].is_null()
+                && data["errors"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|e| e["path"][1] == "userCalendar"))
+            {
+                data = query("")?;
+                card.rows.push("Календарь пользователя закрыт.".into());
+            }
             let u = &data["data"]["matchedUser"];
-            card.title = format!("Серия • {}", u["userCalendar"]["streak"]);
+            card.title = if let Some(n) = u["userCalendar"]["streak"].as_u64() {
+                format!("Серия • {n}")
+            } else {
+                opt.into()
+            };
+            if let Some(list) = u["submitStats"]["acSubmissionNum"].as_array() {
+                for item in list.iter().skip(1) {
+                    if let (Some(d), Some(n)) =
+                        (item["difficulty"].as_str(), item["count"].as_u64())
+                    {
+                        card.rows.push(format!("{d}   {n}"));
+                    }
+                }
+            }
             card.value = format!(
                 "{} задач",
                 u["submitStats"]["acSubmissionNum"][0]["count"]
@@ -548,6 +594,12 @@ pub struct Feeds {
 }
 impl Feeds {
     pub fn refresh(&mut self, id: &str) {
+        if is_weather(id) {
+            self.next.retain(|k, _| !is_weather(k));
+            self.pending.retain(|k, _| !is_weather(k));
+            self.values.retain(|k, _| !is_weather(k));
+            return;
+        }
         if let Some(store) = revenue::store(id) {
             for name in [
                 store.to_owned(),
@@ -575,6 +627,8 @@ impl Feeds {
         let now = Instant::now();
         self.values.retain(|id, _| cfg.layout.contains(id));
         self.next.retain(|id, _| cfg.layout.contains(id));
+        let shared_weather =
+            |id: &str| is_weather(id) && !source(cfg, id).to_ascii_lowercase().ends_with(".json");
         self.pending.retain(|id, rx| {
             if !cfg.layout.contains(id) {
                 return false;
@@ -584,8 +638,30 @@ impl Feeds {
                 Err(mpsc::TryRecvError::Empty) => return true,
                 Err(_) => Err("Ошибка загрузки".into()),
             };
-            self.values
-                .insert(id.clone(), value.unwrap_or_else(|e| Card::new(id, e)));
+            if shared_weather(id) {
+                for tile in cfg.layout.iter().filter(|k| shared_weather(k)) {
+                    let card = match &value {
+                        Ok(c) if c.title != cfg.city => {
+                            self.next.remove(tile);
+                            continue;
+                        }
+                        Ok(c) => c
+                            .weather
+                            .as_ref()
+                            .map(|w| w.card(&c.title, tile))
+                            .unwrap_or_else(|| c.clone()),
+                        Err(e) => Card::new(tile, e),
+                    };
+                    self.next.insert(
+                        tile.clone(),
+                        now + Duration::from_secs(if value.is_ok() { 900 } else { 90 }),
+                    );
+                    self.values.insert(tile.clone(), card);
+                }
+            } else {
+                self.values
+                    .insert(id.clone(), value.unwrap_or_else(|e| Card::new(id, e)));
+            }
             false
         });
         for id in &cfg.layout {
@@ -598,6 +674,7 @@ impl Feeds {
                 continue;
             }
             if self.pending.len() >= 4
+                || shared_weather(id) && self.pending.keys().any(|k| shared_weather(k))
                 || self.pending.contains_key(id)
                 || self.next.get(id).is_some_and(|n| now < *n)
             {
@@ -615,6 +692,8 @@ impl Feeds {
                     15
                 } else if is_weather(id) {
                     900
+                } else if id == "Currency" {
+                    86400
                 } else {
                     300
                 }),
@@ -625,8 +704,7 @@ impl Feeds {
                 tickers: cfg.tickers.clone(),
                 ticker: cfg.ticker.clone(),
                 coin: cfg.coin.clone(),
-                amount: cfg.amount,
-                pair: cfg.pair.clone(),
+                binance: cfg.binance,
                 source: cfg.source.clone(),
                 calendars: cfg.calendars,
                 ai: cfg.ai.clone(),

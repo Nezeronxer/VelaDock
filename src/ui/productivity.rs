@@ -93,7 +93,14 @@ impl Dock {
             }
         }
         if date == Local::now().date_naive() {
-            if let Some(times) = self.feeds.values.values().find_map(|c| c.sun) {
+            if let Some(times) = self.feeds.values.values().find_map(|c| {
+                let w = c.weather.as_ref()?;
+                let delta = (Local::now().offset().local_minus_utc() - w.offset) / 60;
+                Some(
+                    w.sun?
+                        .map(|m| (i32::from(m) + delta).rem_euclid(1440) as u16),
+                )
+            }) {
                 for m in times {
                     painter.circle_filled(pos2(x(m), r.top() + 2.), 2.5, COLORS[3]);
                 }

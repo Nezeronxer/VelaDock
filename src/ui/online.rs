@@ -13,7 +13,10 @@ impl Dock {
             u.separator();
         }
         if net::is_weather(id) {
-            u.label("Город • Open-Meteo");
+            if u.link("Погода от Open-Meteo").clicked() {
+                shell::open("https://open-meteo.com/");
+            }
+            u.label("Город");
             u.text_edit_singleline(&mut self.cfg.city);
         }
         match id {
@@ -154,28 +157,80 @@ impl Dock {
                     }
                 });
             }
+            "GitHub Activity" => {
+                u.weak("Для открытого календаря достаточно имени. Ключ GitHub включает GraphQL.");
+            }
             "Crypto" => {
-                u.label("Торговая пара Binance");
+                u.horizontal(|ui| {
+                    ui.selectable_value(&mut self.cfg.binance, false, "Kraken");
+                    ui.selectable_value(&mut self.cfg.binance, true, "Binance");
+                });
+                u.label("Торговая пара, например BTCUSDT");
                 u.text_edit_singleline(&mut self.cfg.coin);
             }
             "Currency" => {
-                u.add(DragValue::new(&mut self.cfg.amount).range(0.0..=1e12));
-                u.text_edit_singleline(&mut self.cfg.pair);
                 let (a, b) = self.cfg.pair.split_once('/').unwrap_or(("USD", "EUR"));
                 let (mut a, mut b) = (a.to_string(), b.to_string());
-                for section in [&mut a, &mut b] {
-                    u.horizontal_wrapped(|u| {
-                        for v in [
-                            "USD", "EUR", "GBP", "RUB", "CHF", "JPY", "CNY", "TRY", "KZT", "AED",
-                        ] {
-                            u.selectable_value(section, v.into(), v);
+                let data = self.feeds.values.get(id).filter(|c| !c.rates.is_empty());
+                let mut currencies: Vec<_> = [
+                    "USD", "EUR", "GBP", "RUB", "CHF", "JPY", "CNY", "TRY", "KZT", "AED",
+                ]
+                .into();
+                if let Some(c) = data {
+                    currencies.retain(|x| c.rates.contains_key(*x));
+                    for name in c.rates.keys() {
+                        if !currencies.contains(&name.as_str()) {
+                            currencies.push(name);
                         }
-                    });
+                    }
                 }
-                if u.button("⇄  Поменять").clicked() {
-                    self.cfg.pair = format!("{b}/{a}");
-                } else if !u.ctx().wants_keyboard_input() {
-                    self.cfg.pair = format!("{a}/{b}");
+                let select = |ui: &mut Ui, which: &str, code: &mut String| {
+                    ComboBox::from_id_salt(which)
+                        .selected_text(code.as_str())
+                        .show_ui(ui, |ui| {
+                            for v in &currencies {
+                                ui.selectable_value(code, (*v).to_string(), *v);
+                            }
+                        });
+                };
+                u.horizontal(|u| {
+                    select(u, "from", &mut a);
+                    u.add(
+                        DragValue::new(&mut self.cfg.amount)
+                            .speed(0.1)
+                            .range(0.0..=1e15)
+                            .fixed_decimals(2),
+                    );
+                    if u.button("⇅  Поменять").clicked() {
+                        if let Some(n) = data.and_then(|d| d.convert(self.cfg.amount, &a, &b)) {
+                            self.cfg.amount = n;
+                        }
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                });
+                u.horizontal(|u| {
+                    select(u, "to", &mut b);
+                    if let Some(c) = data
+                        && let Some(mut amount) = c.convert(self.cfg.amount, &a, &b)
+                    {
+                        if u.add(
+                            DragValue::new(&mut amount)
+                                .speed(0.1)
+                                .range(0.0..=1e15)
+                                .fixed_decimals(2),
+                        )
+                        .changed()
+                            && let Some(base) = c.convert(amount, &b, &a)
+                        {
+                            self.cfg.amount = base;
+                        }
+                    } else {
+                        u.weak("Нет курса");
+                    }
+                });
+                self.cfg.pair = format!("{a}/{b}");
+                if u.link("Rates by ExchangeRate-API").clicked() {
+                    shell::open("https://www.exchangerate-api.com/");
                 }
             }
             _ => {}

@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod agenda;
 pub mod feeds;
 pub mod launcher;
@@ -243,6 +244,7 @@ pub struct Settings {
     pub ticker: String,
     pub tickers: String,
     pub coin: String,
+    pub binance: bool,
     pub pair: String,
     pub amount: f64,
     pub user: String,
@@ -303,6 +305,7 @@ impl Default for Settings {
             ticker: "AAPL".into(),
             tickers: "MSFT,AAPL,NVDA".into(),
             coin: "BTCUSDT".into(),
+            binance: false,
             pair: "USD/EUR".into(),
             amount: 1.,
             user: String::new(),

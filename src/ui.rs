@@ -401,6 +401,8 @@ impl Dock {
             "Clock" if self.cfg.seconds || self.cfg.use12 => 2.4,
             "Clock & Weather" => 1.2,
             "Flip Clock" | "Date" => 2.45,
+            "Weather Details" | "Weather Status" | "Sunrise & Sunset" | "Stock Watchlist"
+            | "Currency" | "GitHub Activity" | "Stock Chart" | "Crypto" | "AI Limits" => 3.35,
             "World Time" => 3.2,
             "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
             "Clock" | "Weather" | "Microphone" => 1.95,
@@ -1906,8 +1908,149 @@ impl Dock {
             "Wallpaper Gallery" => label("Обои", "Галерея"),
             _ => {
                 if let Some(data) = self.feeds.values.get(id) {
+                    if let Some(w) = &data.weather {
+                        weather::draw(ui, r, id, fg, &data.title, w);
+                        return;
+                    }
+                    if let Some(a) = &data.activity {
+                        let top = format!(
+                            "{} день     {} нед.     {} подряд",
+                            a.days.last().copied().unwrap_or_default(),
+                            a.week,
+                            a.streak
+                        );
+                        p.text(
+                            c - vec2(0., 16. * s),
+                            Align2::CENTER_CENTER,
+                            top,
+                            strong(10. * s),
+                            fg,
+                        );
+                        let vals = &a.days[a.days.len().saturating_sub(39)..];
+                        let max = vals.iter().copied().max().unwrap_or_default().max(1) as f32;
+                        let step = (r.width() - 14. * s) / 13.;
+                        for (i, n) in vals.iter().enumerate() {
+                            let pt = pos2(
+                                r.left() + 7. * s + (i as f32 % 13. + 0.5) * step,
+                                c.y + ((i / 13) as f32 * 10. - 4.) * s,
+                            );
+                            let color = if *n == 0 {
+                                fg.gamma_multiply(0.11)
+                            } else {
+                                GREEN.gamma_multiply(0.3 + 0.7 * (*n as f32 / max).sqrt())
+                            };
+                            p.rect_filled(
+                                Rect::from_center_size(pt, vec2(step - 2. * s, 8. * s)),
+                                2,
+                                color,
+                            );
+                        }
+                        return;
+                    }
+                    if !data.stocks.is_empty() {
+                        for (i, (name, price, change)) in data.stocks.iter().take(3).enumerate() {
+                            let y = c.y + (i as f32 - 1.) * 15. * s;
+                            p.text(
+                                pos2(r.left() + 8. * s, y),
+                                Align2::LEFT_CENTER,
+                                short(name, 7),
+                                strong(10.5 * s),
+                                fg,
+                            );
+                            p.text(
+                                pos2(c.x + 8. * s, y),
+                                Align2::RIGHT_CENTER,
+                                short(price, 9),
+                                FontId::proportional(10.5 * s),
+                                fg,
+                            );
+                            p.text(
+                                pos2(r.right() - 8. * s, y),
+                                Align2::RIGHT_CENTER,
+                                change,
+                                strong(10.5 * s),
+                                if change.starts_with('-') { RED } else { GREEN },
+                            );
+                        }
+                        return;
+                    }
+                    if !data.rates.is_empty()
+                        && let Some((a, b)) = self.cfg.pair.split_once('/')
+                        && let Some(sum) = data.convert(self.cfg.amount, a, b)
+                    {
+                        for (i, name, v) in [
+                            (-1., a, format!("{:.2}", self.cfg.amount)),
+                            (1., b, format!("{sum:.2}")),
+                        ] {
+                            let y = c.y + i * 11. * s;
+                            p.text(
+                                pos2(r.left() + 10. * s, y),
+                                Align2::LEFT_CENTER,
+                                short(&v, 14),
+                                strong(
+                                    if i < 0. {
+                                        12.
+                                    } else if v.len() > 10 {
+                                        14.
+                                    } else {
+                                        19.
+                                    } * s,
+                                ),
+                                if i < 0. { sub } else { fg },
+                            );
+                            p.text(
+                                pos2(r.right() - 10. * s, y),
+                                Align2::RIGHT_CENTER,
+                                name,
+                                strong(11. * s),
+                                fg,
+                            );
+                        }
+                        return;
+                    }
                     if !data.points.is_empty() {
-                        chart(ui, r.shrink(7.), &data.points, GREEN.gamma_multiply(0.55));
+                        let market = matches!(id, "Stock Chart" | "Crypto");
+                        let color = if market && data.title.contains("  -") {
+                            RED
+                        } else {
+                            GREEN
+                        };
+                        let x = r.left() + 8. * s;
+                        let y = c.y - 14. * s;
+                        let title = if market {
+                            data.title.split_whitespace().next().unwrap_or(id)
+                        } else {
+                            id.trim_end_matches(" Chart")
+                        };
+                        p.text(
+                            pos2(x, y),
+                            Align2::LEFT_CENTER,
+                            short(title, 12),
+                            strong(11. * s),
+                            fg,
+                        );
+                        p.text(
+                            pos2(r.right() - 8. * s, y),
+                            Align2::RIGHT_CENTER,
+                            short(&data.value, 15),
+                            strong(12. * s),
+                            fg,
+                        );
+                        if market && let Some(change) = data.title.split_whitespace().nth(1) {
+                            p.text(
+                                pos2(x, y + 13. * s),
+                                Align2::LEFT_CENTER,
+                                change,
+                                strong(10. * s),
+                                color,
+                            );
+                        }
+                        let rect = Rect::from_min_max(
+                            pos2(x, if market { c.y + 6. * s } else { c.y - 3. * s }),
+                            r.max - vec2(8., 5.) * s,
+                        );
+                        chart(ui, rect, &data.points, color);
+                        return;
                     }
                     label(&data.title, &data.value);
                 } else {
@@ -2162,6 +2305,7 @@ mod clocks;
 mod files;
 mod online;
 mod productivity;
+mod weather;
 const BLUE: Color32 = rgb(10, 132, 255);
 const GREEN: Color32 = rgb(33, 194, 102);
 const RED: Color32 = rgb(245, 65, 59);
