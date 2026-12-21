@@ -130,8 +130,9 @@ impl Dock {
             if let Some(scan) = &self.scan {
                 progress(u, bar, fraction, fg.gamma_multiply(0.25));
                 let mut at = bar.left();
+                let base = scan.measured.max(used).max(1) as f32;
                 for (i, item) in scan.largest.iter().take(4).enumerate() {
-                    let amount = item.bytes as f32 / total as f32;
+                    let amount = item.bytes as f32 / base * fraction;
                     let next = (at + amount * bar.width()).min(bar.left() + bar.width() * fraction);
                     if next > at {
                         u.painter().rect_filled(
@@ -197,7 +198,7 @@ impl Dock {
                                 strong(13.),
                                 fg,
                             );
-                            let share = item.bytes as f32 / used.max(1) as f32;
+                            let share = item.bytes as f32 / scan.measured.max(used).max(1) as f32;
                             let pct = if share > 0. && share < 0.01 {
                                 "<1%".into()
                             } else {
@@ -247,7 +248,7 @@ impl Dock {
                     let done=scan.done();
                     let status=if done{"Проверено"}else{"Подсчёт"};
                     let skipped=if scan.skipped>0||scan.largest.iter().any(|s|s.incomplete){"  ·  частично"}else{""};
-                    let tip=format!("Пропущено в корне — {}. Знак ≥ означает неполный размер. Размеры файлов логические, доля от занятого места приблизительная.",scan.skipped);
+                    let tip=format!("Пропущено в корне — {}. Знак ≥ означает неполный размер. Доли приблизительные. Жёсткие ссылки NTFS учитываются один раз.",scan.skipped);
                     u.weak(format!("{status} {}   ·   {:.1} с{skipped}",scan.count,scan.elapsed())).on_hover_text(tip);
                     !done && u.button("Остановить").clicked()
                 }).inner;

@@ -94,49 +94,77 @@ pub fn newest(dir: &Path, kind: Recent) -> io::Result<Vec<File>> {
         .collect())
 }
 
-fn size(path: &Path, cancel: &AtomicBool, depth: usize) -> io::Result<Item> {
+struct Node {
+    path: PathBuf,
+    folder: bool,
+    bytes: u64,
+    id: u64,
+}
+type Visitor<'a> = dyn FnMut(io::Result<Node>) -> io::Result<()> + 'a;
+#[cfg(windows)]
+mod win_dir;
+#[cfg(not(windows))]
+use basic as entries;
+#[cfg(windows)]
+use win_dir::entries;
+
+fn basic(path: &Path, visit: &mut Visitor<'_>) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        visit(entry.and_then(|e| {
+            let m = e.metadata()?;
+            if linked(&m) {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            #[cfg(unix)]
+            let id = std::os::unix::fs::MetadataExt::ino(&m);
+            #[cfg(not(unix))]
+            let id = 0;
+            Ok(Node {
+                path: e.path(),
+                folder: m.is_dir(),
+                bytes: m.len(),
+                id,
+            })
+        }))?;
+    }
+    Ok(())
+}
+
+fn size(
+    node: Node,
+    cancel: &AtomicBool,
+    seen: &mut std::collections::HashSet<u64>,
+    depth: usize,
+) -> io::Result<Item> {
     if cancel.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let meta = path.symlink_metadata()?;
-    if linked(&meta) || depth >= 64 {
+    if depth >= 64 {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    let mut item = Item {
-        path: path.to_owned(),
-        bytes: 0,
-        folder: meta.is_dir(),
-        incomplete: false,
-    };
-    if meta.is_file() {
-        item.bytes = meta.len();
-    }
-    if meta.is_dir() {
-        for entry in fs::read_dir(path)? {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(io::ErrorKind::Interrupted.into());
+    let mut bytes = 0u64;
+    let mut incomplete = false;
+    if node.folder {
+        entries(&node.path, &mut |entry| {
+            match entry.and_then(|e| size(e, cancel, seen, depth + 1)) {
+                Ok(child) => {
+                    bytes = bytes.saturating_add(child.bytes);
+                    incomplete |= child.incomplete;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                Err(_) => incomplete = true,
             }
-            // Windows returns the file length together with each directory entry.
-            let child = entry.and_then(|e| {
-                let m = e.metadata()?;
-                if linked(&m) {
-                    return Err(io::ErrorKind::Unsupported.into());
-                }
-                if m.is_file() {
-                    return Ok((m.len(), false));
-                }
-                size(&e.path(), cancel, depth + 1).map(|dir| (dir.bytes, dir.incomplete))
-            });
-            match child {
-                Ok((bytes, incomplete)) => {
-                    item.bytes = item.bytes.saturating_add(bytes);
-                    item.incomplete |= incomplete;
-                }
-                Err(_) => item.incomplete = true,
-            }
-        }
+            Ok(())
+        })?;
+    } else if node.id == 0 || seen.insert(node.id) {
+        bytes = node.bytes;
     }
-    Ok(item)
+    Ok(Item {
+        path: node.path,
+        bytes,
+        folder: node.folder,
+        incomplete,
+    })
 }
 
 pub struct Scan {
@@ -145,6 +173,7 @@ pub struct Scan {
     pub largest: Vec<Item>,
     pub skipped: usize,
     pub count: usize,
+    pub measured: u64,
     root: PathBuf,
     started: std::time::Instant,
     finished: Option<std::time::Instant>,
@@ -163,23 +192,16 @@ impl Scan {
                 let _ = tx.send(Err(io::ErrorKind::InvalidInput.into()));
                 return;
             }
-            let entries = match fs::read_dir(path) {
-                Ok(entries) => entries,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    return;
-                }
-            };
-            for entry in entries {
+            let mut seen = std::collections::HashSet::new();
+            let result = entries(&path, &mut |entry| {
                 if stop.load(Ordering::Relaxed) {
-                    break;
+                    return Err(io::ErrorKind::Interrupted.into());
                 }
-                if tx
-                    .send(entry.and_then(|e| size(&e.path(), &stop, 0)))
-                    .is_err()
-                {
-                    break;
-                }
+                tx.send(entry.and_then(|e| size(e, &stop, &mut seen, 0)))
+                    .map_err(|_| io::ErrorKind::Interrupted.into())
+            });
+            if let Err(e) = result {
+                let _ = tx.send(Err(e));
             }
         });
         Self {
@@ -188,6 +210,7 @@ impl Scan {
             largest: Vec::new(),
             skipped: 0,
             count: 0,
+            measured: 0,
             root,
             started: std::time::Instant::now(),
             finished: None,
@@ -216,6 +239,7 @@ impl Scan {
             match self.rx.try_recv() {
                 Ok(Ok(item)) => {
                     self.count += 1;
+                    self.measured = self.measured.saturating_add(item.bytes);
                     let i = self.largest.partition_point(|old| old.bytes >= item.bytes);
                     if i < 20 {
                         self.largest.insert(i, item);
@@ -278,6 +302,21 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
     }
+    #[cfg(windows)]
+    #[test]
+    fn skip_windows_compatibility_junction() {
+        let Some(public) = std::env::var_os("PUBLIC") else {
+            return;
+        };
+        let Some(users) = Path::new(&public).parent() else {
+            return;
+        };
+        let path = users.join("All Users");
+        // Windows creates this junction on standard installations.
+        if path.symlink_metadata().is_ok_and(|m| linked(&m)) {
+            assert!(entries(&path, &mut |_| panic!("followed a junction")).is_err());
+        }
+    }
     #[test]
     fn folder_sizes_and_cancellation() {
         let dir = std::env::temp_dir().join(format!("velascan-{}", std::process::id()));
@@ -288,13 +327,22 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&dir, dir.join("sub/loop")).unwrap();
         let cancel = AtomicBool::new(false);
-        let total = size(&dir, &cancel, 0).unwrap();
+        fs::hard_link(dir.join("sub/file"), dir.join("sub/alias")).unwrap();
+        let root = || Node {
+            path: dir.clone(),
+            folder: true,
+            bytes: 0,
+            id: 0,
+        };
+        let total = size(root(), &cancel, &mut Default::default(), 0).unwrap();
         assert_eq!(total.bytes, 16);
         #[cfg(unix)]
         assert!(total.incomplete);
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
-            size(&dir, &cancel, 0).unwrap_err().kind(),
+            size(root(), &cancel, &mut Default::default(), 0)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::Interrupted
         );
         let mut scan = Scan::start(dir.clone());
@@ -307,6 +355,7 @@ mod tests {
         }
         assert!(scan.done());
         assert_eq!(scan.count, 2);
+        assert_eq!(scan.measured, 16);
         assert!(scan.valid(&dir));
         assert!(!scan.valid(&dir.join("sub")));
         scan.finished = Some(std::time::Instant::now() - std::time::Duration::from_secs(301));
