@@ -394,6 +394,25 @@ pub fn progress(time: chrono::NaiveDateTime) -> [f32; 3] {
         (d.ordinal0() as f32 + day) / if d.leap_year() { 366. } else { 365. },
     ]
 }
+pub fn same_monitor(interface: &str, instance: &str) -> bool {
+    let Some((dev, _)) = interface
+        .strip_prefix(r"\\?\")
+        .and_then(|s| s.split_once("#{"))
+    else {
+        return false;
+    };
+    let normalized = dev.replace('#', r"\");
+    if !normalized.to_ascii_uppercase().starts_with(r"DISPLAY\")
+        || normalized.matches('\\').count() != 2
+    {
+        return false;
+    }
+    let base = instance
+        .rsplit_once('_')
+        .filter(|(_, n)| n.parse::<u32>().is_ok())
+        .map_or(instance, |(s, _)| s);
+    normalized.eq_ignore_ascii_case(instance) || normalized.eq_ignore_ascii_case(base)
+}
 pub fn full_screen(bounds: [i32; 4], window: [i32; 4]) -> bool {
     window[0] <= bounds[0]
         && window[1] <= bounds[1]
@@ -456,6 +475,13 @@ mod tests {
         fs::write(&p, b"{").unwrap();
         assert!(Settings::load(&p).is_err());
         fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn display_matching() {
+        let name = r"\\?\DISPLAY#ABC001#4&5&6#{guid}";
+        assert!(same_monitor(name, r"display\abc001\4&5&6_0"));
+        assert!(!same_monitor(name, r"DISPLAY\ABC001\4&5&7_0"));
+        assert!(!same_monitor("", r"DISPLAY\ABC001\4&5&6_0"));
     }
     #[test]
     fn secondary_screen() {

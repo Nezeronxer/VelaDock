@@ -136,7 +136,7 @@ impl Frame {
             p.y + sh
                 - height
                 - lift
-                - if dock.cfg.mode == 0 {
+                - if dock.taskbar_mode() == 0 {
                     (48. * scale) as i32
                 } else {
                     0

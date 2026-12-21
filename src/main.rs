@@ -2,6 +2,10 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod controls;
+#[cfg(windows)]
+mod display;
+#[cfg(windows)]
 mod graphics;
 #[cfg(windows)]
 mod metrics;

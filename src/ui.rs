@@ -1,4 +1,5 @@
 use crate::{
+    controls::{self, Control},
     metrics::{self, Metrics},
     net, radio, shell,
 };
@@ -58,13 +59,14 @@ pub struct Dock {
     event_time: [u32; 2],
     calendar_service: usize,
     err: String,
-    brightness: Option<f32>,
+    brightness: crate::display::Backlight,
     storage: Option<(u64, u64)>,
     scan: Option<veladock::storage::Scan>,
     bin: Option<(i64, i64)>,
     command: String,
     programs: Vec<String>,
     pub feeds: net::Feeds,
+    system_action: Option<(Control, Receiver<String>)>,
     radio_tab: usize,
     radios: radio::State,
     updating: Option<Receiver<Result<radio::State, String>>>,
@@ -126,13 +128,14 @@ impl Dock {
             event_time: [12, 0],
             calendar_service: 0,
             err: String::new(),
-            brightness: None,
+            brightness: Default::default(),
             storage: None,
             scan: None,
             bin: None,
             command: String::new(),
             programs: vec![],
             feeds: net::Feeds::default(),
+            system_action: None,
             radio_tab: 0,
             radios: Default::default(),
             updating: None,
@@ -145,8 +148,16 @@ impl Dock {
         d.apply_taskbar();
         d
     }
+    pub fn taskbar_mode(&self) -> usize {
+        if matches!(self.system_action, Some((Control::Tray, _))) {
+            0
+        } else {
+            self.cfg.mode
+        }
+    }
     fn apply_taskbar(&mut self) {
-        if let Err(e) = self.taskbar.apply(self.cfg.mode) {
+        let target = self.taskbar_mode();
+        if let Err(e) = self.taskbar.apply(target) {
             self.cfg.mode = 0;
             self.err = e.to_string();
         }
@@ -268,10 +279,24 @@ impl Dock {
         if h != self.hwnd && !h.is_invalid() {
             self.last = h
         }
+        if let Some((_, rx)) = &self.system_action {
+            match rx.try_recv() {
+                Ok(message) => {
+                    self.system_action = None;
+                    if !message.is_empty() {
+                        self.alarm = message;
+                        self.alarm_until = self.now + 3;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.system_action = None,
+                _ => {}
+            }
+        }
+        self.apply_taskbar();
         let now = self.since.elapsed().as_secs();
         let dt = now - self.now;
         let ms = self.millis();
-        let mut elapsed = false;
+        let mut elapsed = self.layout_has("Brightness") && self.brightness.tick(self.hwnd, now);
         if self.timer.running() && self.timer.remaining_seconds(ms, self.cfg.timer) == 0 {
             self.timer.reset();
             self.alert("Таймер завершён");
@@ -439,7 +464,7 @@ impl Dock {
             self.updating = Some(radio::start(self.radio_tab, radio::Action::Read));
         }
         if id == "Brightness" {
-            self.brightness = metrics::brightness(self.hwnd, None)
+            self.brightness.refresh()
         }
 
         if id == "Commands" {
@@ -720,14 +745,15 @@ impl Dock {
                     self.cfg.top = false
                 }
             }
-            if id == "Audio Output"
+            if matches!(id.as_str(), "Audio Output" | "Brightness")
+                && self.page != "widgets"
                 && resp.dragged()
                 && resp
                     .interact_pointer_pos()
                     .is_some_and(|p| p.y > rect.center().y)
             {
                 self.drag = None;
-                self.change_volume(rect, resp.interact_pointer_pos().unwrap())
+                self.change_level(id, rect, resp.interact_pointer_pos().unwrap())
             }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
@@ -787,14 +813,32 @@ impl Dock {
             self.go("menu")
         }
     }
-    fn change_volume(&mut self, r: Rect, p: Pos2) {
+    fn change_level(&mut self, id: &str, r: Rect, p: Pos2) {
         let v = ((p.x - r.left() - 10.) / (r.width() - 20.)).clamp(0., 1.);
+        if id == "Brightness" {
+            if self.brightness.value.is_some() {
+                self.brightness.set(v);
+            }
+            return;
+        }
         if metrics::volume(v).is_ok() {
             self.m.volume = Some(v);
             self.m.muted = false;
         }
     }
 
+    fn control(&mut self, what: Control) {
+        if self.system_action.is_none() {
+            self.dismiss();
+            if matches!(what, Control::Tray)
+                && let Err(e) = self.taskbar.apply(0)
+            {
+                self.err = e.to_string();
+                return;
+            }
+            self.system_action = Some((what, controls::activate(what, self.hwnd)));
+        }
+    }
     fn click(&mut self, id: &str, r: Rect, p: Pos2) {
         let portion = (p.x - r.left()) / r.width();
         match id {
@@ -812,9 +856,12 @@ impl Dock {
                     self.page.clear();
                 }
             }
+            "Brightness" if p.y > r.center().y && self.brightness.value.is_some() => {
+                self.change_level(id, r, p)
+            }
             "Audio Output" => {
                 if p.y > r.center().y {
-                    self.change_volume(r, p)
+                    self.change_level(id, r, p)
                 } else if portion < 0.3 {
                     let _ = metrics::mute(false);
                 } else {
@@ -872,7 +919,7 @@ impl Dock {
             "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Temperature" => {
                 shell::open("taskmgr.exe");
             }
-            "Tray" => shell::shortcut(&[VK_LWIN, VK_B]),
+            "Tray" => self.control(Control::Tray),
             "Notifications" => shell::shortcut(&[
                 VK_LWIN,
                 if shell::windows_build() >= 22000 {
@@ -886,9 +933,7 @@ impl Dock {
             "Keyboard" => {
                 shell::open("osk.exe");
             }
-            "Do Not Disturb" => {
-                shell::open("ms-settings:notifications");
-            }
+            "Do Not Disturb" => self.control(Control::Quiet),
             "Theme Toggle" => {
                 if let Err(e) = shell::theme() {
                     self.alert(&e.to_string())
@@ -1450,7 +1495,7 @@ impl Dock {
             }
             "Audio Output" | "Brightness" => {
                 let val = if id == "Brightness" {
-                    self.brightness
+                    self.brightness.value
                 } else {
                     m.volume
                 };
@@ -1991,6 +2036,24 @@ impl Dock {
                 action = Some(Action::Change(radio.clone(), active));
             }
         }
+        for (name, on) in &self.radios.devices {
+            ui.horizontal(|u| {
+                u.colored_label(
+                    if *on {
+                        GREEN
+                    } else {
+                        u.visuals().weak_text_color()
+                    },
+                    "●",
+                );
+                u.label(name);
+                u.weak(if *on {
+                    "Подключено"
+                } else {
+                    "Сопряжено"
+                });
+            });
+        }
         if let Some(mut on) = self.radios.hotspot
             && ui.checkbox(&mut on, "Мобильная точка доступа").changed()
         {
@@ -2013,7 +2076,11 @@ impl Dock {
                 });
             }
         } else if self.radio_tab == 3 {
-            ui.weak("Режим полёта переключается в системных настройках.");
+            if ui.button("Переключить режим полёта").clicked() {
+                self.control(Control::Flight);
+                return;
+            }
+            ui.weak("Если в быстрых настройках нет кнопки, откроется страница Windows.");
         } else if self.radios.controls.is_empty() && self.radios.hotspot.is_none() {
             ui.weak("Windows не предоставила доступный адаптер.");
         }
@@ -2055,15 +2122,26 @@ impl Dock {
                 }
             }
             "Brightness" => {
-                if let Some(mut v) = self.brightness {
+                if let Some(mut v) = self.brightness.value {
                     if ui
                         .add(Slider::new(&mut v, 0.0..=1.0).text("Яркость"))
                         .changed()
                     {
-                        self.brightness = metrics::brightness(self.hwnd, Some(v));
+                        self.brightness.set(v);
                     }
+                    ui.horizontal(|u| {
+                        for (label, setting) in [("День", 0.9), ("Вечер", 0.5), ("Ночь", 0.2)]
+                        {
+                            if u.button(label).clicked() {
+                                self.brightness.set(setting);
+                            }
+                        }
+                    });
                 } else {
-                    ui.label("Монитор не отвечает по DDC/CI.");
+                    ui.label("Регулировка яркости через DDC/CI или WMI недоступна.");
+                    if ui.button("Повторить").clicked() {
+                        self.brightness.refresh();
+                    }
                 }
                 if ui.button("Настройки экрана").clicked() {
                     shell::open("ms-settings:display");

@@ -12,9 +12,6 @@ use sysinfo::{Components, Networks, ProcessRefreshKind, ProcessesToUpdate, Syste
 use windows::{
     Media::Control::*,
     Win32::{
-        Devices::Display::*,
-        Foundation::HWND,
-        Graphics::Gdi::*,
         Media::Audio::{Endpoints::*, *},
         System::Com::*,
     },
@@ -39,35 +36,6 @@ pub fn volume(v: f32) -> Result<()> {
         let d = endpoint(false)?;
         d.SetMasterVolumeLevelScalar(v.clamp(0., 1.), ptr::null())?;
         d.SetMute(false, ptr::null())
-    }
-}
-pub fn brightness(h: HWND, value: Option<f32>) -> Option<f32> {
-    unsafe {
-        let m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-        let mut n = 0;
-        GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n).ok()?;
-        if !(1..=16).contains(&n) {
-            return None;
-        }
-        let mut monitors = vec![PHYSICAL_MONITOR::default(); n as usize];
-        GetPhysicalMonitorsFromHMONITOR(m, &mut monitors).ok()?;
-        let mut result = None;
-        for mon in &monitors {
-            let (mut min, mut now, mut max) = (0, 0, 0);
-            if GetMonitorBrightness(mon.hPhysicalMonitor, &mut min, &mut now, &mut max) != 0
-                && max > min
-            {
-                if let Some(v) = value {
-                    now = min + (v.clamp(0., 1.) * (max - min) as f32).round() as u32;
-                    if SetMonitorBrightness(mon.hPhysicalMonitor, now) == 0 {
-                        continue;
-                    }
-                }
-                result = Some(now.saturating_sub(min) as f32 / (max - min) as f32);
-            }
-        }
-        let _ = DestroyPhysicalMonitors(&monitors);
-        result
     }
 }
 #[derive(Default, Clone)]

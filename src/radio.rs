@@ -111,6 +111,7 @@ pub struct State {
     pub controls: Vec<(Radio, String, bool)>,
     pub profiles: Vec<Profile>,
     pub hotspot: Option<bool>,
+    pub devices: Vec<(String, bool)>,
 }
 pub enum Action {
     Read,
@@ -122,6 +123,41 @@ fn hotspot() -> windows::core::Result<NetworkOperatorTetheringManager> {
     NetworkOperatorTetheringManager::CreateFromConnectionProfile(
         &NetworkInformation::GetInternetConnectionProfile()?,
     )
+}
+fn devices() -> Vec<(String, bool)> {
+    use windows::Devices::{Bluetooth::*, Enumeration::DeviceInformation};
+    let mut names = std::collections::BTreeMap::new();
+    let list =
+        |q: windows::core::Result<HSTRING>| DeviceInformation::FindAllAsyncAqsFilter(&q?)?.join();
+    for (paired, connected) in [
+        (
+            BluetoothDevice::GetDeviceSelectorFromPairingState(true),
+            BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
+                BluetoothConnectionStatus::Connected,
+            ),
+        ),
+        (
+            BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
+            BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
+                BluetoothConnectionStatus::Connected,
+            ),
+        ),
+    ] {
+        for (q, on) in [(paired, false), (connected, true)] {
+            if let Ok(devices) = list(q) {
+                for device in devices {
+                    if let Ok(name) = device.Name()
+                        && !name.is_empty()
+                    {
+                        *names.entry(name.to_string()).or_insert(false) |= on;
+                    }
+                }
+            }
+        }
+    }
+    let mut out: Vec<_> = names.into_iter().collect();
+    out.sort_by_key(|(_, active)| !*active);
+    out
 }
 fn status(tab: usize) -> Result<State> {
     let mut state = State::default();
@@ -153,6 +189,8 @@ fn status(tab: usize) -> Result<State> {
             state.profiles = Client::open()
                 .and_then(|client| client.visible_profiles())
                 .unwrap_or_default();
+        } else if state.controls.iter().any(|r| r.2) {
+            state.devices = devices();
         }
     } else if tab == 2 {
         state.hotspot = match hotspot().and_then(|m| m.TetheringOperationalState()) {
