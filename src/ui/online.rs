@@ -1,5 +1,115 @@
 use super::*;
+const FX_CODES: [&str; 12] = [
+    "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "TRY", "RUB", "AED", "PLN", "KZT", "UZS",
+];
 impl Dock {
+    pub(super) fn fx_inline(&mut self, ui: &mut Ui, r: Rect) {
+        let Some(c) = self.feeds.values.get("Currency") else {
+            return;
+        };
+        let Some((a, b)) = self.cfg.pair.split_once('/') else {
+            return;
+        };
+        let Some(sum) = c.convert(self.cfg.amount, a, b) else {
+            return;
+        };
+        let s = r.height() / 52.;
+        let x = r.right() - 23. * s;
+        let fg = ui.visuals().text_color();
+        text(ui, pos2(x, r.center().y), "⇅", 13. * s, fg);
+        for (i, name, n) in [(0, a, self.cfg.amount), (1, b, sum)] {
+            let k = if i == 0 { -1. } else { 1. };
+            ui.painter().text(
+                pos2(x, r.center().y + 15. * s * k),
+                Align2::CENTER_CENTER,
+                name,
+                strong(10. * s),
+                fg,
+            );
+            let rect = Rect::from_center_size(
+                pos2(r.left() + r.width() * 0.37, r.center().y + 11. * s * k),
+                vec2(r.width() * 0.68, s * 22.),
+            );
+            let id = Id::new(("amount", i));
+            if !ui.memory(|m| m.has_focus(id)) {
+                self.fx[i] = if n.fract() == 0. {
+                    format!("{n:.0}")
+                } else {
+                    format!("{n:.2}").replace('.', ",")
+                };
+            }
+            let edit = TextEdit::singleline(&mut self.fx[i])
+                .char_limit(18)
+                .frame(false)
+                .margin(Margin::ZERO)
+                .font(strong(if i == 0 { 13. } else { 17. } * s))
+                .vertical_align(Align::Center)
+                .id(id);
+            let response = ui.put(rect, edit);
+            if response.gained_focus()
+                && let Some(mut state) = TextEdit::load_state(ui.ctx(), id)
+            {
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(self.fx[i].chars().count()),
+                    )));
+                state.store(ui.ctx(), id);
+            }
+            if response.changed()
+                && let Ok(v) = self.fx[i].trim().replace(',', ".").parse::<f64>()
+                && let Some(v) = if i == 0 { Some(v) } else { c.convert(v, b, a) }
+                && (0.0..=1e15).contains(&v)
+            {
+                self.cfg.amount = v;
+            }
+        }
+    }
+    pub(super) fn fx_picker(&mut self, ui: &mut Ui, to: bool) {
+        let Some((a, b)) = self.cfg.pair.split_once('/') else {
+            return;
+        };
+        let selected = if to { b } else { a };
+        let data = self.feeds.values.get("Currency");
+        let mut choice = None;
+        let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+        for pair in FX_CODES.chunks(2) {
+            ui.horizontal(|ui| {
+                for name in pair {
+                    let active = *name == selected;
+                    let ok = data.is_some_and(|c| c.rates.contains_key(*name));
+                    let fill = if active {
+                        BLUE
+                    } else {
+                        ui.visuals().text_color().gamma_multiply(0.06)
+                    };
+                    let fg = if active {
+                        Color32::WHITE
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    let btn = Button::new(RichText::new(*name).font(strong(16.)).color(fg))
+                        .min_size(vec2(width, 48.))
+                        .corner_radius(10)
+                        .fill(fill);
+                    if ui.add_enabled(ok, btn).clicked() {
+                        choice = Some(*name);
+                    }
+                }
+            });
+        }
+        if let Some(name) = choice {
+            self.cfg.pair = if to {
+                format!("{a}/{name}")
+            } else {
+                format!("{name}/{b}")
+            };
+            self.dismiss();
+        } else if ui.link("Все валюты и источник курса").clicked() {
+            self.go("Currency");
+        }
+    }
     pub(super) fn online(&mut self, u: &mut Ui, id: &str) {
         if let Some(c) = self.feeds.values.get(id) {
             u.strong(format!("{}    {}", c.title, c.value));
@@ -172,10 +282,7 @@ impl Dock {
                 let (a, b) = self.cfg.pair.split_once('/').unwrap_or(("USD", "EUR"));
                 let (mut a, mut b) = (a.to_string(), b.to_string());
                 let data = self.feeds.values.get(id).filter(|c| !c.rates.is_empty());
-                let mut currencies: Vec<_> = [
-                    "USD", "EUR", "GBP", "RUB", "CHF", "JPY", "CNY", "TRY", "KZT", "AED",
-                ]
-                .into();
+                let mut currencies: Vec<_> = FX_CODES.into();
                 if let Some(c) = data {
                     currencies.retain(|x| c.rates.contains_key(*x));
                     for name in c.rates.keys() {

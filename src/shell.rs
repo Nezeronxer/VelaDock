@@ -139,7 +139,15 @@ pub fn cursor() -> POINT {
     }
     p
 }
-pub fn round(h: HWND, width: i32, height: i32, r: i32, alpha: u8, panel: i32, bar: i32) {
+pub fn round(
+    h: HWND,
+    width: i32,
+    height: i32,
+    r: i32,
+    alpha: u8,
+    (panel, strip): (i32, i32),
+    bar: i32,
+) {
     unsafe {
         let region = if panel > 0 {
             let edge = bar.abs();
@@ -150,7 +158,8 @@ pub fn round(h: HWND, width: i32, height: i32, r: i32, alpha: u8, panel: i32, ba
             } else {
                 (height - edge, height, 0, height - edge - gap)
             };
-            let region = CreateRoundRectRgn(0, first, width + 1, last + 1, r, r);
+            let start = (width - strip) / 2;
+            let region = CreateRoundRectRgn(start, first, start + strip + 1, last + 1, r, r);
             let dialog = CreateRoundRectRgn(left, top, left + panel + 1, bottom + 1, r, r);
             CombineRgn(Some(region), Some(region), Some(dialog), RGN_OR);
             let _ = DeleteObject(dialog.into());

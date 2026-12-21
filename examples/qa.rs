@@ -162,7 +162,6 @@ mod vm {
                 "Sunrise & Sunset",
                 "Weather Details",
                 "Weather Status",
-                "Clock & Weather",
             ],
             "connect" => &[
                 "Currency",
@@ -171,7 +170,6 @@ mod vm {
                 "Crypto",
                 "GitHub Activity",
                 "LeetCode Stats",
-                "Weather",
             ],
             "sales" => &["Total Revenue", "Stripe Chart", "Shopify", "Gumroad Chart"],
             "apps" => &[

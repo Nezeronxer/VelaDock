@@ -348,6 +348,14 @@ impl Settings {
         s.mode = s.mode.min(2);
         s.lift = s.lift.min(100);
         s.opacity = s.opacity.clamp(35, 100);
+        s.amount = s.amount.clamp(0., 1e15);
+        if !s.pair.split_once('/').is_some_and(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|v| v.len() == 3 && v.bytes().all(|c| c.is_ascii_uppercase()))
+        }) {
+            s.pair = "USD/EUR".into();
+        }
         s.timer = s.timer.clamp(1, 86400);
         s.focus = s.focus.clamp(1, 180);
         s.rest = s.rest.clamp(1, 60);
@@ -485,6 +493,8 @@ mod tests {
         let s = Settings {
             notes: "заметка 🎧".into(),
             layout: vec!["RAM".into(), "RAM".into(), "unknown".into()],
+            pair: "XX/<invalid>".into(),
+            amount: -4.,
             size: 42,
             ..Default::default()
         };
@@ -493,6 +503,7 @@ mod tests {
         let s = Settings::load(&p).unwrap();
         assert_eq!(s.notes, "заметка 🎧");
         assert_eq!(s.size, 2);
+        assert_eq!((s.pair.as_str(), s.amount), ("USD/EUR", 0.));
         assert_eq!(s.layout, ["RAM"]);
         fs::write(&p, b"{").unwrap();
         assert!(Settings::load(&p).is_err());

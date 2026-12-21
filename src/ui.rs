@@ -54,6 +54,7 @@ pub struct Dock {
     filter: String,
     edit: String,
     query: String,
+    fx: [String; 2],
     selected: NaiveDate,
     weekly: bool,
     event_time: [u32; 2],
@@ -123,6 +124,7 @@ impl Dock {
             filter: String::new(),
             edit: String::new(),
             query: String::new(),
+            fx: Default::default(),
             selected: Local::now().date_naive(),
             weekly: false,
             event_time: [12, 0],
@@ -395,7 +397,8 @@ impl Dock {
                     4.9
                 }
             }
-            "Now Playing" | "7 Days" | "Hourly" | "Today & Forecast" => 4.2,
+            "Now Playing" | "7 Days" => 4.2,
+            "Hourly" | "Today & Forecast" => 3.95,
             "Day Timeline" => 5.2,
             "Clock" if self.cfg.seconds && self.cfg.use12 => 2.8,
             "Clock" if self.cfg.seconds || self.cfg.use12 => 2.4,
@@ -424,6 +427,7 @@ impl Dock {
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
             "widgets" => 1152.,
+            "from" | "to" => 400.,
             "menu" => 310.,
             "settings" => 650.,
             _ => 510.,
@@ -432,6 +436,7 @@ impl Dock {
     pub fn popup_height(&self) -> f32 {
         match self.page.as_str() {
             "widgets" => 640.,
+            "from" | "to" => 416.,
             "menu" => {
                 if self.context == "Apps" && self.app_menu.is_some() {
                     385.
@@ -577,6 +582,7 @@ impl Dock {
                     ),
                     vec2(r.width(), h),
                 );
+                let bar = bar.shrink2(vec2(((r.width() - self.width()) * 0.5).max(0.), 0.));
                 let bounds = r.shrink2(vec2(((r.width() - self.popup_width()) * 0.5).max(0.), 0.));
                 let panel = if self.cfg.top {
                     Rect::from_min_max(pos2(bounds.left(), bar.bottom() + 8.), bounds.max)
@@ -610,6 +616,8 @@ impl Dock {
                             ui.heading(match page.as_str() {
                                 "settings" => "Настройки",
                                 "menu" => "VelaDock",
+                                "from" => "Конвертировать из",
+                                "to" => "Конвертировать в",
                                 s => s,
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -625,6 +633,7 @@ impl Dock {
                             }
                             match page.as_str() {
                                 "menu" => self.menu(ui),
+                                "from" | "to" => self.fx_picker(ui, page == "to"),
                                 "settings" => self.settings(ui),
                                 _ => self.detail(ui, &page),
                             }
@@ -693,6 +702,9 @@ impl Dock {
             let resp = ui.interact(rect, Id::new(("tile", id)), Sense::click_and_drag());
             let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
             self.paint(ui, rect, id, resp.hovered(), inline);
+            if id == "Currency" && self.page != "widgets" {
+                self.fx_inline(ui, rect);
+            }
             if inline {
                 let mut field = rect.shrink2(vec2(7., rect.height() * 0.18));
                 field.min.x += 21.;
@@ -860,6 +872,26 @@ impl Dock {
                 } else if let Some(item) = self.launchers.get(i - 1) {
                     shell::open(&item.path);
                     self.page.clear();
+                }
+            }
+            "Currency"
+                if portion > 0.72
+                    && self.page != "widgets"
+                    && self
+                        .feeds
+                        .values
+                        .get(id)
+                        .is_some_and(|c| !c.rates.is_empty()) =>
+            {
+                let v = (p.y - r.center().y) / r.height();
+                if v.abs() < 0.14 {
+                    if let Some((a, b)) = self.cfg.pair.split_once('/') {
+                        self.cfg.pair = format!("{b}/{a}");
+                        self.dismiss();
+                        self.save();
+                    }
+                } else {
+                    self.go(if v > 0. { "to" } else { "from" });
                 }
             }
             "Brightness" if p.y > r.center().y && self.brightness.value.is_some() => {
@@ -1914,7 +1946,7 @@ impl Dock {
                     }
                     if let Some(a) = &data.activity {
                         let top = format!(
-                            "{} день     {} нед.     {} подряд",
+                            "{} за день    {} за 7 д.    {} подряд",
                             a.days.last().copied().unwrap_or_default(),
                             a.week,
                             a.streak
@@ -1978,32 +2010,10 @@ impl Dock {
                         && let Some((a, b)) = self.cfg.pair.split_once('/')
                         && let Some(sum) = data.convert(self.cfg.amount, a, b)
                     {
-                        for (i, name, v) in [
-                            (-1., a, format!("{:.2}", self.cfg.amount)),
-                            (1., b, format!("{sum:.2}")),
-                        ] {
-                            let y = c.y + i * 11. * s;
-                            p.text(
-                                pos2(r.left() + 10. * s, y),
-                                Align2::LEFT_CENTER,
-                                short(&v, 14),
-                                strong(
-                                    if i < 0. {
-                                        12.
-                                    } else if v.len() > 10 {
-                                        14.
-                                    } else {
-                                        19.
-                                    } * s,
-                                ),
-                                if i < 0. { sub } else { fg },
-                            );
-                            p.text(
-                                pos2(r.right() - 10. * s, y),
-                                Align2::RIGHT_CENTER,
-                                name,
-                                strong(11. * s),
-                                fg,
+                        if self.page == "widgets" {
+                            label(
+                                &format!("{} {a}", self.cfg.amount),
+                                &format!("{sum:.2} {b}"),
                             );
                         }
                         return;

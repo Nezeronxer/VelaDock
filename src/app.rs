@@ -21,7 +21,7 @@ struct Frame {
     ctx: egui::Context,
     dock: Dock,
     bounds: [i32; 4],
-    last: [i32; 7],
+    last: [i32; 8],
     visible: bool,
     next: Instant,
     repaint: Instant,
@@ -103,7 +103,7 @@ impl Frame {
             ctx,
             dock: Dock::new(cfg, hwnd),
             bounds: [0; 4],
-            last: [-1; 7],
+            last: [-1; 8],
             visible: false,
             next: Instant::now(),
             repaint: Instant::now(),
@@ -177,7 +177,8 @@ impl Frame {
         } else {
             (x, y, width, height, alpha, panel, bar)
         };
-        let key = [x, y, width, height, alpha as i32, panel, bar];
+        let strip = ((dock.width() * scale).ceil() as i32).min(width);
+        let key = [x, y, width, height, alpha as i32, panel, bar, strip];
         if key != self.last {
             let _ = self
                 .window
@@ -193,7 +194,7 @@ impl Frame {
                     (32. * scale) as _
                 },
                 alpha,
-                panel,
+                (panel, strip),
                 bar,
             );
             self.last = key;
