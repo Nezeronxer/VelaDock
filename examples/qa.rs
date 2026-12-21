@@ -1053,6 +1053,44 @@ mod vm {
         fs::remove_dir_all(folder)?;
         Ok(())
     }
+    fn resources(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+        use windows::{Win32::Storage::FileSystem::*, core::HSTRING};
+        let name = HSTRING::from(path.as_os_str());
+        unsafe {
+            let mut icon = HICON::default();
+            if ExtractIconExW(&name, 0, Some(&mut icon), None, 1) != 1 {
+                return Err("Missing Explorer icon".into());
+            }
+            DestroyIcon(icon)?;
+            let len = GetFileVersionInfoSizeW(&name, None);
+            if len == 0 {
+                return Err("Missing version resource".into());
+            }
+            let mut bytes = vec![0_u8; len as usize];
+            GetFileVersionInfoW(&name, None, len, bytes.as_mut_ptr().cast())?;
+            for (key, wanted) in [
+                (w!(r"\StringFileInfo\040904b0\ProductName"), "VelaDock"),
+                (
+                    w!(r"\StringFileInfo\040904b0\FileVersion"),
+                    env!("CARGO_PKG_VERSION"),
+                ),
+            ] {
+                let mut data = std::ptr::null_mut();
+                let mut n = 0;
+                VerQueryValueW(bytes.as_ptr().cast(), key, &mut data, &mut n).ok()?;
+                if data.is_null()
+                    || n == 0
+                    || String::from_utf16(std::slice::from_raw_parts(
+                        data.cast::<u16>(),
+                        n as usize - 1,
+                    ))? != wanted
+                {
+                    return Err("Wrong product or file version".into());
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn install(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         use std::path::PathBuf;
         let installed =
@@ -1104,6 +1142,7 @@ mod vm {
                 if version != env!("CARGO_PKG_VERSION") {
                     return Err("MSI version mismatch".into());
                 }
+                resources(&installed)?;
                 let mut app = TestApp(
                     Command::new(&installed)
                         .env("LOCALAPPDATA", &folder)
@@ -1134,7 +1173,7 @@ mod vm {
                 return Err("Uninstall left files or lost settings".into());
             }
             report.push_str(&format!(
-                "{file}   install, binary, link, start, uninstall, profile   OK\n"
+                "{file}   install, binary, link, icon, version, start, uninstall, profile   OK\n"
             ));
         }
         fs::remove_dir_all(folder)?;

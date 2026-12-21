@@ -8,6 +8,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of VelaDock is installed."/>
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Nezeronxer/VelaDock"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
+    <Icon Id="VelaDock.ico" SourceFile="packaging/VelaDock.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="VelaDock.ico"/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="Programs" Name="Programs">

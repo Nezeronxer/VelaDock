@@ -9,8 +9,8 @@ use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    platform::windows::WindowAttributesExtWindows,
-    window::{Window, WindowId, WindowLevel},
+    platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+    window::{Icon, Window, WindowId, WindowLevel},
 };
 
 struct View {
@@ -123,6 +123,7 @@ impl View {
                     format!("VelaDock • {}", index + 1)
                 })
                 .with_inner_size(PhysicalSize::new(860, 66))
+                .with_window_icon(Icon::from_resource(1, None).ok())
                 .with_decorations(false)
                 .with_skip_taskbar(true)
                 .with_no_redirection_bitmap(true)
