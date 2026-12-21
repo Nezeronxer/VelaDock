@@ -46,11 +46,12 @@ fn main() {
         Some("--vm-test") => vm::run(&mut report),
         Some("--displays") => vm::displays::check(&mut report),
         Some("--motion") => vm::motion::check(&mut report),
+        Some("--motion-reduced") => vm::motion::reduced(&mut report),
         Some("--mixer") => vm::mixer::check(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --motion, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }

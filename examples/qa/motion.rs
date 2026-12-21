@@ -27,10 +27,7 @@ fn trace(mut read: impl FnMut() -> Option<i32>, ms: u64) -> Vec<(u128, i32)> {
     samples
 }
 
-pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
-    if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
-        return Err("Close VelaDock first".into());
-    }
+fn animations() -> windows::core::Result<bool> {
     let mut enabled = windows::core::BOOL::default();
     unsafe {
         SystemParametersInfoW(
@@ -40,7 +37,69 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )?;
     }
-    let animate = enabled.as_bool();
+    Ok(enabled.as_bool())
+}
+
+fn set_animations(on: bool) -> windows::core::Result<()> {
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::without_provenance_mut(usize::from(on))),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+}
+
+/// Opt-in on a disposable VM. No SPIF_UPDATEINIFILE, and restore even on failure.
+pub fn reduced(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = set_animations(self.0);
+        }
+    }
+    let initial = animations()?;
+    let guard = Restore(initial);
+    set_animations(false)?;
+    if animations()? {
+        return Err("Animation setting unchanged".into());
+    }
+    let result = check(report);
+    drop(guard);
+    if animations()? != initial {
+        return Err("Animation setting not restored".into());
+    }
+    report.push_str("  Windows animation setting restored   OK\n");
+    result
+}
+
+pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+        return Err("Close VelaDock first".into());
+    }
+    let animate = animations()?;
+    report.push_str(if animate {
+        "Windows motion on\n"
+    } else {
+        "Windows motion off\n"
+    });
+    let sample = unsafe {
+        CreateWindowExW(
+            WS_EX_APPWINDOW,
+            w!("STATIC"),
+            w!("VelaDock preview test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            50,
+            150,
+            415,
+            220,
+            None,
+            None,
+            None,
+            None,
+        )?
+    };
     let folder = env::temp_dir().join(format!("vela-motion-{}", std::process::id()));
     fs::create_dir(&folder)?;
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
@@ -54,15 +113,13 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             theme: 3,
             ..Default::default()
         };
-        cfg.style.previews = false;
+        cfg.style.previews = true;
         cfg.apps.windows_pins = false;
         cfg.apps.zoom = 90;
-        cfg.pins = [
-            r"C:\Windows\System32\notepad.exe",
-            r"C:\Windows\System32\charmap.exe",
-        ]
-        .map(String::from)
-        .to_vec();
+        cfg.pins = vec![
+            r"C:\Windows\System32\notepad.exe".into(),
+            env::current_exe()?.to_string_lossy().into_owned(),
+        ];
         cfg.save(&folder.join("VelaDock/settings.json"))?;
         let edge = if top { 0 } else { sh - 1 };
         unsafe {
@@ -105,6 +162,22 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             shrink.len()
         ));
         unsafe {
+            SetCursorPos(base.left + 137 * dpi / 96, middle)?;
+        }
+        let preview = || rect(h).is_ok_and(|r| r.bottom - r.top > 150 * dpi / 96);
+        wait("preview after zoom", preview)?;
+        sleep(Duration::from_millis(850));
+        if !preview() {
+            return Err("Preview closed under stationary pointer".into());
+        }
+        unsafe {
+            SetCursorPos(base.right - 20 * dpi / 96, middle)?;
+        }
+        wait("preview dismissed", || {
+            !preview() && widths(h) == Some(width)
+        })?;
+        report.push_str("  live window preview opened / stayed / closed   OK\n");
+        unsafe {
             SetCursorPos(sw / 2, sh / 2)?;
         }
         let y = || visible(h).then(|| rect(h).ok().map(|r| r.top)).flatten();
@@ -136,6 +209,9 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         if !app.0.wait()?.success() {
             return Err("Dock failed".into());
         }
+    }
+    unsafe {
+        DestroyWindow(sample)?;
     }
     fs::remove_dir_all(folder)?;
     Ok(())
