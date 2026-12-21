@@ -75,6 +75,22 @@ pub fn quote(ticker: &str, json: &Value) -> Option<Card> {
         .collect();
     Some(c)
 }
+pub fn air_quality(doc: &Value, city: &str) -> Option<Card> {
+    let now = &doc["current"];
+    let aqi = number(&now["us_aqi"]).filter(|v| *v >= 0.)?;
+    let uv = number(&now["uv_index"]).filter(|v| *v >= 0.)?;
+    let mut c = Card::new(city, format!("UV {uv:.1}    AQI {aqi:.0}"));
+    for (key, label) in [("pm2_5", "PM2.5"), ("pm10", "PM10")] {
+        if let Some(n) = number(&now[key]).filter(|v| *v >= 0.) {
+            c.rows.push(format!("{label}    {n:.1} мкг/м³"));
+        }
+    }
+    if let Some(time) = now["time"].as_str() {
+        c.rows
+            .push(format!("Местное время    {}", time.replace('T', " ")));
+    }
+    Some(c)
+}
 pub fn crypto(symbol: &str, data: &Value) -> Option<Card> {
     let candles = if let Some(rows) = data.as_array() {
         rows
@@ -294,6 +310,18 @@ mod tests {
         assert_eq!(c.value, "9.00");
         assert!(c.title.contains("-10.00%"));
         assert_eq!(c.points, [11., 9.]);
+    }
+    #[test]
+    fn air() {
+        let a = air_quality(
+            &json!({"current":{"us_aqi":41,"uv_index":0.2,"pm2_5":6.3,"pm10":null}}),
+            "Tokyo",
+        )
+        .unwrap();
+        assert_eq!(a.title, "Tokyo");
+        assert_eq!(a.value, "UV 0.2    AQI 41");
+        assert_eq!(a.rows, ["PM2.5    6.3 мкг/м³"]);
+        assert!(air_quality(&json!({"current":{"uv_index":2}}), "Tokyo").is_none());
     }
     #[test]
     fn forecast() {

@@ -18,15 +18,8 @@ fn stream(bytes: &[u8]) -> Result<InMemoryRandomAccessStream> {
 pub fn playing() -> Result<(MediaPlayer, MediaPlaybackList)> {
     use windows::Win32::System::WinRT::*;
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-    let mut wave = Vec::new();
     let size = 8000u32 * 2 * 90;
-    wave.extend_from_slice(b"RIFF");
-    wave.extend((size + 36).to_le_bytes());
-    wave.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    wave.extend(8000u32.to_le_bytes());
-    wave.extend(16000u32.to_le_bytes());
-    wave.extend_from_slice(b"\x02\0\x10\0data");
-    wave.extend(size.to_le_bytes());
+    let mut wave = veladock::wave::header(8000, size).to_vec();
     wave.resize(44 + size as usize, 0);
     let player = MediaPlayer::new()?;
     let playlist = MediaPlaybackList::new()?;

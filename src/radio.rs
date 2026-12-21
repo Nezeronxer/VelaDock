@@ -111,7 +111,7 @@ pub struct State {
     pub controls: Vec<(Radio, String, bool)>,
     pub profiles: Vec<Profile>,
     pub hotspot: Option<bool>,
-    pub devices: Vec<(String, bool)>,
+    pub devices: Vec<(String, bool, Option<u8>)>,
 }
 pub enum Action {
     Read,
@@ -124,19 +124,71 @@ fn hotspot() -> windows::core::Result<NetworkOperatorTetheringManager> {
         &NetworkInformation::GetInternetConnectionProfile()?,
     )
 }
-fn devices() -> Vec<(String, bool)> {
+fn battery_level(id: &HSTRING) -> windows::core::Result<u8> {
+    use windows::{
+        Devices::Bluetooth::{BluetoothLEDevice, GenericAttributeProfile::*},
+        Storage::Streams::DataReader,
+    };
+    let device = BluetoothLEDevice::FromIdAsync(id)?.join()?;
+    let service = device
+        .GetGattServicesForUuidAsync(GattServiceUuids::Battery()?)?
+        .join()?
+        .Services()?
+        .GetAt(0)?;
+    let characteristic = service
+        .GetCharacteristicsForUuidAsync(GattCharacteristicUuids::BatteryLevel()?)?
+        .join()?
+        .Characteristics()?
+        .GetAt(0)?;
+    let result = characteristic.ReadValueAsync()?.join()?;
+    DataReader::FromBuffer(&result.Value()?)?.ReadByte()
+}
+
+#[derive(Default)]
+pub struct Batteries {
+    pending: Option<Receiver<Result<State>>>,
+    pub levels: Vec<(String, u8)>,
+    pub next: u64,
+}
+impl Batteries {
+    pub fn tick(&mut self, now: u64) {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                state => {
+                    self.levels = state
+                        .ok()
+                        .and_then(|s| s.ok())
+                        .unwrap_or_default()
+                        .devices
+                        .into_iter()
+                        .filter_map(|(n, _, b)| Some((n, b?)))
+                        .collect();
+                    self.pending = None;
+                    self.next = now + 60;
+                }
+            }
+        }
+        if now >= self.next {
+            self.pending = Some(start(1, Action::Read));
+        }
+    }
+}
+fn devices() -> Vec<(String, bool, Option<u8>)> {
     use windows::Devices::{Bluetooth::*, Enumeration::DeviceInformation};
     let mut names = std::collections::BTreeMap::new();
     let list =
         |q: windows::core::Result<HSTRING>| DeviceInformation::FindAllAsyncAqsFilter(&q?)?.join();
-    for (paired, connected) in [
+    for (ble, paired, connected) in [
         (
+            false,
             BluetoothDevice::GetDeviceSelectorFromPairingState(true),
             BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
                 BluetoothConnectionStatus::Connected,
             ),
         ),
         (
+            true,
             BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
             BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
                 BluetoothConnectionStatus::Connected,
@@ -149,14 +201,28 @@ fn devices() -> Vec<(String, bool)> {
                     if let Ok(name) = device.Name()
                         && !name.is_empty()
                     {
-                        *names.entry(name.to_string()).or_insert(false) |= on;
+                        let entry = names.entry(name.to_string()).or_insert((false, None));
+                        entry.0 |= on;
+                        if ble
+                            && on
+                            && device
+                                .Pairing()
+                                .and_then(|p| p.IsPaired())
+                                .unwrap_or_default()
+                        {
+                            entry.1 = device
+                                .Id()
+                                .and_then(|id| battery_level(&id))
+                                .ok()
+                                .filter(|v| *v <= 100);
+                        }
                     }
                 }
             }
         }
     }
-    let mut out: Vec<_> = names.into_iter().collect();
-    out.sort_by_key(|(_, active)| !*active);
+    let mut out: Vec<_> = names.into_iter().map(|(n, (on, b))| (n, on, b)).collect();
+    out.sort_by_key(|(_, active, _)| !*active);
     out
 }
 fn status(tab: usize) -> Result<State> {

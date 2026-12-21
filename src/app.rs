@@ -212,7 +212,10 @@ impl Frame {
         let visible = popup
             || dock.picker.is_some()
             || (!shell::fullscreen(self.bounds)
-                && (!dock.cfg.autohide || near || !dock.alarm.is_empty()));
+                && (!dock.cfg.autohide
+                    || near
+                    || dock.recording.is_some()
+                    || !dock.alarm.is_empty()));
         if visible != self.visible {
             self.window.set_visible(visible);
             self.visible = visible;

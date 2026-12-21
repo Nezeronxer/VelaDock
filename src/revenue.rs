@@ -83,7 +83,7 @@ pub fn store(id: &str) -> Option<&'static str> {
     let name = if id == "Dodo Chart" {
         "Dodo Payments"
     } else {
-        id.trim_end_matches(" Chart")
+        id.trim_end_matches(" Chart").trim_end_matches(" Overview")
     };
     STORES.into_iter().find(|s| *s == name)
 }
@@ -299,6 +299,12 @@ impl Sales {
         totals.sort_by_key(|(cur, _)| **cur != preferred);
         for (i, (cur, days)) in totals.into_iter().enumerate() {
             let value = money(sum(&days[if week { 23 } else { 0 }..])?, cur);
+            if id == "Polar Overview" {
+                card.rows
+                    .push(format!("Сегодня    {}", money(days[29], cur)));
+                card.rows
+                    .push(format!("7 дн.    {}", money(sum(&days[23..])?, cur)));
+            }
             card.rows.push(format!("{label}    {value}"));
             if i == 0 {
                 card.value = value;
@@ -390,6 +396,26 @@ mod tests {
         let r=parse("Stripe Chart",&json!({"data":[row(1250,"usd","charge",now),row(-101,"usd","refund",now),row(-1200,"usd","payout",now),row(45,"jpy","charge",now),row(55,"usd","charge","2026-11-01T12:00:00Z")]}),d).unwrap().card("Stripe Chart","","").unwrap();
         assert_eq!(r.rows, ["30 дн.    45 JPY", "30 дн.    11.49 USD"]);
         assert_eq!(r.points.len(), 14);
+    }
+    #[test]
+    fn overview() {
+        let data = json!({"items":[
+            {"paid":true,"currency":"usd","created_at":"2026-12-07T13:00:00Z","net_amount":500},
+            {"paid":true,"currency":"usd","created_at":"2026-12-05T13:00:00Z","net_amount":250},
+            {"paid":true,"currency":"usd","created_at":"2026-11-30T13:00:00Z","net_amount":100}
+        ]});
+        let card = parse("Polar Overview", &data, "2026-12-07".parse().unwrap())
+            .unwrap()
+            .card("Polar Overview", "", "")
+            .unwrap();
+        assert_eq!(
+            card.rows,
+            [
+                "Сегодня    5.00 USD",
+                "7 дн.    7.50 USD",
+                "30 дн.    8.50 USD"
+            ]
+        );
     }
     #[test]
     fn exact_decimals() {

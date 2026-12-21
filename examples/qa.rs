@@ -40,12 +40,13 @@ fn main() {
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
         Some("--msi") => vm::install(&mut report),
+        Some("--record-test") => vm::record_test(&mut report),
         Some("--audio-test") => vm::audio_test(&mut report),
         Some("--vm-test") => vm::run(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --audio-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --audio-test, --record-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -231,6 +232,7 @@ mod vm {
                 "Grok Usage",
             ],
             "sales" => &["Total Revenue", "Stripe Chart", "Shopify", "Gumroad Chart"],
+            "polar" => &["Polar", "Polar Chart", "Polar Overview"],
             "apps" => &[
                 "Audio Output",
                 "Apps",
@@ -253,6 +255,13 @@ mod vm {
                 "Top RAM",
                 "Top CPU",
             ],
+            "air" => &["Weather", "UV & Air", "Weather Details"],
+            "sensors" => &[
+                "Device Batteries",
+                "Temperature",
+                "Quick Toggles",
+                "Network",
+            ],
             "power" => &[
                 "Battery",
                 "Battery Ring",
@@ -264,6 +273,7 @@ mod vm {
                 "RAM",
                 "Network",
             ],
+            "record" => &["Recorder", "Microphone", "Audio Output"],
             "audio" => &[
                 "Audio Output",
                 "Microphone",
@@ -356,6 +366,22 @@ mod vm {
                 cfg.source
                     .insert(id.into(), path.to_string_lossy().into_owned());
             }
+        } else if preset == "polar" {
+            let orders: Vec<_> = (0..22)
+                .map(|i| {
+                    serde_json::json!({
+                        "created_at":(chrono::Utc::now()-chrono::Duration::days(i)).to_rfc3339(),
+                        "paid":true,"currency":"usd","net_amount":(i*587+319)%1700
+                    })
+                })
+                .collect();
+            let path = folder.join("polar.json");
+            fs::write(
+                &path,
+                serde_json::to_vec(&serde_json::json!({"items":orders}))?,
+            )?;
+            cfg.source
+                .insert("Polar".into(), path.to_string_lossy().into_owned());
         } else if preset == "sales" {
             use serde_json::json;
             let date = chrono::Utc::now().to_rfc3339();
@@ -415,7 +441,7 @@ mod vm {
             .iter()
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect::<Vec<_>>();
-        if all.len() != 109 {
+        if all.len() != 113 {
             return Err("Check the catalogue count.".into());
         }
         for binary in ["vela.exe", "vela32.exe"] {
@@ -523,6 +549,82 @@ mod vm {
             }
         }
         sleep(Duration::from_millis(220));
+        Ok(())
+    }
+    // Run only with a virtual null input. Never point this test at a physical microphone.
+    pub fn record_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+            return Err("Close VelaDock first".into());
+        }
+        let folder = env::temp_dir().join(format!("vela-record-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let dir = veladock::known_folder(&FOLDERID_Documents)?.join("Sound Recordings");
+        let cfg = Settings {
+            layout: vec!["Recorder".into()],
+            mode: 0,
+            track: false,
+            ..Default::default()
+        };
+        cfg.save(&folder.join("VelaDock/settings.json"))?;
+        for binary in ["vela.exe", "vela32.exe"] {
+            let mut app = TestApp(
+                Command::new(env::current_exe()?.with_file_name(binary))
+                    .env("LOCALAPPDATA", &folder)
+                    .spawn()?,
+            );
+            let pid = app.0.id();
+            wait("recorder", || window(pid).is_some_and(visible))?;
+            let h = window(pid).ok_or("No window")?;
+            let find = || {
+                dir.read_dir()
+                    .ok()?
+                    .flatten()
+                    .find(|f| {
+                        let n = f.file_name();
+                        let n = n.to_string_lossy();
+                        n.starts_with("VelaDock-") && n.ends_with(&format!("-{pid}.wav"))
+                    })
+                    .map(|f| f.path())
+            };
+            if find().is_some() {
+                return Err("Pre-existing test recording".into());
+            }
+            sleep(Duration::from_millis(650));
+            click(h, 34, 30)?;
+            wait("WASAPI packets", || {
+                find()
+                    .and_then(|p| p.metadata().ok())
+                    .is_some_and(|m| m.len() > 48044)
+            })?;
+            let path = find().ok_or("No created memo")?;
+            if binary == "vela.exe" {
+                click(h, 34, 30)?;
+            }
+            unsafe {
+                PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            wait("finalize recording", || {
+                app.0.try_wait().ok().flatten().is_some()
+            })?;
+            let data = fs::read(&path)?;
+            if data.len() < 48044
+                || data.len() > 2_000_000
+                || data[..44] != veladock::wave::header(24000, (data.len() - 44) as u32)
+            {
+                return Err("Invalid WAV file".into());
+            }
+            fs::remove_file(path)?;
+            report.push_str(&format!(
+                "{binary}   WASAPI -> {} bytes PCM16, {}   OK\n",
+                data.len() - 44,
+                if binary == "vela.exe" {
+                    "stop"
+                } else {
+                    "close"
+                }
+            ));
+        }
+        fs::remove_dir_all(folder)?;
         Ok(())
     }
     pub fn audio_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {

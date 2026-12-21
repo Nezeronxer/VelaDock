@@ -46,6 +46,8 @@ pub struct Dock {
     saved: Vec<u8>,
     pub alarm: String,
     alarm_until: u64,
+    pub recording: Option<crate::recorder::Recording>,
+    last_memo: Option<std::path::PathBuf>,
     watch: Timer,
     timer: Timer,
     pomo: Timer,
@@ -69,6 +71,7 @@ pub struct Dock {
     pub feeds: net::Feeds,
     system_action: Option<(Control, Receiver<String>)>,
     radio_tab: usize,
+    batteries: radio::Batteries,
     radios: radio::State,
     updating: Option<Receiver<Result<radio::State, String>>>,
     token: String,
@@ -119,6 +122,8 @@ impl Dock {
             saved: vec![],
             alarm: String::new(),
             alarm_until: 0,
+            recording: None,
+            last_memo: None,
             watch: Timer::default(),
             timer: Timer::default(),
             pomo: Timer::default(),
@@ -142,6 +147,7 @@ impl Dock {
             feeds: net::Feeds::default(),
             system_action: None,
             radio_tab: 0,
+            batteries: Default::default(),
             radios: Default::default(),
             updating: None,
             token: String::new(),
@@ -251,6 +257,9 @@ impl Dock {
             }
             veladock::launcher::record(&mut self.cfg.recent, path, Local::now());
         }
+        if self.layout_has("Device Batteries") {
+            self.batteries.tick(self.now);
+        }
         self.feeds.tick(&self.cfg);
     }
     fn layout_has(&self, id: &str) -> bool {
@@ -282,7 +291,32 @@ impl Dock {
             _ => self.watch.lap(self.millis()),
         }
     }
+    fn record(&mut self) {
+        if let Some(mut rec) = self.recording.take() {
+            match rec.stop() {
+                Ok(path) => {
+                    self.last_memo = Some(path);
+                    self.alarm = "Запись сохранена".into();
+                    self.alarm_until = self.now + 3;
+                }
+                Err(e) => {
+                    self.page = "Recorder".into();
+                    self.err = format!("Проверьте микрофон и доступ к папке записей. {e}");
+                }
+            }
+        } else {
+            self.err.clear();
+            self.recording = Some(crate::recorder::Recording::start());
+        }
+    }
     pub fn tick(&mut self) -> bool {
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|rec| rec.finished() || !self.cfg.layout.iter().any(|id| id == "Recorder"))
+        {
+            self.record();
+        }
         let h = shell::foreground();
         if h != self.hwnd && !h.is_invalid() {
             self.last = h
@@ -416,7 +450,12 @@ impl Dock {
             "Weather Details" | "Weather Status" | "Sunrise & Sunset" | "Stock Watchlist"
             | "Currency" | "GitHub Activity" | "Stock Chart" | "Crypto" | "AI Limits" => 3.35,
             name if veladock::usage::SOURCES.contains(&name) => 3.35,
-            "World Time" | "Temperature" | "Network" => 3.2,
+            "World Time" | "Temperature" | "Network" | "Polar Overview" => 3.2,
+            "Device Batteries" => {
+                1.1 * ((self.batteries.levels.len() + usize::from(self.m.power.is_some()))
+                    .clamp(1, 4) as f32)
+            }
+            "Recorder" => 2.25,
             "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
             "Clock" | "Weather" | "Microphone" => 1.95,
             _ => 2.8,
@@ -953,6 +992,13 @@ impl Dock {
             "CPU" | "RAM" | "Top CPU" | "Top RAM" => {
                 shell::open("taskmgr.exe");
             }
+            "Recorder" if self.page != "widgets" => {
+                if portion < 0.78 {
+                    self.record()
+                } else {
+                    self.go(id)
+                }
+            }
             "Tray" => self.control(Control::Tray),
             "Notifications" => shell::shortcut(&[
                 VK_LWIN,
@@ -1451,6 +1497,52 @@ impl Dock {
                     );
                 }
             }
+            "Device Batteries" => {
+                let pc = m.power.map(|(v, _)| ("ПК", v));
+                let levels = pc
+                    .into_iter()
+                    .chain(self.batteries.levels.iter().map(|(n, v)| (n.as_str(), *v)));
+                if levels.clone().next().is_none() {
+                    symbol("AC")
+                }
+                for (i, (name, v)) in levels.take(4).enumerate() {
+                    let pt = pos2(
+                        r.left() + (i as f32 + 0.5) * self.height() * 1.1,
+                        c.y - 5. * s,
+                    );
+                    arc(ui, pt, 16. * s, 1., fg.gamma_multiply(0.16));
+                    arc(
+                        ui,
+                        pt,
+                        16. * s,
+                        v as f32 / 100.,
+                        if v <= 15 { RED } else { GREEN },
+                    );
+                    text(ui, pt, &v.to_string(), 12. * s, fg);
+                    text(ui, pt + vec2(0., 22. * s), &short(name, 9), 9. * s, fg);
+                }
+            }
+            "Recorder" => {
+                let left = r.left() + 19. * s;
+                let at = pos2(left, c.y);
+                let recording = self.recording.as_ref();
+                p.circle_filled(at, 13. * s, RED.gamma_multiply(0.16));
+                if recording.is_some() {
+                    p.rect_filled(Rect::from_center_size(at, Vec2::splat(13. * s)), 3, RED);
+                } else {
+                    p.circle_filled(at, 8. * s, RED);
+                }
+                p.text(
+                    pos2(left + 18. * s, c.y),
+                    Align2::LEFT_CENTER,
+                    recording
+                        .map(|v| duration(v.elapsed()))
+                        .unwrap_or_else(|| "Запись".into()),
+                    strong(14. * s),
+                    if recording.is_some() { RED } else { fg },
+                );
+                text(ui, pos2(r.right() - 14. * s, c.y), "•••", 10. * s, sub);
+            }
             "Temperature" => system::temperature(ui, r, fg, m, self.cfg.fahrenheit),
             "Network" => system::network(ui, r, fg, m),
             "Battery" | "Battery Ring" | "Battery Core" | "Battery Gauge" | "Battery Dots" => {
@@ -1930,6 +2022,32 @@ impl Dock {
                         }
                         return;
                     }
+                    if !data.points.is_empty() && id == "Polar Overview" && data.rows.len() >= 3 {
+                        for (i, row) in data.rows.iter().take(3).enumerate() {
+                            if let Some((caption, value)) = row.split_once("    ") {
+                                let y = c.y + (i as f32 - 1.) * 15.5 * s;
+                                p.text(
+                                    pos2(r.left() + 9. * s, y),
+                                    Align2::LEFT_CENTER,
+                                    caption,
+                                    FontId::proportional(11. * s),
+                                    sub,
+                                );
+                                p.text(
+                                    pos2(r.right() - 9. * s, y),
+                                    Align2::RIGHT_CENTER,
+                                    short(value, 16),
+                                    strong(12. * s),
+                                    fg,
+                                );
+                            }
+                        }
+                        return;
+                    }
+                    if veladock::revenue::STORES.contains(&id) && !data.points.is_empty() {
+                        label(&data.title, &data.value);
+                        return;
+                    }
                     if !data.points.is_empty() {
                         let market = matches!(id, "Stock Chart" | "Crypto");
                         let color = if market && data.title.contains("  -") {
@@ -2017,7 +2135,7 @@ impl Dock {
                 action = Some(Action::Change(radio.clone(), active));
             }
         }
-        for (name, on) in &self.radios.devices {
+        for (name, on, level) in &self.radios.devices {
             ui.horizontal(|u| {
                 u.colored_label(
                     if *on {
@@ -2028,6 +2146,9 @@ impl Dock {
                     "●",
                 );
                 u.label(name);
+                if let Some(n) = level {
+                    u.strong(format!("{n}%"));
+                }
                 u.weak(if *on {
                     "Подключено"
                 } else {
@@ -2080,6 +2201,42 @@ impl Dock {
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Quick Toggles" => self.quick(ui),
+            "Recorder" => {
+                if self.m.mic_muted == Some(true) {
+                    ui.colored_label(RED, "Микрофон выключен в Windows.");
+                }
+                if ui
+                    .button(if self.recording.is_some() {
+                        "Остановить и сохранить"
+                    } else {
+                        "Начать запись"
+                    })
+                    .clicked()
+                {
+                    self.record();
+                }
+                if let Some(path) = &self.last_memo
+                    && ui
+                        .link(path.file_name().unwrap_or_default().to_string_lossy())
+                        .clicked()
+                {
+                    shell::open(&path.to_string_lossy());
+                }
+                if let Ok(dir) = crate::recorder::folder() {
+                    ui.weak(dir.to_string_lossy());
+                    if ui.button("Открыть папку записей").clicked() {
+                        match std::fs::create_dir_all(&dir) {
+                            Ok(_) => {
+                                shell::open(&dir.to_string_lossy());
+                            }
+                            Err(e) => self.err = e.to_string(),
+                        }
+                    }
+                }
+                if ui.link("Доступ к микрофону").clicked() {
+                    shell::open("ms-settings:privacy-microphone");
+                }
+            }
             "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands"
             | "Wallpaper Gallery" => self.files(ui, id),
             "Audio Output" | "Microphone" => {
@@ -2140,6 +2297,32 @@ impl Dock {
                 if ui.button("Сеть и Интернет").clicked() {
                     shell::open("ms-settings:network-status");
                 }
+            }
+            "Device Batteries" => {
+                if let Some((n, ac)) = self.m.power {
+                    ui.strong(format!(
+                        "ПК    {n}%    {}",
+                        if ac {
+                            "от сети"
+                        } else {
+                            "от батареи"
+                        }
+                    ));
+                }
+                for (name, n) in &self.batteries.levels {
+                    ui.label(format!("{name}    {n}%"));
+                }
+                if self.batteries.levels.is_empty() {
+                    ui.weak("Нет подключённых устройств Bluetooth LE с доступным зарядом.");
+                }
+                ui.horizontal(|u| {
+                    if u.button("Обновить").clicked() {
+                        self.batteries.next = 0;
+                    }
+                    if u.button("Bluetooth").clicked() {
+                        shell::open(radio::SETTINGS[1]);
+                    }
+                });
             }
             id if id.starts_with("Battery") => {
                 ui.label(self.m.power.map_or(

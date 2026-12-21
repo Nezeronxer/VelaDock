@@ -39,6 +39,7 @@ fn token_name(id: &str) -> HSTRING {
         "VelaDock/{}",
         match id {
             "Dodo Chart" => "Dodo Payments",
+            "Polar Overview" => "Polar",
             "GitHub Overview" => "GitHub",
             _ => id.trim_end_matches(" Chart"),
         }
@@ -212,6 +213,7 @@ pub fn needs_key(id: &str) -> bool {
             | "Supabase"
             | "Polar"
             | "Polar Chart"
+            | "Polar Overview"
             | "Stripe"
             | "Stripe Chart"
             | "Shopify"
@@ -319,6 +321,8 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             let doc = serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?;
             return if id == "Currency" {
                 feeds::rates(&doc)
+            } else if id == "UV & Air" {
+                feeds::air_quality(&doc, &cfg.city)
             } else {
                 feeds::Weather::parse(&doc).map(|w| w.card(&cfg.city, id))
             }
@@ -390,6 +394,15 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         let city = &geo["results"][0];
         let lat = number(&city["latitude"]).ok_or("Город не найден")?;
         let lon = number(&city["longitude"]).ok_or(invalid)?;
+        if id == "UV & Air" {
+            let data = json(
+                "air-quality-api.open-meteo.com",
+                &format!(
+                    "/v1/air-quality?latitude={lat}&longitude={lon}&timezone=auto&current=us_aqi,uv_index,pm10,pm2_5"
+                ),
+            )?;
+            return feeds::air_quality(&data, &cfg.city).ok_or(invalid.into());
+        }
         let data = json(
             "api.open-meteo.com",
             &format!(
@@ -620,22 +633,11 @@ impl Feeds {
             return;
         }
         if let Some(store) = revenue::store(id) {
-            for name in [
-                store.to_owned(),
-                format!(
-                    "{} Chart",
-                    if store == "Dodo Payments" {
-                        "Dodo"
-                    } else {
-                        store
-                    }
-                ),
-                "Total Revenue".into(),
-            ] {
-                self.next.remove(&name);
-                self.pending.remove(&name);
-                self.values.remove(&name);
-            }
+            let keep =
+                |name: &String| name != "Total Revenue" && revenue::store(name) != Some(store);
+            self.next.retain(|name, _| keep(name));
+            self.pending.retain(|name, _| keep(name));
+            self.values.retain(|name, _| keep(name));
             return;
         }
         self.next.remove(id);
@@ -646,8 +648,11 @@ impl Feeds {
         let now = Instant::now();
         self.values.retain(|id, _| cfg.layout.contains(id));
         self.next.retain(|id, _| cfg.layout.contains(id));
-        let shared_weather =
-            |id: &str| is_weather(id) && !source(cfg, id).to_ascii_lowercase().ends_with(".json");
+        let shared_weather = |id: &str| {
+            id != "UV & Air"
+                && is_weather(id)
+                && !source(cfg, id).to_ascii_lowercase().ends_with(".json")
+        };
         self.pending.retain(|id, rx| {
             if !cfg.layout.contains(id) {
                 return false;

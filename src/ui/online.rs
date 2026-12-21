@@ -251,6 +251,10 @@ impl Dock {
             if u.link("Погода от Open-Meteo").clicked() {
                 shell::open("https://open-meteo.com/");
             }
+            if id == "UV & Air" && u.link("CAMS • качество воздуха и индекс UV").clicked()
+            {
+                shell::open("https://open-meteo.com/en/docs/air-quality-api");
+            }
             u.label("Город");
             u.text_edit_singleline(&mut self.cfg.city);
         }

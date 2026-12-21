@@ -5,7 +5,6 @@ use std::{mem::size_of, path::PathBuf, ptr, time::Instant};
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::Com::CoTaskMemFree,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
@@ -51,16 +50,10 @@ fn pixels([x, y, right, bottom]: [i32; 4]) -> Option<image::RgbaImage> {
     }
 }
 pub fn folder() -> PathBuf {
-    unsafe {
-        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_DEFAULT, None) {
-            let path = p.to_string();
-            CoTaskMemFree(Some(p.as_ptr().cast()));
-            if let Ok(path) = path {
-                return path.into();
-            }
-        }
-    }
-    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots")
+    veladock::known_folder(&FOLDERID_Screenshots).unwrap_or_else(|_| {
+        PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+            .join(r"Pictures\Screenshots")
+    })
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Capture {

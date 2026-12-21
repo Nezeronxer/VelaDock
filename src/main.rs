@@ -16,6 +16,8 @@ mod notifications;
 #[cfg(windows)]
 mod radio;
 #[cfg(windows)]
+mod recorder;
+#[cfg(windows)]
 mod screen;
 #[cfg(windows)]
 mod shell;

@@ -9,6 +9,18 @@ pub mod revenue;
 pub mod storage;
 pub mod timer;
 pub mod usage;
+pub mod wave;
+
+#[cfg(windows)]
+pub fn known_folder(id: &windows::core::GUID) -> windows::core::Result<std::path::PathBuf> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
+        let path = p.to_string();
+        CoTaskMemFree(Some(p.as_ptr().cast()));
+        Ok(path?.into())
+    }
+}
 use chrono::{Datelike, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
@@ -61,6 +73,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Battery Core",
             "Battery Dots",
             "Battery Gauge",
+            "Device Batteries",
             "Quick Toggles",
             "Brightness",
             "Theme Toggle",
@@ -91,6 +104,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Now Playing",
             "Audio Output",
             "Microphone",
+            "Recorder",
             "Now Playing (compact)",
             "Now Playing Mini",
             "Now Playing Bar",
@@ -105,6 +119,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Weather Status",
             "Hourly",
             "Sunrise & Sunset",
+            "UV & Air",
         ],
     ),
     ("Рынки", &["Stock Chart", "Stock Watchlist", "Crypto"]),
@@ -147,6 +162,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Total Revenue",
             "Polar",
             "Polar Chart",
+            "Polar Overview",
             "Stripe",
             "Stripe Chart",
             "Dodo Payments",
@@ -455,7 +471,7 @@ mod tests {
             .iter()
             .flat_map(|g| g.1)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(all.len(), 109);
+        assert_eq!(all.len(), 113);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
     }
     #[test]
