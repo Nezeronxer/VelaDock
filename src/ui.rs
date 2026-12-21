@@ -13,7 +13,6 @@ use veladock::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
 pub struct Dock {
-    pub glass: crate::screen::Glass,
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
     shots: Vec<String>,
@@ -103,7 +102,6 @@ impl Dock {
             false,
         )));
         let mut d = Self {
-            glass: Default::default(),
             capture: None,
             picker: None,
             shots: vec![],
@@ -514,14 +512,12 @@ impl Dock {
             + 44.
             + self.profile_width()
     }
-    pub fn width(&self) -> f32 {
+    pub fn width_for(&self, screen: f32) -> f32 {
         let alert = if self.alarm.is_empty() { 0. } else { 215. };
-        (self
-            .cfg
-            .style
-            .strip_width(self.content_width(), self.screen_width)
-            + alert)
-            .min(self.screen_width)
+        (self.cfg.style.strip_width(self.content_width(), screen) + alert).min(screen)
+    }
+    fn width(&self) -> f32 {
+        self.width_for(self.screen_width)
     }
     fn accent(&self) -> Color32 {
         let [r, g, b] = self.cfg.style.accent;
@@ -647,7 +643,68 @@ impl Dock {
             Err(e) => self.alert(&short(&e, 26)),
         }
     }
-    pub fn ui(&mut self, ctx: &Context) {
+    fn background(&self) -> Color32 {
+        [
+            rgb(26, 38, 52),
+            rgb(60, 75, 98),
+            rgb(13, 14, 16),
+            rgb(248, 248, 252),
+            rgb(18, 19, 44),
+        ][self.cfg.theme]
+    }
+    // A single dock owns the timers, shortcuts, connections and editable state on all screens.
+    pub fn mirror(&mut self, ctx: &Context, glass: &mut crate::screen::Glass, hwnd: HWND) {
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(self.background()))
+            .show(ctx, |ui| {
+                let mut r = ui.max_rect();
+                glass.render(ui, hwnd, r, self.cfg.theme == 0, self.cfg.opacity);
+                let margin = 37. + self.profile_width();
+                text(
+                    ui,
+                    r.right_center() - vec2(22., 0.),
+                    "•••",
+                    15.,
+                    ui.visuals().text_color(),
+                );
+                if self.cfg.profiles.len() > 1 {
+                    let p = r.right_center() - vec2(53., 0.);
+                    ui.painter().circle_filled(p, 12., self.accent());
+                    text(
+                        ui,
+                        p,
+                        &(self.cfg.active + 1).to_string(),
+                        13.,
+                        Color32::WHITE,
+                    );
+                }
+                if !self.alarm.is_empty() {
+                    let a = Rect::from_min_size(r.min + vec2(4., 3.), vec2(207., r.height() - 6.));
+                    ui.painter().rect_filled(a, 12, self.accent());
+                    text(ui, a.center(), &short(&self.alarm, 23), 14., Color32::WHITE);
+                    r.min.x += 215.;
+                }
+                let content = self.content_width();
+                let mut x = r.left() + 5. + self.cfg.style.offset(r.width() - content)
+                    - self.offset.min((content - r.width()).max(0.));
+                ui.set_clip_rect(Rect::from_min_max(
+                    r.min + vec2(5., 0.),
+                    r.max - vec2(margin, 0.),
+                ));
+                for id in self.cfg.layout.clone() {
+                    let width = self.tile_width(&id);
+                    self.paint(
+                        ui,
+                        Rect::from_min_size(pos2(x, r.top() + 4.), vec2(width, r.height() - 8.)),
+                        &id,
+                        false,
+                        false,
+                    );
+                    x += width + f32::from(self.cfg.style.spacing);
+                }
+            });
+    }
+    pub fn ui(&mut self, ctx: &Context, glass: &mut crate::screen::Glass) {
         if self.cover.is_none()
             && let Some(img) = self.m.song.cover.as_ref()
         {
@@ -702,18 +759,12 @@ impl Dock {
             self.alarm.clear();
         }
         self.apply_taskbar();
-        let bg = [
-            rgb(26, 38, 52),
-            rgb(60, 75, 98),
-            rgb(13, 14, 16),
-            rgb(248, 248, 252),
-            rgb(18, 19, 44),
-        ][self.cfg.theme];
+        let bg = self.background();
         CentralPanel::default()
             .frame(Frame::NONE.fill(bg))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
-                self.glass.render(
+                glass.render(
                     ui,
                     self.hwnd,
                     r,

@@ -13,18 +13,25 @@ use winit::{
     window::{Window, WindowId, WindowLevel},
 };
 
-struct Frame {
+struct View {
     area: shell::WorkArea,
+    surface: crate::graphics::Surface,
     window: Window,
-    graphics: Graphics,
     input: egui_winit::State,
-    ctx: egui::Context,
-    dock: Dock,
+    glass: crate::screen::Glass,
     bounds: [i32; 4],
     last: [i32; 12],
     visible: bool,
-    next: Instant,
     repaint: Instant,
+}
+struct Frame {
+    views: Vec<View>,
+    active: usize,
+    graphics: Graphics,
+    ctx: egui::Context,
+    dock: Dock,
+    next: Instant,
+    follow: Option<(usize, Instant)>,
 }
 #[derive(Default)]
 struct Runner(Option<Frame>);
@@ -40,12 +47,64 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     event_loop.run_app(&mut runner)?;
     Ok(())
 }
-impl Frame {
-    fn new(el: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let cfg = Settings::load(&shell::home().join("settings.json"))?;
+fn set_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, file) in [("ui", "segoeui.ttf"), ("symbol", "seguisym.ttf")] {
+        if let Ok(bytes) = std::fs::read(
+            std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
+                .join("Fonts")
+                .join(file),
+        ) {
+            fonts
+                .font_data
+                .insert(name.into(), egui::FontData::from_owned(bytes).into());
+            let f = fonts
+                .families
+                .get_mut(&egui::FontFamily::Proportional)
+                .unwrap();
+            if name == "ui" {
+                f.insert(0, name.into());
+            } else {
+                f.push(name.into())
+            }
+        }
+    }
+    let mut strong = fonts.families[&egui::FontFamily::Proportional].clone();
+    let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
+        .join("Fonts")
+        .join("seguisb.ttf");
+    if let Ok(bytes) = std::fs::read(path) {
+        fonts
+            .font_data
+            .insert("semibold".into(), egui::FontData::from_owned(bytes).into());
+        strong.insert(0, "semibold".into());
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("semibold".into()), strong);
+    ctx.set_fonts(fonts);
+}
+fn viewport_id(index: usize) -> egui::ViewportId {
+    if index == 0 {
+        egui::ViewportId::ROOT
+    } else {
+        egui::ViewportId::from_hash_of(("screen", index))
+    }
+}
+impl View {
+    fn new(
+        el: &ActiveEventLoop,
+        ctx: &egui::Context,
+        graphics: &Graphics,
+        index: usize,
+    ) -> Result<Self, Box<dyn Error>> {
         let window = el.create_window(
             Window::default_attributes()
-                .with_title("VelaDock")
+                .with_title(if index == 0 {
+                    "VelaDock".to_owned()
+                } else {
+                    format!("VelaDock • {}", index + 1)
+                })
                 .with_inner_size(PhysicalSize::new(860, 66))
                 .with_decorations(false)
                 .with_skip_taskbar(true)
@@ -54,95 +113,49 @@ impl Frame {
                 .with_window_level(WindowLevel::AlwaysOnTop)
                 .with_undecorated_shadow(false),
         )?;
-        let hwnd = shell::hwnd(&window);
-        let graphics = Graphics::new(hwnd)?;
-        let ctx = egui::Context::default();
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let mut fonts = egui::FontDefinitions::default();
-        for (name, file) in [("ui", "segoeui.ttf"), ("symbol", "seguisym.ttf")] {
-            if let Ok(bytes) = std::fs::read(
-                std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
-                    .join("Fonts")
-                    .join(file),
-            ) {
-                fonts
-                    .font_data
-                    .insert(name.into(), egui::FontData::from_owned(bytes).into());
-                let f = fonts
-                    .families
-                    .get_mut(&egui::FontFamily::Proportional)
-                    .unwrap();
-                if name == "ui" {
-                    f.insert(0, name.into());
-                } else {
-                    f.push(name.into())
-                }
-            }
-        }
-        let mut strong = fonts.families[&egui::FontFamily::Proportional].clone();
-        let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
-            .join("Fonts")
-            .join("seguisb.ttf");
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("semibold".into(), egui::FontData::from_owned(bytes).into());
-            strong.insert(0, "semibold".into());
-        }
-        fonts
-            .families
-            .insert(egui::FontFamily::Name("semibold".into()), strong);
-        ctx.set_fonts(fonts);
+
         let input = egui_winit::State::new(
             ctx.clone(),
-            ctx.viewport_id(),
+            viewport_id(index),
             &window,
             Some(window.scale_factor() as _),
             None,
             None,
         );
-        let mut frame = Self {
-            area: shell::WorkArea::default(),
+
+        Ok(Self {
+            area: Default::default(),
+            surface: graphics.surface(shell::hwnd(&window))?,
             window,
-            graphics,
             input,
-            ctx,
-            dock: Dock::new(cfg, hwnd),
+            glass: Default::default(),
             bounds: [0; 4],
             last: [-1; 12],
             visible: false,
-            next: Instant::now(),
             repaint: Instant::now(),
-        };
-        frame.dock.warp = frame.graphics.warp;
-        frame.layout();
-        Ok(frame)
+        })
     }
-
-    fn layout(&mut self) {
-        let monitors = self.window.available_monitors().collect::<Vec<_>>();
-        self.dock.monitors = monitors.len();
-        let Some(m) = monitors
-            .get(self.dock.cfg.monitor)
-            .cloned()
-            .or_else(|| self.window.primary_monitor())
-        else {
-            return;
-        };
+    fn place(&mut self, m: &winit::monitor::MonitorHandle, dock: &mut Dock, active: bool) {
         let p = m.position();
         let sz = m.size();
         let scale = m.scale_factor() as f32;
         let (sw, sh) = (sz.width as i32, sz.height as i32);
         self.bounds = [p.x, p.y, p.x + sw, p.y + sh];
-        self.dock.bounds = self.bounds;
-        self.dock.screen_width = (sw as f32 / scale).max(1.);
-        let dock = &self.dock;
-        let popup = !dock.page.is_empty();
-        let strip = ((dock.width() * scale).ceil() as i32).min(if dock.cfg.style.full_width {
-            sw
-        } else {
-            sw - 8
-        });
+        let hwnd = shell::hwnd(&self.window);
+        let screen = (sw as f32 / scale).max(1.);
+        if active {
+            dock.hwnd = hwnd;
+            dock.bounds = self.bounds;
+            dock.screen_width = screen;
+        }
+        let popup = active && !dock.page.is_empty();
+        let picking = active && dock.picker.is_some();
+        let strip =
+            ((dock.width_for(screen) * scale).ceil() as i32).min(if dock.cfg.style.full_width {
+                sw
+            } else {
+                sw - 8
+            });
         let panel = if popup {
             ((dock.popup_width() * scale).round() as i32).min(sw - 8)
         } else {
@@ -154,8 +167,9 @@ impl Frame {
             dock.anchor.map(|x| (x * scale).round() as i32)
         };
         let [left, width, start, panel_left] = dock.cfg.style.place(sw, strip, panel, anchor);
-        self.dock.geometry = [start, strip, panel_left, panel].map(|n| n as f32 / scale);
-        let dock = &self.dock;
+        if active {
+            dock.geometry = [start, strip, panel_left, panel].map(|n| n as f32 / scale);
+        }
         let height = (((dock.height() + if popup { dock.popup_height() + 8. } else { 0. }) * scale)
             .ceil() as i32)
             .min(sh - 120)
@@ -185,14 +199,14 @@ impl Frame {
         } else {
             bar + bar.signum() * (lift + 3)
         };
-        self.area.reserve(dock.hwnd, self.bounds, edge);
-        let (x, y, width, height, alpha, panel, bar) = if dock.picker.is_some() {
+        self.area.reserve(hwnd, self.bounds, edge);
+        let (x, y, width, height, alpha, panel, bar) = if picking {
             (p.x, p.y, sw, sh, 255, 0, 0)
         } else {
             (x, y, width, height, alpha, panel, bar)
         };
         let gap = (8. * scale).round() as i32;
-        let radius = if dock.picker.is_some() {
+        let radius = if picking {
             0
         } else {
             (2. * f32::from(dock.cfg.style.radius) * scale).round() as i32
@@ -217,7 +231,7 @@ impl Frame {
                 .request_inner_size(PhysicalSize::new(width as u32, height as u32));
             self.window.set_outer_position(PhysicalPosition::new(x, y));
             shell::round(
-                dock.hwnd,
+                hwnd,
                 width,
                 height,
                 radius,
@@ -238,7 +252,7 @@ impl Frame {
                 mouse.y > y - 10
             };
         let visible = popup
-            || dock.picker.is_some()
+            || picking
             || (!shell::fullscreen(self.bounds)
                 && (!dock.cfg.autohide
                     || near
@@ -262,19 +276,138 @@ impl Frame {
             (p.y - origin.y) as f32 / scale,
         )
     }
-    fn render(&mut self, el: &ActiveEventLoop) {
-        let input = self.input.take_egui_input(&self.window);
-        let out = self.ctx.run(input, |ctx| self.dock.ui(ctx));
+}
+impl Frame {
+    fn new(el: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+        let cfg = Settings::load(&shell::home().join("settings.json"))?;
+        let graphics = Graphics::new()?;
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        set_fonts(&ctx);
+        let root = View::new(el, &ctx, &graphics, 0)?;
+        let mut dock = Dock::new(cfg, shell::hwnd(&root.window));
+        dock.warp = graphics.warp;
+        let mut frame = Self {
+            views: vec![root],
+            active: 0,
+            ctx,
+            graphics,
+            dock,
+            next: Instant::now(),
+            follow: None,
+        };
+        frame.layout(el);
+        Ok(frame)
+    }
+
+    fn layout(&mut self, el: &ActiveEventLoop) {
+        let monitors = self.views[0]
+            .window
+            .available_monitors()
+            .collect::<Vec<_>>();
+        if monitors.is_empty() {
+            return;
+        }
+        self.dock.monitors = monitors.len();
+        let all = self.dock.cfg.style.display == 1;
+        let count = if all { monitors.len() } else { 1 };
+        while self.views.len() < count {
+            match View::new(el, &self.ctx, &self.graphics, self.views.len()) {
+                Ok(v) => self.views.push(v),
+                Err(e) => {
+                    self.dock.cfg.style.display = 0;
+                    self.views.truncate(1);
+                    self.active = 0;
+                    shell::show_error(&e.to_string());
+                    return;
+                }
+            }
+        }
+        self.views.truncate(count);
+        if self.active >= count {
+            self.active = 0;
+            self.dock.dismiss();
+        }
+        if self.dock.cfg.monitor >= monitors.len() {
+            self.dock.cfg.monitor = 0;
+        }
+        if self.dock.cfg.style.display == 2
+            && !self.dock.cfg.style.locked
+            && self.dock.page.is_empty()
+            && self.dock.picker.is_none()
+        {
+            let p = shell::cursor();
+            let dest = monitors
+                .iter()
+                .position(|m| {
+                    let o = m.position();
+                    let size = m.size();
+                    p.x >= o.x
+                        && p.x < o.x + size.width as i32
+                        && if self.dock.cfg.top {
+                            (o.y..o.y + 4).contains(&p.y)
+                        } else {
+                            let bottom = o.y + size.height as i32;
+                            (bottom - 4..bottom).contains(&p.y)
+                        }
+                })
+                .filter(|&i| i != self.dock.cfg.monitor);
+            if let Some(i) = dest {
+                match self.follow {
+                    Some((id, at)) if id == i => {
+                        if at.elapsed().as_millis() > 350 {
+                            self.dock.cfg.monitor = i;
+                            self.follow = None;
+                        }
+                    }
+                    _ => self.follow = Some((i, Instant::now())),
+                }
+            } else {
+                self.follow = None;
+            }
+        } else {
+            self.follow = None;
+        }
+        for (i, v) in self.views.iter_mut().enumerate() {
+            let mon = &monitors[if all { i } else { self.dock.cfg.monitor }];
+            v.place(mon, &mut self.dock, i == self.active);
+        }
+        let keep = !all && monitors.len() > 1 && self.dock.cfg.style.keep_taskbar;
+        self.dock.taskbar.limit_to(keep.then_some(self.dock.bounds));
+    }
+
+    fn render(&mut self, idx: usize, el: &ActiveEventLoop) {
+        let active = idx == self.active;
+        let count = self.views.len();
+        let view = &mut self.views[idx];
+        let input = view.input.take_egui_input(&view.window);
+        let out = self.ctx.run(input, |ctx| {
+            if idx == 0 {
+                for child in 1..count {
+                    ctx.show_viewport_deferred(viewport_id(child), Default::default(), |_, _| {});
+                }
+            }
+            if active {
+                self.dock.ui(ctx, &mut view.glass);
+            } else {
+                self.dock
+                    .mirror(ctx, &mut view.glass, shell::hwnd(&view.window));
+            }
+        });
         let delay = out
             .viewport_output
-            .get(&egui::ViewportId::ROOT)
+            .get(&viewport_id(idx))
             .map(|o| o.repaint_delay)
             .unwrap_or(Duration::MAX);
-        self.repaint =
+        view.repaint =
             Instant::now() + delay.clamp(Duration::from_millis(15), Duration::from_secs(1));
         let (paint, platform, _) = egui_directx11::split_output(out);
-        self.input.handle_platform_output(&self.window, platform);
-        if let Err(e) = self.graphics.draw(&self.window, &self.ctx, paint) {
+        view.input.handle_platform_output(&view.window, platform);
+        if let Err(e) = self
+            .graphics
+            .draw(&mut view.surface, &view.window, &self.ctx, paint)
+        {
             let _ = self.dock.taskbar.apply(0);
             shell::show_error(&e.to_string());
             el.exit();
@@ -282,8 +415,8 @@ impl Frame {
         }
         if self.dock.quit {
             el.exit();
-        } else {
-            self.layout();
+        } else if active {
+            self.layout(el);
         }
     }
 }
@@ -300,24 +433,48 @@ impl ApplicationHandler for Runner {
             }
         }
     }
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(f) = self.0.as_mut() else { return };
-        let response = f.input.on_window_event(&f.window, &event);
+        let Some(idx) = f.views.iter().position(|v| v.window.id() == id) else {
+            return;
+        };
+        if idx != f.active
+            && f.dock.picker.is_none()
+            && matches!(
+                event,
+                WindowEvent::CursorEntered { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::HoveredFile(_)
+                    | WindowEvent::DroppedFile(_)
+                    | WindowEvent::Focused(true)
+            )
+        {
+            f.dock.dismiss();
+            f.views[f.active].window.request_redraw();
+            f.active = idx;
+            f.layout(el);
+            if idx >= f.views.len() {
+                return;
+            }
+            f.views[idx].window.request_redraw();
+        }
+        let view = &mut f.views[idx];
+        let response = view.input.on_window_event(&view.window, &event);
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Moved(p) if p.x != f.last[0] || p.y != f.last[1] => {
-                f.last[0] = i32::MIN;
+            WindowEvent::Moved(p) if p.x != view.last[0] || p.y != view.last[1] => {
+                view.last[0] = i32::MIN;
                 f.next = Instant::now();
             }
-            // egui-winit marks RedrawRequested itself as repaintable. Rendering schedules its own deadline.
-            WindowEvent::RedrawRequested => return f.render(el),
-            WindowEvent::HoveredFile(_) => f.dock.file_hover(true),
+            WindowEvent::RedrawRequested => return f.render(idx, el),
+            WindowEvent::HoveredFile(_) if idx == f.active => f.dock.file_hover(true),
             WindowEvent::HoveredFileCancelled => f.dock.file_hover(false),
-            WindowEvent::DroppedFile(path) => f
+            WindowEvent::DroppedFile(path) if idx == f.active => f
                 .dock
-                .drop_file(f.pointer(), path.to_string_lossy().into_owned()),
+                .drop_file(view.pointer(), path.to_string_lossy().into_owned()),
             WindowEvent::Focused(false)
-                if f.dock.page != "preview"
+                if idx == f.active
+                    && f.dock.page != "preview"
                     && shell::pid(shell::foreground()) != std::process::id() =>
             {
                 f.dock.dismiss()
@@ -325,45 +482,55 @@ impl ApplicationHandler for Runner {
             _ => {}
         }
         if response.repaint {
-            f.window.request_redraw();
+            view.window.request_redraw();
         }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(f) = self.0.as_mut() else { return };
         if Instant::now() >= f.next {
             if f.dock.file_hovering() {
-                f.dock.external_hover(f.pointer());
+                f.dock.external_hover(f.views[f.active].pointer());
             }
             let changed = f.dock.tick();
-            f.layout();
+            f.layout(el);
             let busy = f.ctx.is_using_pointer();
-            let glass = f.dock.cfg.theme == 0
-                && f.visible
-                && f.dock.page.is_empty()
-                && f.dock.picker.is_none();
-            if f.visible && (changed || busy || glass || f.dock.page == "preview") {
-                f.window.request_redraw();
+            let mut delay = if busy {
+                32
+            } else if f.dock.cfg.autohide
+                || f.dock.cfg.style.display == 2
+                || f.dock.page == "preview"
+            {
+                100
+            } else {
+                200
+            };
+            for (idx, view) in f.views.iter().enumerate() {
+                if !view.visible {
+                    continue;
+                }
+                let glass = f.dock.cfg.theme == 0
+                    && (idx != f.active || (f.dock.page.is_empty() && f.dock.picker.is_none()));
+                if glass {
+                    delay = delay.min(view.glass.interval());
+                }
+                if changed || glass || (idx == f.active && (busy || f.dock.page == "preview")) {
+                    view.window.request_redraw();
+                }
             }
-            f.next = Instant::now()
-                + Duration::from_millis(if busy {
-                    32
-                } else if glass {
-                    f.dock.glass.interval()
-                } else if f.dock.cfg.autohide || f.dock.page == "preview" {
-                    100
-                } else {
-                    200
-                });
+            f.next = Instant::now() + Duration::from_millis(delay);
         }
-        if f.visible && Instant::now() >= f.repaint {
-            f.repaint = Instant::now() + Duration::from_secs(1);
-            f.window.request_redraw();
+        let mut until = f.next;
+        for view in &mut f.views {
+            if !view.visible {
+                continue;
+            }
+            if Instant::now() >= view.repaint {
+                view.repaint = Instant::now() + Duration::from_secs(1);
+                view.window.request_redraw();
+            }
+            until = until.min(view.repaint);
         }
-        el.set_control_flow(ControlFlow::WaitUntil(if f.visible {
-            f.next.min(f.repaint)
-        } else {
-            f.next
-        }));
+        el.set_control_flow(ControlFlow::WaitUntil(until));
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.0.take();

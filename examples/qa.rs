@@ -44,10 +44,11 @@ fn main() {
         Some("--record-test") => vm::record_test(&mut report),
         Some("--audio-test") => vm::audio_test(&mut report),
         Some("--vm-test") => vm::run(&mut report),
+        Some("--displays") => vm::displays::check(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi --displays or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -70,7 +71,9 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[path = "qa"]
 mod vm {
+    pub mod displays;
     use std::{
         env, fs, io,
         mem::size_of,
@@ -190,6 +193,15 @@ mod vm {
                 "Month Progress",
                 "Day Progress",
                 "Clock",
+            ],
+            "multi" | "follow" | "single" => &[
+                "Clock",
+                "Apps",
+                "CPU",
+                "RAM",
+                "Timer",
+                "Screenshot Capture",
+                "Audio Output",
             ],
             "launch" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
             "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
@@ -340,6 +352,15 @@ mod vm {
         };
         let now = Local::now();
         cfg.set_done(2, true, now.date_naive());
+        if matches!(preset, "multi" | "follow" | "single") {
+            cfg.style.display = match preset {
+                "multi" => 1,
+                "follow" => 2,
+                _ => 0,
+            };
+            cfg.apps.windows_pins = false;
+            cfg.pins.push(r"C:\Windows\System32\notepad.exe".into());
+        }
         if preset == "launch" {
             let data = folder.join("Sample");
             fs::create_dir(&data)?;

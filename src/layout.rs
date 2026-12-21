@@ -5,6 +5,8 @@ use std::collections::HashSet;
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Style {
+    pub display: usize,
+    pub keep_taskbar: bool,
     pub align: i8,
     pub spacing: u8,
     pub radius: u8,
@@ -23,6 +25,8 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            display: 0,
+            keep_taskbar: true,
             align: 0,
             spacing: 4,
             radius: 16,
@@ -103,6 +107,7 @@ impl Settings {
         widgets.retain(|w| known(w) && seen.insert(w.clone()));
     }
     pub(crate) fn normalize_layout(&mut self) {
+        self.style.display = self.style.display.min(2);
         self.style.align = self.style.align.clamp(-1, 1);
         self.style.spacing = self.style.spacing.min(24);
         self.style.radius = self.style.radius.min(50);

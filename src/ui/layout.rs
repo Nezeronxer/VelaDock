@@ -85,10 +85,32 @@ impl Dock {
             {
                 u.selectable_value(&mut self.cfg.mode, i, *t);
             }
-            for n in 0..self.monitors {
-                u.selectable_value(&mut self.cfg.monitor, n, format!("Экран {}", n + 1));
-            }
         });
+        if self.monitors > 1 {
+            ui.horizontal_wrapped(|u| {
+                u.label("Экраны");
+                for n in 0..self.monitors {
+                    if u.selectable_label(
+                        self.cfg.style.display == 0 && self.cfg.monitor == n,
+                        format!("{}", n + 1),
+                    )
+                    .clicked()
+                    {
+                        self.cfg.monitor = n;
+                        self.cfg.style.display = 0;
+                    }
+                }
+                u.selectable_value(&mut self.cfg.style.display, 1, "Все");
+                u.selectable_value(&mut self.cfg.style.display, 2, "За курсором")
+                    .on_hover_text("Задержите курсор у края другого экрана");
+                if self.cfg.style.display != 1 && self.cfg.mode == 2 {
+                    u.checkbox(
+                        &mut self.cfg.style.keep_taskbar,
+                        "Оставить панель Windows на других",
+                    );
+                }
+            });
+        }
         ui.collapsing("Приложения и кнопка «Пуск»", |u| {
             self.app_settings(u)
         });

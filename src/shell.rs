@@ -280,6 +280,7 @@ pub struct Taskbar {
     state: u32,
     visible: bool,
     mode: usize,
+    scope: Option<[i32; 4]>,
     marker: PathBuf,
     guard: Option<std::process::Child>,
 }
@@ -291,6 +292,7 @@ impl Taskbar {
                 .iter()
                 .any(|h| unsafe { IsWindowVisible(*h).as_bool() }),
             mode: 0,
+            scope: None,
             marker: home().join(format!("guard-{}", std::process::id())),
             guard: None,
         }
@@ -328,15 +330,46 @@ impl Taskbar {
                     })?,
             );
         }
-        appbar(ABM_SETSTATE, self.state | ABS_AUTOHIDE);
+        if self.scope.is_none() || mode == 1 {
+            appbar(ABM_SETSTATE, self.state | ABS_AUTOHIDE);
+        }
         self.mode = mode;
         self.refresh();
         Ok(())
+    }
+    pub fn limit_to(&mut self, scope: Option<[i32; 4]>) {
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
+        if self.mode == 2 {
+            restore(self.state, self.visible);
+            if self.scope.is_none() {
+                appbar(ABM_SETSTATE, self.state | ABS_AUTOHIDE);
+            }
+            self.refresh();
+        }
     }
     pub fn refresh(&self) {
         if self.mode == 2 {
             for h in bars() {
                 unsafe {
+                    if let Some([left, top, ..]) = self.scope {
+                        let mut info = MONITORINFO {
+                            cbSize: size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if !GetMonitorInfoW(
+                            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
+                            &mut info,
+                        )
+                        .as_bool()
+                            || info.rcMonitor.left != left
+                            || info.rcMonitor.top != top
+                        {
+                            continue;
+                        }
+                    }
                     if IsWindowVisible(h).as_bool() {
                         let _ = ShowWindow(h, SW_HIDE);
                     }
