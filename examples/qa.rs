@@ -324,7 +324,7 @@ mod vm {
                 "Grok Usage",
             ],
             "sales" => &["Total Revenue", "Stripe Chart", "Shopify", "Gumroad Chart"],
-            "polar" => &["Polar", "Polar Chart", "Polar Overview"],
+            "polar" => &["Polar", "Polar Chart", "Polar Overview", "DeepSeek Balance"],
             "apps" => &[
                 "Audio Output",
                 "Apps",
@@ -637,6 +637,23 @@ mod vm {
             )?;
             cfg.source
                 .insert("Polar".into(), path.to_string_lossy().into_owned());
+            let mut history = veladock::revenue::Spending::default();
+            let mut sample = |total| {
+                history.observe(&serde_json::json!({"balance_infos":[{"currency":"USD","total_balance":total}]}), now.date_naive())
+            };
+            sample("12.50")?;
+            let c = sample("12.34")?;
+            let path = folder.join("balance.json");
+            fs::write(
+                &path,
+                serde_json::to_vec(
+                    &serde_json::json!({"title":"DeepSeek • пример","value":c.value,"rows":c.rows}),
+                )?,
+            )?;
+            cfg.source.insert(
+                "DeepSeek Balance".into(),
+                path.to_string_lossy().into_owned(),
+            );
         } else if preset == "sales" {
             use serde_json::json;
             let date = chrono::Utc::now().to_rfc3339();

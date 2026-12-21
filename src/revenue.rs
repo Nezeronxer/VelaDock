@@ -7,8 +7,10 @@ fn amount(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
 fn decimal(raw: &str, currency: &str) -> Option<i64> {
+    fixed(raw, exponent(currency))
+}
+fn fixed(raw: &str, digits: usize) -> Option<i64> {
     let (whole, fraction) = raw.split_once(['.', ',']).unwrap_or((raw, ""));
-    let digits = exponent(currency);
     if whole.is_empty()
         || !whole
             .bytes()
@@ -70,6 +72,96 @@ fn money(n: i64, cur: &str) -> String {
         format!("{sign}{}.{:0precision$} {cur}", n / unit, n % unit)
     }
 }
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct Spending(BTreeMap<String, Balance>);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Balance {
+    day: NaiveDate,
+    last: i64,
+    days: [Option<i64>; 7],
+}
+
+impl Spending {
+    pub fn observe(&mut self, doc: &Value, day: NaiveDate) -> Result<Card, String> {
+        let invalid = "Некорректный баланс DeepSeek";
+        let balances = doc["balance_infos"].as_array().ok_or(invalid)?;
+        if !(1..=2).contains(&balances.len()) {
+            return Err(invalid.into());
+        }
+        let mut card = Card::new("DeepSeek", "");
+        let mut first = "";
+        for info in balances {
+            let cur = info["currency"].as_str().ok_or(invalid)?;
+            let unit = match cur {
+                "USD" => "$",
+                "CNY" => "¥",
+                _ => return Err(invalid.into()),
+            };
+            if cur == first {
+                return Err(invalid.into());
+            }
+            let raw = info["total_balance"].as_str().ok_or(invalid)?;
+            let n = if let Some(v) = raw.strip_prefix('-') {
+                -fixed(v, 6).ok_or(invalid)?
+            } else {
+                fixed(raw, 6).ok_or(invalid)?
+            };
+            let observed = self.0.contains_key(cur);
+            let b = self.0.entry(cur.into()).or_insert(Balance {
+                day,
+                last: n,
+                days: [None; 7],
+            });
+            let gap = (day - b.day).num_days();
+            // Only compare balances sampled on the same local day.
+            if gap == 0 && observed {
+                let drop = b.last.checked_sub(n).ok_or(invalid)?.max(0);
+                b.days[6] = Some(b.days[6].unwrap_or(0).checked_add(drop).ok_or(invalid)?);
+            } else if (1..7).contains(&gap) {
+                b.days.rotate_left(gap as usize);
+                b.days[(7 - gap as usize)..].fill(None);
+            } else {
+                b.days = [None; 7];
+            }
+            b.day = day;
+            b.last = n;
+            let display = |n: i64| {
+                let sign = if n < 0 { "−" } else { "" };
+                let n = n.unsigned_abs();
+                let mut f = format!("{:06}", n % 1_000_000);
+                while f.len() > 2 && f.ends_with('0') {
+                    f.pop();
+                }
+                format!("{sign}{unit}{}.{f}", n / 1_000_000)
+            };
+            let estimate = |amount: Option<i64>| {
+                amount.map_or_else(|| "—".into(), |x| format!("≈{}", display(x)))
+            };
+            let week = b
+                .days
+                .iter()
+                .flatten()
+                .copied()
+                .try_fold(0i64, i64::checked_add)
+                .ok_or(invalid)?;
+            if first.is_empty() {
+                card.value = format!("{} {cur}", display(n));
+                first = cur;
+            }
+            card.rows.push(format!("Баланс    {}", display(n)));
+            card.rows
+                .push(format!("Сегодня    {}", estimate(b.days[6])));
+            card.rows.push(format!(
+                "7 дней    {}",
+                estimate(b.days.iter().any(Option::is_some).then_some(week))
+            ));
+        }
+        card.rows.push("≈ Снижение баланса между замерами в пределах дня. Пополнения, перерывы и сгорание бонусов влияют на оценку.".into());
+        Ok(card)
+    }
+}
+
 pub const STORES: [&str; 7] = [
     "Stripe",
     "Polar",
@@ -387,6 +479,39 @@ pub fn total(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spending_uses_per_currency_observations_not_topups_or_overnight_gaps() {
+        let mut s = Spending::default();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let doc = |usd: &str, cny: &str| {
+            serde_json::json!({"balance_infos":[
+                {"currency":"USD", "total_balance":usd},
+                {"currency":"CNY", "total_balance":cny}
+            ]})
+        };
+        let initial = s.observe(&doc("1", "5"), day).unwrap();
+        assert_eq!(initial.rows[1], "Сегодня    —");
+        let mut s: Spending = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let c = s.observe(&doc("0.994999", "6"), day).unwrap();
+        assert_eq!(c.rows[1], "Сегодня    ≈$0.005001");
+        assert_eq!(c.rows[4], "Сегодня    ≈¥0.00");
+        let tomorrow = day.succ_opt().unwrap();
+        let c = s.observe(&doc("0", "5"), tomorrow).unwrap();
+        assert_eq!(c.rows[1], "Сегодня    —");
+        assert_eq!(c.rows[2], "7 дней    ≈$0.005001");
+        let c = s.observe(&doc("-0.12", "4"), tomorrow).unwrap();
+        assert_eq!(c.rows[0], "Баланс    −$0.12");
+        assert_eq!(c.rows[2], "7 дней    ≈$0.125001");
+        assert_eq!(c.rows[5], "7 дней    ≈¥1.00");
+        let c = s
+            .observe(&doc("34", "4"), tomorrow + chrono::Duration::days(7))
+            .unwrap();
+        assert_eq!(c.rows[2], "7 дней    —");
+        for raw in ["--42", "NaN", "123.0000001", "99999999999999"] {
+            assert!(s.observe(&doc(raw, "2"), day).is_err());
+        }
+    }
+
     use serde_json::json;
     #[test]
     fn accounts() {

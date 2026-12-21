@@ -71,6 +71,20 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
                 });
             }
         }
+        "DeepSeek Balance" => {
+            card.rows = ["Баланс    $12.50", "Сегодня    ≈$0.16", "7 дней    ≈$2.18"]
+                .map(String::from)
+                .into();
+        }
+        "Polar Overview" => {
+            card.rows = [
+                "Сегодня    52.00 USD",
+                "7 дн.    264.00 USD",
+                "30 дн.    1249.00 USD",
+            ]
+            .map(String::from)
+            .into();
+        }
         "Stock Watchlist" => {
             card.stocks = [
                 ("AAPL", "199.32", "+1.53%"),

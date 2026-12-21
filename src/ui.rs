@@ -629,6 +629,7 @@ impl Dock {
             | "Currency" | "GitHub Activity" | "Stock Chart" | "Crypto" | "AI Limits" => 3.35,
             name if veladock::usage::SOURCES.contains(&name) => 3.35,
             "World Time" | "Temperature" | "Network" | "Polar Overview" => 3.2,
+            "DeepSeek Balance" => 3.65,
             "Device Batteries" => {
                 1.1 * ((self.batteries.levels.len() + usize::from(self.m.power.is_some()))
                     .clamp(1, 4) as f32)
@@ -719,6 +720,13 @@ impl Dock {
             "Recycle Bin" => 310.,
             "Recently Opened" => 94. + self.cfg.recent.len().clamp(2, 7) as f32 * 46.,
             "Stock" | "Stock Chart" | "Stock Watchlist" => 488.,
+            "DeepSeek Balance" => {
+                350. + self
+                    .feeds
+                    .values
+                    .get("DeepSeek Balance")
+                    .map_or(0., |c| c.rows.len().min(8) as f32 * 18.)
+            }
             "from" | "to" => 416.,
             "Audio Output" | "Microphone" => 425.,
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
@@ -2626,23 +2634,44 @@ impl Dock {
                         }
                         return;
                     }
-                    if !data.points.is_empty() && id == "Polar Overview" && data.rows.len() >= 3 {
+                    if matches!(id, "Polar Overview" | "DeepSeek Balance")
+                        && data.rows.len() >= 3
+                        && data.rows[..3].iter().all(|row| row.contains("    "))
+                    {
+                        let mut left = r.left() + 9. * s;
+                        if id == "DeepSeek Balance" {
+                            let at = r.left_center() + vec2(24., 0.) * s;
+                            p.rect_filled(
+                                Rect::from_center_size(at, Vec2::splat(36. * s)),
+                                9. * s,
+                                rgb(78, 105, 249),
+                            );
+                            p.text(
+                                at,
+                                Align2::CENTER_CENTER,
+                                "D",
+                                strong(23. * s),
+                                Color32::WHITE,
+                            );
+                            left += 40. * s;
+                        }
                         for (i, row) in data.rows.iter().take(3).enumerate() {
                             if let Some((caption, value)) = row.split_once("    ") {
                                 let y = c.y + (i as f32 - 1.) * 15.5 * s;
-                                p.text(
-                                    pos2(r.left() + 9. * s, y),
-                                    Align2::LEFT_CENTER,
-                                    caption,
-                                    FontId::proportional(11. * s),
-                                    sub,
-                                );
-                                p.text(
+                                let amount = p.text(
                                     pos2(r.right() - 9. * s, y),
                                     Align2::RIGHT_CENTER,
                                     short(value, 16),
                                     strong(12. * s),
                                     fg,
+                                );
+                                tiles::line(
+                                    p,
+                                    pos2(left, y),
+                                    amount.left() - left - 3. * s,
+                                    caption,
+                                    FontId::proportional(11. * s),
+                                    sub,
                                 );
                             }
                         }

@@ -45,6 +45,7 @@ fn token_name(id: &str) -> HSTRING {
         }
     ))
 }
+const DEEPSEEK_HISTORY: &str = "DeepSeek Observations";
 pub fn save_key(id: &str, key: &str) -> windows::core::Result<()> {
     let _guard = CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner());
     write_key(id, key)
@@ -52,6 +53,9 @@ pub fn save_key(id: &str, key: &str) -> windows::core::Result<()> {
 fn write_key(id: &str, key: &str) -> windows::core::Result<()> {
     if key.len() > 2560 || key.chars().any(char::is_control) {
         return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
+    if id == "DeepSeek Balance" && (key.is_empty() || stored(id).ok().as_deref() != Some(key)) {
+        write_key(DEEPSEEK_HISTORY, "")?;
     }
     let name = token_name(id);
     if key.is_empty() {
@@ -598,15 +602,30 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             return Ok(result);
         }
         "DeepSeek Balance" => {
-            let v = bearer("api.deepseek.com", "/user/balance", id)?;
-            for b in v["balance_infos"].as_array().ok_or(invalid)? {
-                card.rows.push(format!(
-                    "{} {}",
-                    b["total_balance"].as_str().ok_or(invalid)?,
-                    b["currency"].as_str().ok_or(invalid)?
-                ));
+            let token = key(id)?;
+            let before = stored(DEEPSEEK_HISTORY).ok();
+            let doc = request(
+                "api.deepseek.com",
+                "/user/balance",
+                &format!("Authorization: Bearer {token}\r\n"),
+                None,
+            )?;
+            let _guard = CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner());
+            if stored(id).ok().as_deref() != Some(&token) || stored(DEEPSEEK_HISTORY).ok() != before
+            {
+                return Err("Данные изменились. Обновите ещё раз.".into());
             }
-            card.value = card.rows.first().ok_or(invalid)?.clone();
+            let mut history: revenue::Spending = before
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let mut data = history.observe(&doc, chrono::Local::now().date_naive())?;
+            let raw = serde_json::to_string(&history).map_err(|_| invalid)?;
+            if write_key(DEEPSEEK_HISTORY, &raw).is_err() {
+                data.rows
+                    .push("Не удалось сохранить историю баланса.".into());
+            }
+            return Ok(data);
         }
         "GitHub" | "GitHub Overview" => {
             let more = feeds::github_pages(
