@@ -294,6 +294,7 @@ impl View {
             || (!fullscreen
                 && (!dock.cfg.autohide
                     || near
+                    || (active && dock.dragging())
                     || shell::desktop_foreground(dock.cfg.style.desktop)
                     || dock.recording.is_some()
                     || !dock.alarm.is_empty()));
@@ -641,7 +642,7 @@ impl ApplicationHandler for Runner {
             }
             let changed = f.dock.tick();
             f.layout(el);
-            let busy = f.ctx.is_using_pointer();
+            let busy = f.ctx.is_using_pointer() || f.dock.file_hovering();
             let mut delay = if busy {
                 32
             } else if f.dock.cfg.autohide

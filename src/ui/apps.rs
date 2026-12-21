@@ -1,5 +1,5 @@
 use super::*;
-use veladock::launcher::Item;
+use veladock::launcher::{Item, START};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -8,6 +8,7 @@ pub(super) struct State {
     pub(super) window: usize,
     pub(super) drag: Option<String>,
     over: Option<(String, Instant)>,
+    remove: bool,
     folder: String,
     files: Vec<String>,
     pub(super) docs: Vec<String>,
@@ -22,7 +23,23 @@ pub(super) struct State {
     shift: f32,
     row: veladock::motion::Row,
 }
+impl State {
+    pub(super) fn stop_drag(&mut self) {
+        self.drag = None;
+        self.over = None;
+        self.remove = false;
+    }
+}
+
 impl Dock {
+    fn drop_index(&self, p: Pos2) -> Option<usize> {
+        let r = self.launch.bar?;
+        if !self.launch.hit?.contains(p) {
+            return None;
+        }
+        let n = self.launchers.len() + usize::from(self.cfg.style.start);
+        Some((((p.x - r.left() - 4.) / (self.height() - 9.)).round() as usize).min(n))
+    }
     pub(super) fn icon_at(&mut self, u: &Ui, target: &str, r: Rect) -> bool {
         let image = self
             .cfg
@@ -37,10 +54,12 @@ impl Dock {
         if let Some(icon) = icon {
             let dim = icon.size_vec2();
             let size = dim * (r.width() / dim.x).min(r.height() / dim.y);
+            // The DX11 renderer samples an opaque white border outside the texture.
+            let inset = vec2(0.5 / dim.x, 0.5 / dim.y);
             u.painter().image(
                 icon.id(),
                 Rect::from_center_size(r.center(), size),
-                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                Rect::from_min_max(Pos2::ZERO + inset, pos2(1., 1.) - inset),
                 Color32::WHITE,
             );
             true
@@ -100,19 +119,11 @@ impl Dock {
             (icon, gain),
             speed,
         );
-        let keys = self.launchers.iter().map(Item::key).collect::<Vec<_>>();
+        let keys = self.cfg.apps.keys(&self.launchers, self.cfg.style.start);
         let moving =
             self.launch
                 .row
                 .layout(time, keys.iter().map(|k| (k.as_str(), step)), self.animate);
-        if moving {
-            for (i, key) in keys.iter().enumerate() {
-                if let Some(item) = self.launch.row.position(key, time) {
-                    self.lens.slots[i + usize::from(self.cfg.style.start)].0 +=
-                        item.x - i as f32 * step;
-                }
-            }
-        }
         if busy || moving {
             ui.ctx().request_repaint();
         }
@@ -132,6 +143,9 @@ impl Dock {
                 end,
                 (icon * (1. + gain) - self.height() + 17.).ceil().max(1.),
             ]
+        } else if self.launch.drag.is_some() && self.composed {
+            // Keep the swap chain at its current size until the pointer is released.
+            [0., 0., self.raised[2]]
         } else {
             [0.; 3]
         };
@@ -142,7 +156,10 @@ impl Dock {
         let s = r.height() / 52.;
         let step = self.height() - 9.;
         let p = u.painter().clone();
-        let start = usize::from(self.cfg.style.start);
+        let start = self
+            .cfg
+            .apps
+            .start_slot(&self.launchers, self.cfg.style.start);
         let live = self.launch.bar == Some(r);
         let pressed = u.input(|i| {
             i.pointer
@@ -150,15 +167,36 @@ impl Dock {
                 .filter(|_| i.pointer.primary_down())
         });
         let cursor = u.input(|i| i.pointer.hover_pos()).filter(|_| hover);
-        let count = self.launchers.len() + start;
+        let count = self.launchers.len() + usize::from(self.cfg.style.start);
+        let pointer = shell::client_cursor(self.hwnd, u.ctx().pixels_per_point());
+        let gap = if live && self.launch.external {
+            self.drop_index(pointer)
+        } else {
+            None
+        };
+        let dragged = if live {
+            self.launch
+                .drag
+                .as_ref()
+                .and_then(|key| {
+                    if key == START {
+                        Some(start)
+                    } else {
+                        self.launchers
+                            .iter()
+                            .position(|a| a.key() == *key)
+                            .map(|i| i + usize::from(i >= start))
+                    }
+                })
+                .filter(|i| *i < count)
+        } else {
+            None
+        };
         let time = u.input(|i| i.time);
         if live {
             for (key, slot) in self.launch.row.departing(time) {
                 let size = self.icon_size() * (0.5 + 0.5 * slot.opacity);
-                let pt = pos2(
-                    r.left() + 4. + (start as f32 + 0.5) * step + slot.x,
-                    r.center().y,
-                );
+                let pt = pos2(r.left() + 4. + 0.5 * step + slot.x, r.center().y);
                 let mut ghost = u.new_child(UiBuilder::new().max_rect(r));
                 ghost.multiply_opacity(slot.opacity);
                 self.icon_at(
@@ -171,14 +209,55 @@ impl Dock {
         if count == 0 {
             text(u, r.center(), "+", 22. * s, fg);
         }
-        for i in 0..count {
+        if let Some(i) = gap {
+            let x = r.left() + 4. + i as f32 * step;
+            p.vline(x, r.y_range().shrink(5.), Stroke::new(2_f32, self.accent()));
+        }
+        for i in (0..count).filter(|&i| Some(i) != dragged).chain(dragged) {
+            let moving = Some(i) == dragged;
+            let index = if i == start {
+                None
+            } else {
+                Some(i - usize::from(i > start))
+            };
+            let name = index.map_or_else(|| START.into(), |n| self.launchers[n].key());
+            let slot = if live {
+                self.launch.row.position(&name, time)
+            } else {
+                None
+            };
             let (middle, scale) = if live {
                 self.lens.slots.get(i).copied()
             } else {
                 None
             }
             .unwrap_or(((i as f32 + 0.5) * step, 1.));
-            let pt = pos2(r.left() + 4. + middle, r.center().y);
+            let key = u.id().with(("icon", &name));
+            let spread = gap.map_or(0., |at| {
+                if at == i {
+                    0.18
+                } else if at == i + 1 {
+                    -0.18
+                } else {
+                    0.
+                }
+            });
+            let dx = effects::tween(
+                u,
+                key.with("gap"),
+                spread * step,
+                0.18,
+                veladock::motion::RISE,
+            );
+            let dx = slot.map_or(0., |s| s.x - i as f32 * step) + dx;
+            let mut pt = pos2(r.left() + 4. + middle + dx, r.center().y);
+            if moving {
+                pt.x = pointer
+                    .x
+                    .clamp(r.left() + 0.4 * step, r.right() - 0.4 * step);
+                pt.y += (pointer.y - pt.y).clamp(-4., 4.);
+                u.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            }
             let cell = Rect::from_center_size(
                 pt,
                 vec2(step + (scale - 1.) * self.icon_size(), r.height()),
@@ -186,7 +265,6 @@ impl Dock {
             if !u.is_rect_visible(cell) {
                 continue;
             }
-            let key = u.id().with(("icon", i));
             let down = pressed.is_some_and(|p| cell.contains(p)) && self.launch.drag.is_none();
             let press = effects::tween(
                 u,
@@ -195,11 +273,11 @@ impl Dock {
                 if down { 0. } else { 0.3 },
                 veladock::motion::PRESS,
             );
-            let target = self.launch.over.as_ref().is_some_and(|(k, at)| {
-                at.elapsed().as_millis() > 550
-                    && i >= start
-                    && self.launchers[i - start].key() == *k
-            });
+            let target = self
+                .launch
+                .over
+                .as_ref()
+                .is_some_and(|(k, at)| at.elapsed().as_millis() > 550 && name == *k);
             let group = effects::tween(
                 u,
                 key.with("group"),
@@ -208,7 +286,14 @@ impl Dock {
                 veladock::motion::RISE,
             );
             let base = self.icon_size();
-            let pixels = base * scale * (1. - 0.08 * press + 0.12 * group);
+            let lift = effects::tween(
+                u,
+                key.with("lift"),
+                f32::from(moving),
+                0.15,
+                veladock::motion::OUT,
+            );
+            let pixels = base * scale * (1. - 0.08 * press + 0.12 * group + 0.12 * lift);
             let dy = (scale - 1.) * base * 0.5 * if self.cfg.top { 1. } else { -1. };
             let icon = Rect::from_center_size(pt + vec2(0., dy), Vec2::splat(pixels));
             let hot = effects::tween(
@@ -225,7 +310,19 @@ impl Dock {
                     fg.gamma_multiply(0.09 * hot),
                 );
             }
-            if i < start {
+            if moving {
+                p.rect_filled(
+                    icon.expand(5. * s),
+                    self.cfg_radius(10. * s),
+                    Color32::from_black_alpha(42),
+                );
+                if self.launch.remove {
+                    let at = icon.right_top() + vec2(1., 2.) * s;
+                    p.circle_filled(at, 8. * s, RED);
+                    text(u, at, "−", 14. * s, Color32::WHITE);
+                }
+            }
+            let Some(index) = index else {
                 if !self.icon_at(u, "", icon) {
                     p.rect_filled(icon, self.cfg_radius(8. * s), fg);
                     let unit = pixels / 5.7;
@@ -247,8 +344,8 @@ impl Dock {
                     }
                 }
                 continue;
-            }
-            let item = self.launchers[i - start].clone();
+            };
+            let item = self.launchers[index].clone();
             if live
                 && let Some(start) = std::iter::once(&item)
                     .chain(&item.members)
@@ -272,7 +369,7 @@ impl Dock {
                 }
             }
             let mut icon_ui = u.new_child(UiBuilder::new().max_rect(cell));
-            if live && let Some(slot) = self.launch.row.position(&item.key(), time) {
+            if let Some(slot) = slot {
                 icon_ui.multiply_opacity(slot.opacity);
             }
             let u = &icon_ui;
@@ -508,96 +605,132 @@ impl Dock {
     }
     pub(super) fn app_input(&mut self, u: &Ui, rect: Rect, resp: &Response) {
         let pos = u.input(|i| i.pointer.interact_pos());
-        let index = |this: &Dock, p: Pos2| this.app_position(p.x - rect.left());
         if resp.middle_clicked()
             && let Some(p) = pos
         {
-            self.click_app(index(self, p), true);
+            self.click_app(self.app_position(p.x - rect.left()), true);
         }
         if self.cfg.style.locked {
+            self.launch.stop_drag();
             return;
         }
         if resp.drag_started()
             && let Some(origin) = u.input(|i| i.pointer.press_origin())
-            && let Some(i) = index(self, origin).checked_sub(1)
-            && let Some(item) = self.launchers.get(i)
         {
-            self.launch.drag = Some(item.key());
-            self.drag = None;
-            self.page.clear();
-            self.hover = None;
+            let keys = self.cfg.apps.keys(&self.launchers, self.cfg.style.start);
+            if let Some(key) = keys.get(self.app_slot(origin.x - rect.left())) {
+                self.launch.drag = Some(key.clone());
+                self.drag = None;
+                self.page.clear();
+                self.hover = None;
+            }
         }
-        if let Some(key) = &self.launch.drag {
-            let from = self.launchers.iter().position(|a| a.key() == *key);
-            let to = pos
-                .filter(|p| rect.contains(*p))
-                .and_then(|p| index(self, p).checked_sub(1))
-                .filter(|i| *i < self.launchers.len());
-            let released = u.input(|i| i.pointer.any_released());
-            if let (Some(a), Some(b)) = (from, to)
-                && a != b
+        let Some(key) = self.launch.drag.clone() else {
+            return;
+        };
+        let keys = self.cfg.apps.keys(&self.launchers, self.cfg.style.start);
+        let Some(from) = keys.iter().position(|k| *k == key) else {
+            self.launch.stop_drag();
+            return;
+        };
+        let step = self.height() - 9.;
+        let p = shell::client_cursor(self.hwnd, u.ctx().pixels_per_point());
+        let rel = p.x - rect.left() - 4.;
+        let to = rect
+            .contains(p)
+            .then(|| ((rel / step) as usize).min(keys.len() - 1))
+            .filter(|i| *i != from);
+        let item = self
+            .app_at(from)
+            .checked_sub(1)
+            .and_then(|i| self.launchers.get(i));
+        let can_remove = key == START || item.is_some_and(|a| a.pinned && a.members.is_empty());
+        self.launch.remove = can_remove && !rect.expand(step).contains(p);
+        let released = u.input(|i| i.pointer.primary_released());
+        let target = to
+            .and_then(|i| self.app_at(i).checked_sub(1))
+            .and_then(|i| self.launchers.get(i));
+        let can_group = item.zip(target).is_some_and(|(a, b)| {
+            a.members.is_empty()
+                && a.path != b.path
+                && shell::local_path(&a.path)
+                && shell::local_path(&b.path)
+        });
+        if can_group && let Some(other) = target {
+            if self
+                .launch
+                .over
+                .as_ref()
+                .is_none_or(|(k, _)| *k != other.key())
             {
-                let source = self.launchers[a].path.clone();
-                let target = &self.launchers[b];
-                let can_group = self.launchers[a].members.is_empty()
-                    && source != target.path
-                    && shell::local_path(&source)
-                    && shell::local_path(&target.path);
-                if self
-                    .launch
-                    .over
-                    .as_ref()
-                    .is_none_or(|(k, _)| *k != target.key())
-                {
-                    self.launch.over = Some((target.key(), Instant::now()));
-                }
-                let group = can_group
-                    && self
-                        .launch
-                        .over
-                        .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed().as_millis() > 550);
-                let step = self.height() - 9.;
-                let x =
-                    rect.left() + 4. + (b as f32 + f32::from(self.cfg.style.start) + 0.5) * step;
-                let center = pos2(x, rect.center().y);
-                if group {
-                    u.painter().rect_stroke(
-                        Rect::from_center_size(center, Vec2::splat(step)),
-                        8,
-                        Stroke::new(2_f32, GREEN),
-                        StrokeKind::Inside,
-                    );
-                } else {
-                    u.painter().vline(
-                        x + if a < b { step / 2. } else { -step / 2. },
-                        rect.y_range(),
-                        Stroke::new(3_f32, self.accent()),
-                    );
-                }
-                if released {
-                    if group {
-                        let target = target.path.clone();
-                        self.pin(source.clone());
-                        self.pin(target.clone());
-                        self.cfg.apps.collect(&source, &target);
-                    } else {
-                        self.cfg.apps.reorder(&self.launchers, a, b);
-                    }
-                    self.regroup();
-                    self.save();
-                } else {
-                    u.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(80));
-                }
-            } else {
-                self.launch.over = None;
+                self.launch.over = Some((other.key(), Instant::now()));
             }
-            if released {
-                self.launch.drag = None;
-                self.launch.over = None;
+        } else {
+            self.launch.over = None;
+        }
+        let group = self
+            .launch
+            .over
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_millis() > 550);
+        if let Some(b) = to {
+            let x = rect.left() + 4. + (b as f32 + 0.5) * step;
+            if group {
+                u.painter().rect_stroke(
+                    Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(step)),
+                    8,
+                    Stroke::new(2_f32, GREEN),
+                    StrokeKind::Inside,
+                );
+            } else {
+                u.painter().vline(
+                    x + if from < b { step / 2. } else { -step / 2. },
+                    rect.y_range(),
+                    Stroke::new(3_f32, self.accent()),
+                );
             }
         }
+        if !released {
+            if !u.input(|i| i.pointer.primary_down()) {
+                self.launch.stop_drag();
+            }
+            return;
+        }
+        if self.animate {
+            self.launch.row.release(
+                &key,
+                (rel - 0.5 * step).clamp(0., step * (keys.len() - 1) as f32),
+                u.input(|i| i.time),
+            );
+        }
+        if self.launch.remove {
+            if let Some(item) = item {
+                self.unpin(&item.path.clone());
+            } else {
+                self.cfg.style.start = false;
+            }
+        } else if let Some(to) = to {
+            if group && let (Some(a), Some(b)) = (item, target) {
+                let (a, b) = (a.path.clone(), b.path.clone());
+                self.pin(a.clone());
+                self.pin(b.clone());
+                self.cfg.apps.collect(&a, &b);
+                self.cfg.apps.order = keys.into_iter().filter(|k| *k != key).collect();
+            } else {
+                if target.is_some_and(|b| b.pinned)
+                    && let Some(a) = item
+                    && !a.pinned
+                    && shell::local_path(&a.path)
+                {
+                    self.pin(a.path.clone());
+                }
+                self.cfg.apps.reorder(keys, from, to);
+            }
+        }
+        self.launch.stop_drag();
+        self.regroup();
+        self.save();
+        u.ctx().request_repaint();
     }
     pub(super) fn app_actions(&mut self, u: &mut Ui, path: &str, h: Option<HWND>) {
         if let Some(idx) = self.group_index(path) {
@@ -799,7 +932,7 @@ impl Dock {
                 u.selectable_value(&mut self.cfg.apps.speed, i, title);
             }
         });
-        u.weak("Чтобы создать группу, задержите один значок над другим. Для перестановки сразу отпустите кнопку мыши.");
+        u.weak("Чтобы создать группу, задержите один значок над другим. Сразу отпустите, чтобы переставить. Перетащите за панель, чтобы открепить.");
     }
     pub(super) fn start_menu(&mut self, i: usize) {
         self.launch.hung = None;
@@ -812,6 +945,9 @@ impl Dock {
         });
     }
 
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some() || self.launch.drag.is_some()
+    }
     pub fn file_hovering(&self) -> bool {
         self.launch.external
     }
@@ -858,17 +994,23 @@ impl Dock {
             self.page = "recycle".into();
             return;
         }
-        let idx = self
-            .launch
-            .bar
-            .filter(|_| self.launch.hit.is_some_and(|r| r.contains(p)))
-            .and_then(|r| self.app_position(p.x - r.left()).checked_sub(1));
+        let idx = self.drop_index(p);
         self.pin(path.clone());
         self.regroup();
         if let Some(to) = idx
             && let Some(from) = self.launchers.iter().position(|a| a.path == path)
         {
-            self.cfg.apps.reorder(&self.launchers, from, to);
+            let keys = self.cfg.apps.keys(&self.launchers, self.cfg.style.start);
+            let from = from
+                + usize::from(
+                    from >= self
+                        .cfg
+                        .apps
+                        .start_slot(&self.launchers, self.cfg.style.start),
+                );
+            self.cfg
+                .apps
+                .reorder(keys, from, to - usize::from(from < to));
             self.regroup();
         }
         self.save();

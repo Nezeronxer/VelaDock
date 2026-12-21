@@ -233,6 +233,13 @@ impl Dock {
             self.cfg.insert("Apps", 0)
         }
     }
+    fn unpin(&mut self, path: &str) {
+        self.cfg.pins.retain(|p| p != path);
+        self.cfg.apps.detach(path);
+        if self.pins.iter().any(|p| p == path) && !self.cfg.hidden_pins.iter().any(|p| p == path) {
+            self.cfg.hidden_pins.push(path.into());
+        }
+    }
     fn regroup(&mut self) {
         let pins = self
             .pins
@@ -566,11 +573,24 @@ impl Dock {
         let [r, g, b] = self.cfg.style.accent;
         rgb(r, g, b)
     }
-    fn app_position(&self, x: f32) -> usize {
+    fn app_slot(&self, x: f32) -> usize {
         self.lens
             .nearest(x - 4.)
             .unwrap_or(((x - 4.) / (self.height() - 9.)) as usize)
-            + usize::from(!self.cfg.style.start)
+    }
+    fn app_at(&self, slot: usize) -> usize {
+        let start = self
+            .cfg
+            .apps
+            .start_slot(&self.launchers, self.cfg.style.start);
+        if slot == start {
+            0
+        } else {
+            slot + usize::from(slot < start)
+        }
+    }
+    fn app_position(&self, x: f32) -> usize {
+        self.app_at(self.app_slot(x))
     }
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
@@ -620,7 +640,7 @@ impl Dock {
     }
     pub fn dismiss(&mut self) {
         self.anchor = None;
-        self.launch.drag = None;
+        self.launch.stop_drag();
         self.launch.docs.clear();
         self.stop_previews();
         self.launch.pending.clear();
@@ -1115,6 +1135,7 @@ impl Dock {
             }
             if id == "Apps"
                 && self.launch.drag.is_none()
+                && !self.launch.external
                 && self.cfg.style.previews
                 && (self.page.is_empty() || self.page == "preview")
                 && self.drag.is_none()
@@ -1136,7 +1157,7 @@ impl Dock {
                                     + self
                                         .lens
                                         .slots
-                                        .get(i - usize::from(!self.cfg.style.start))
+                                        .get(self.app_slot(pos.x - rect.left()))
                                         .map_or(0., |v| v.0),
                             );
                             self.page = "preview".into();
@@ -1486,11 +1507,7 @@ impl Dock {
                     .clicked()
             {
                 if pinned {
-                    self.cfg.pins.retain(|p| p != &path);
-                    self.cfg.apps.detach(&path);
-                    if self.pins.contains(&path) {
-                        self.cfg.hidden_pins.push(path.clone());
-                    }
+                    self.unpin(&path);
                 } else {
                     self.pin(path.clone());
                 }

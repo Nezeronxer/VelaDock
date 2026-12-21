@@ -1,5 +1,8 @@
 use chrono::{DateTime, Local};
 
+// "|" cannot occur in a Windows path.
+pub const START: &str = "|start|";
+
 #[derive(Debug, Clone, Default)]
 pub struct Item {
     pub path: String,
@@ -49,7 +52,12 @@ pub struct Folder {
 }
 impl Item {
     pub fn key(&self) -> String {
-        if self.ordinal > 1 {
+        if self.path.is_empty() {
+            format!(
+                "|window:{}",
+                self.windows.first().copied().unwrap_or_default()
+            )
+        } else if self.ordinal > 1 {
             format!("{}|{}", self.path, self.ordinal)
         } else {
             self.path.clone()
@@ -112,14 +120,34 @@ impl Options {
         }
         items
     }
-    pub fn reorder(&mut self, items: &[Item], from: usize, to: usize) {
-        if from >= items.len() || to >= items.len() || from == to {
+    pub fn start_slot(&self, items: &[Item], visible: bool) -> usize {
+        if !visible {
+            return usize::MAX;
+        }
+        let Some(pos) = self.order.iter().position(|k| k == START) else {
+            return 0;
+        };
+        items
+            .iter()
+            .take_while(|item| self.order[..pos].contains(&item.key()))
+            .count()
+    }
+
+    pub fn keys(&self, items: &[Item], visible: bool) -> Vec<String> {
+        let mut keys = items.iter().map(Item::key).collect::<Vec<_>>();
+        if visible {
+            keys.insert(self.start_slot(items, visible), START.into());
+        }
+        keys
+    }
+
+    pub fn reorder(&mut self, mut keys: Vec<String>, from: usize, to: usize) {
+        if from >= keys.len() || to >= keys.len() || from == to {
             return;
         }
-        let mut order = items.iter().map(Item::key).collect::<Vec<_>>();
-        let value = order.remove(from);
-        order.insert(to, value);
-        self.order = order;
+        let value = keys.remove(from);
+        keys.insert(to, value);
+        self.order = keys;
     }
     pub fn collect(&mut self, from: &str, target: &str) {
         if from.is_empty() || target.is_empty() || from == target {
@@ -237,6 +265,7 @@ mod tests {
         assert!(v[1].windows.is_empty());
         assert_eq!(v[2].windows, [1, 3]);
         assert!(!v[2].pinned);
+        assert_ne!(v[3].key(), v[4].key());
     }
     #[test]
     fn order_groups_and_badges() {
@@ -250,7 +279,7 @@ mod tests {
             v.iter().map(Item::key).collect::<Vec<_>>(),
             ["a", "a|2", "b", "c"]
         );
-        o.reorder(&v, 3, 0);
+        o.reorder(o.keys(&v, false), 3, 0);
         let v = o.arrange(raw.clone());
         assert_eq!(v[0].path, "c");
         assert_eq!(v[2].windows, [2]);
@@ -268,6 +297,20 @@ mod tests {
         assert_eq!(badge("[17] Messenger"), Some("17"));
         assert_eq!(badge("(0) Open"), None);
         assert_eq!(badge("Document (2)"), None);
+    }
+    #[test]
+    fn move_start_and_pin_between_apps() {
+        let mut o = Options::default();
+        let items = group([("a", "a"), ("b", "b")], ["c"]);
+        o.reorder(o.keys(&items, true), 0, 2);
+        assert_eq!(o.keys(&items, true), ["a", "b", START, "c"]);
+        o.reorder(o.keys(&items, true), 3, 1);
+        let v = o.arrange(items);
+        assert_eq!(o.keys(&v, true), ["a", "c", "b", START]);
+        assert_eq!(o.keys(&v, false), ["a", "c", "b"]);
+        assert_eq!(o.keys(&v[..1], true), ["a", START]);
+        o.reorder(o.keys(&v, true), 3, 2);
+        assert_eq!(o.keys(&v[1..], true), ["c", START, "b"]);
     }
     #[test]
     fn recent_today_only() {
