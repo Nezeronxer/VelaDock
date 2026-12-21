@@ -140,7 +140,7 @@ impl Frame {
                     0
                 }
         };
-        let alpha = if dock.cfg.theme < 2 && !popup {
+        let alpha = if dock.cfg.theme == 1 && !popup {
             (dock.cfg.opacity as u32 * 255 / 100) as u8
         } else {
             255
@@ -184,7 +184,9 @@ impl Frame {
             } else {
                 mouse.y > y - 10
             };
-        let visible = popup || (!shell::fullscreen(self.bounds) && (!dock.cfg.autohide || near));
+        let visible = popup
+            || (!shell::fullscreen(self.bounds)
+                && (!dock.cfg.autohide || near || !dock.alarm.is_empty()));
         if visible != self.visible {
             self.window.set_visible(visible);
             self.visible = visible;
@@ -244,12 +246,15 @@ impl ApplicationHandler for Runner {
             let changed = f.dock.tick();
             f.layout();
             let busy = f.ctx.is_using_pointer() || !f.dock.page.is_empty();
-            if f.visible && (changed || busy) {
+            let glass = f.dock.cfg.theme == 0 && f.visible && !busy;
+            if f.visible && (changed || busy || glass) {
                 f.window.request_redraw();
             }
             f.next = Instant::now()
                 + Duration::from_millis(if busy {
                     32
+                } else if glass {
+                    f.dock.glass.interval()
                 } else if f.dock.cfg.autohide {
                     100
                 } else {

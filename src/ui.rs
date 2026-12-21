@@ -12,6 +12,8 @@ use veladock::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
 pub struct Dock {
+    pub glass: crate::screen::Glass,
+    capture: Option<bool>,
     hover: Option<(HWND, Instant)>,
     previews: Vec<(HWND, Rect, shell::Thumbnail)>,
     preview_time: Instant,
@@ -33,7 +35,8 @@ pub struct Dock {
     now: u64,
     last_save: u64,
     saved: Vec<u8>,
-    alarm: String,
+    pub alarm: String,
+    alarm_until: u64,
     watch: Timer,
     timer: Timer,
     pomo: Timer,
@@ -58,6 +61,8 @@ pub struct Dock {
 impl Dock {
     pub fn new(cfg: Settings, hwnd: HWND) -> Self {
         let mut d = Self {
+            glass: Default::default(),
+            capture: None,
             hover: None,
             previews: vec![],
             preview_time: Instant::now(),
@@ -80,6 +85,7 @@ impl Dock {
             last_save: 0,
             saved: vec![],
             alarm: String::new(),
+            alarm_until: 0,
             watch: Timer::default(),
             timer: Timer::default(),
             pomo: Timer::default(),
@@ -102,7 +108,14 @@ impl Dock {
             offset: 0.,
         };
         d.refresh();
+        d.apply_taskbar();
         d
+    }
+    fn apply_taskbar(&mut self) {
+        if let Err(e) = self.taskbar.apply(self.cfg.mode) {
+            self.cfg.mode = 0;
+            self.err = e.to_string();
+        }
     }
     pub fn pin(&mut self, path: String) {
         if !self.cfg.pins.contains(&path) && !self.pins.contains(&path) {
@@ -167,6 +180,9 @@ impl Dock {
             return false;
         }
         self.now = now;
+        if now >= self.alarm_until {
+            self.alarm.clear();
+        }
         while let Ok(m) = self.rx.try_recv() {
             self.m = m
         }
@@ -210,6 +226,7 @@ impl Dock {
     }
     fn alert(&mut self, label: &str) {
         self.alarm = label.into();
+        self.alarm_until = self.now + 10;
         if self.cfg.default_alert {
             std::thread::spawn(|| unsafe {
                 let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
@@ -231,8 +248,8 @@ impl Dock {
             }
             "CPU" | "RAM" | "Battery" | "Battery Ring" | "Battery Gauge" | "Battery Core"
             | "Day Number" | "Analog Minimal" | "Now Playing Mini" | "Recycle Bin" | "Language"
-            | "Tray" | "Keyboard" | "Notifications" | "Show Desktop" | "Screenshot Capture"
-            | "Theme Toggle" | "Do Not Disturb" => 1.,
+            | "Tray" | "Keyboard" | "Notifications" | "Show Desktop" | "Theme Toggle"
+            | "Do Not Disturb" => 1.,
             "Now Playing" | "7 Days" | "Hourly" | "Today & Forecast" => 4.2,
             "Clock" if self.cfg.seconds || self.cfg.use12 => 2.55,
             "Clock" | "Date" | "Flip Clock" | "World Time" | "Weather" | "Timer" | "Stopwatch"
@@ -249,7 +266,7 @@ impl Dock {
             .map(|w| self.tile_width(w) + 4.)
             .sum::<f32>()
             + 44.)
-            .max(130.)
+            .max(if self.alarm.is_empty() { 130. } else { 280. })
     }
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
@@ -264,9 +281,9 @@ impl Dock {
             "widgets" => 640.,
             "menu" => {
                 if self.context.is_empty() {
-                    169.
+                    198.
                 } else {
-                    245.
+                    271.
                 }
             }
             "settings" => 505.,
@@ -304,6 +321,12 @@ impl Dock {
     }
 
     pub fn ui(&mut self, ctx: &Context) {
+        if let Some(window) = self.capture.take() {
+            match crate::screen::capture(ctx, self.hwnd, self.bounds, window.then_some(self.last)) {
+                Ok(_) => self.alert("Снимок сохранён"),
+                Err(e) => self.alert(&short(&e, 26)),
+            }
+        }
         if self.page != "preview" {
             self.previews.clear();
         }
@@ -321,10 +344,7 @@ impl Dock {
             self.alarm.clear();
             self.save();
         }
-        if let Err(e) = self.taskbar.apply(self.cfg.mode) {
-            self.cfg.mode = 0;
-            self.err = e.to_string();
-        }
+        self.apply_taskbar();
         let bg = [
             rgb(26, 38, 52),
             rgb(60, 75, 98),
@@ -336,6 +356,13 @@ impl Dock {
             .frame(Frame::NONE.fill(bg))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
+                self.glass.render(
+                    ui,
+                    self.hwnd,
+                    r,
+                    self.cfg.theme == 0 && self.page.is_empty(),
+                    self.cfg.opacity,
+                );
                 let h = self.height().min(r.height());
                 let bar = Rect::from_min_size(
                     pos2(
@@ -402,8 +429,9 @@ impl Dock {
                         });
                     }
                 }
-                self.bar(ui, bar);
-                if !self.alarm.is_empty() {
+                if self.alarm.is_empty() {
+                    self.bar(ui, bar);
+                } else {
                     let a = Rect::from_center_size(bar.center(), vec2(260., h - 6.));
                     ui.painter().rect_filled(a, 12, rgb(31, 111, 230));
                     text(
@@ -413,7 +441,7 @@ impl Dock {
                         17.,
                         Color32::WHITE,
                     );
-                    if ctx.input(|i| i.pointer.any_click()) {
+                    if ui.interact(bar, Id::new("alert"), Sense::click()).clicked() {
                         self.alarm.clear()
                     }
                 }
@@ -628,9 +656,14 @@ impl Dock {
                 shell::open("taskmgr.exe");
             }
             "Tray" => shell::shortcut(&[VK_LWIN, VK_B]),
-            "Notifications" => {
-                shell::shortcut(&[VK_LWIN, if shell::win11() { VK_N } else { VK_A }])
-            }
+            "Notifications" => shell::shortcut(&[
+                VK_LWIN,
+                if shell::windows_build() >= 22000 {
+                    VK_N
+                } else {
+                    VK_A
+                },
+            ]),
             "Show Desktop" => shell::shortcut(&[VK_LWIN, VK_D]),
             "Language" => shell::shortcut(&[VK_LWIN, VK_SPACE]),
             "Keyboard" => {
@@ -645,12 +678,14 @@ impl Dock {
                 }
             }
             "Screenshot Capture" => {
-                if portion > 0.68 {
-                    shell::open("shell:Screenshots");
-                } else if portion < 0.33 {
-                    shell::shortcut(&[VK_LWIN, VK_SNAPSHOT])
-                } else {
-                    shell::shortcut(&[VK_LWIN, VK_SHIFT, VK_S])
+                self.page.clear();
+                match (portion * 4.) as usize {
+                    0 => self.capture = Some(false),
+                    1 => self.capture = Some(true),
+                    2 => shell::shortcut(&[VK_LWIN, VK_SHIFT, VK_S]),
+                    _ => {
+                        shell::open(&crate::screen::folder().to_string_lossy());
+                    }
                 }
             }
             "Quick Toggles" => {
@@ -1382,7 +1417,7 @@ impl Dock {
             ),
             "Search" => label("Поиск", "Сеть или папка"),
             "Commands" => label("Команды", ">_   Запуск"),
-            "Screenshot Capture" => symbol("▣     ⌗     ▤"),
+            "Screenshot Capture" => symbol("▣    ▤    +    …"),
             "Tray" => symbol("⌃"),
             "Language" => symbol(&shell::language(self.last)),
             "Theme Toggle" => symbol("◐"),

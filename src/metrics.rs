@@ -159,8 +159,8 @@ pub fn sample() -> Receiver<Metrics> {
             net.refresh(true);
             let dt = t.elapsed().as_secs_f32().max(0.1);
             t = Instant::now();
-            m.down = net.iter().map(|(_, d)| d.received()).sum::<u64>() as f32 / dt;
-            m.up = net.iter().map(|(_, d)| d.transmitted()).sum::<u64>() as f32 / dt;
+            m.down = net.values().map(|d| d.received()).sum::<u64>() as f32 / dt;
+            m.up = net.values().map(|d| d.transmitted()).sum::<u64>() as f32 / dt;
             for (v, n) in [(&mut m.history, m.cpu), (&mut m.incoming, m.down)] {
                 v.push(n);
                 if v.len() > 60 {

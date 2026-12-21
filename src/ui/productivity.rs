@@ -230,7 +230,7 @@ impl Dock {
                             ""
                         };
                         u.selectable_value(&mut self.selected, d, format!("{i:02}{mark}"));
-                        if (pad + i) % 7 == 0 {
+                        if (pad + i).is_multiple_of(7) {
                             u.end_row();
                         }
                     }

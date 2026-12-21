@@ -214,17 +214,16 @@ pub fn watchdog(args: &[String]) {
     if state > 3 {
         return;
     }
-    unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
-            return;
-        };
-        if WaitForSingleObject(p, INFINITE) == WAIT_OBJECT_0
-            && home().join(format!("guard-{pid}")).exists()
-        {
-            restore(state, shown == "true");
-            let _ = fs::remove_file(home().join(format!("guard-{pid}")));
+    let marker = home().join(format!("guard-{pid}"));
+    if let Ok(p) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        unsafe {
+            WaitForSingleObject(p, INFINITE);
+            let _ = CloseHandle(p);
         }
-        let _ = CloseHandle(p);
+    }
+    if marker.exists() {
+        restore(state, shown == "true");
+        let _ = fs::remove_file(marker);
     }
 }
 pub struct Taskbar {
@@ -232,6 +231,7 @@ pub struct Taskbar {
     visible: bool,
     mode: usize,
     marker: PathBuf,
+    guard: Option<std::process::Child>,
 }
 impl Taskbar {
     pub fn new() -> Self {
@@ -242,6 +242,7 @@ impl Taskbar {
                 .any(|h| unsafe { IsWindowVisible(*h).as_bool() }),
             mode: 0,
             marker: home().join(format!("guard-{}", std::process::id())),
+            guard: None,
         }
     }
     pub fn apply(&mut self, mode: usize) -> std::io::Result<()> {
@@ -256,21 +257,28 @@ impl Taskbar {
             let _ = fs::remove_file(&self.marker);
             return Ok(());
         }
-        if !self.marker.exists() {
+        if self.mode == 0 {
             fs::create_dir_all(home())?;
             fs::write(&self.marker, b"restore")?;
-            if let Err(e) = Command::new(env::current_exe()?)
-                .arg("--guard")
-                .args([
-                    std::process::id().to_string(),
-                    self.state.to_string(),
-                    self.visible.to_string(),
-                ])
-                .spawn()
-            {
-                let _ = fs::remove_file(&self.marker);
-                return Err(e);
-            }
+        }
+        if self
+            .guard
+            .as_mut()
+            .is_none_or(|g| !matches!(g.try_wait(), Ok(None)))
+        {
+            self.guard = Some(
+                Command::new(env::current_exe()?)
+                    .arg("--guard")
+                    .args([
+                        std::process::id().to_string(),
+                        self.state.to_string(),
+                        self.visible.to_string(),
+                    ])
+                    .spawn()
+                    .inspect_err(|_| {
+                        let _ = fs::remove_file(&self.marker);
+                    })?,
+            );
         }
         appbar(ABM_SETSTATE, self.state | ABS_AUTOHIDE);
         self.mode = mode;
@@ -425,7 +433,7 @@ pub fn icon(path: &str) -> Option<egui::ColorImage> {
         let _ = DeleteDC(dc);
         let _ = DeleteObject(bitmap.into());
         let _ = DestroyIcon(icon);
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2)
         }
         ok.then(|| egui::ColorImage::from_rgba_premultiplied([32, 32], &rgba))
@@ -513,13 +521,16 @@ pub fn theme() -> std::io::Result<()> {
     }
     Ok(())
 }
-pub fn win11() -> bool {
-    RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
-        .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .is_some_and(|n| n >= 22000)
+pub fn windows_build() -> u32 {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+            .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or_default()
+    })
 }
 
 #[derive(Default)]

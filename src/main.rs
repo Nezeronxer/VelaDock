@@ -8,6 +8,8 @@ mod metrics;
 #[cfg(windows)]
 mod net;
 #[cfg(windows)]
+mod screen;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod ui;
