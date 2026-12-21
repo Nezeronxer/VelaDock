@@ -7,7 +7,7 @@ use egui::*;
 use std::{collections::HashMap, path::Path, sync::mpsc::Receiver, time::Instant};
 use veladock::{
     GROUPS, Settings, THEMES,
-    timer::{Timer, duration},
+    timer::{Cycle, Timer, duration, stopwatch},
 };
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
@@ -48,12 +48,13 @@ pub struct Dock {
     watch: Timer,
     timer: Timer,
     pomo: Timer,
-    resting: bool,
+    cycle: Cycle,
     group: usize,
     filter: String,
     edit: String,
     query: String,
     selected: NaiveDate,
+    weekly: bool,
     event_time: [u32; 2],
     calendar_service: usize,
     err: String,
@@ -115,12 +116,13 @@ impl Dock {
             watch: Timer::default(),
             timer: Timer::default(),
             pomo: Timer::default(),
-            resting: false,
+            cycle: Cycle::default(),
             group: 0,
             filter: String::new(),
             edit: String::new(),
             query: String::new(),
             selected: Local::now().date_naive(),
+            weekly: false,
             event_time: [12, 0],
             calendar_service: 0,
             err: String::new(),
@@ -246,11 +248,19 @@ impl Dock {
         }
         self.last_save = self.now;
     }
-    fn phase(&self) -> u64 {
-        if self.resting {
-            self.cfg.rest * 60
-        } else {
-            self.cfg.focus * 60
+    fn millis(&self) -> u64 {
+        self.since.elapsed().as_millis() as u64
+    }
+    fn advance(&mut self) {
+        self.cycle.next_phase();
+        self.pomo.reset();
+        self.pomo.toggle(self.millis());
+    }
+    fn clock_action(&mut self, id: &str) {
+        match id {
+            "Pomodoro" => self.advance(),
+            "Timer" => self.timer.reset(),
+            _ => self.watch.lap(self.millis()),
         }
     }
     pub fn tick(&mut self) -> bool {
@@ -260,8 +270,40 @@ impl Dock {
         }
         let now = self.since.elapsed().as_secs();
         let dt = now - self.now;
+        let ms = self.millis();
+        let mut elapsed = false;
+        if self.timer.running() && self.timer.remaining_seconds(ms, self.cfg.timer) == 0 {
+            self.timer.reset();
+            self.alert("Таймер завершён");
+            elapsed = true;
+        }
+        if self.pomo.running()
+            && self
+                .pomo
+                .remaining_seconds(ms, self.cycle.seconds(&self.cfg))
+                == 0
+        {
+            if !self.cycle.resting() {
+                let day = self
+                    .cfg
+                    .days
+                    .entry(Local::now().date_naive().to_string())
+                    .or_default();
+                day.rounds = day.rounds.saturating_add(1);
+                let stamp = Local::now();
+                day.rounds_at
+                    .push((stamp.hour() * 60 + stamp.minute()) as u16);
+            }
+            self.advance();
+            self.alert(if self.cycle.resting() {
+                "Время отдохнуть"
+            } else {
+                "Начало фокуса"
+            });
+            elapsed = true;
+        }
         if dt == 0 {
-            return false;
+            return elapsed;
         }
         self.now = now;
         if now >= self.alarm_until {
@@ -292,23 +334,6 @@ impl Dock {
                 self.cfg.days.pop_first();
             }
         }
-        if self.timer.running() && self.timer.elapsed(now) >= self.cfg.timer {
-            self.timer.reset();
-            self.alert("Таймер завершён");
-        }
-        if self.pomo.running() && self.pomo.elapsed(now) >= self.phase() {
-            if !self.resting {
-                self.cfg.days.entry(date).or_default().rounds += 1
-            }
-            self.resting = !self.resting;
-            self.pomo.reset();
-            self.pomo.toggle(now);
-            self.alert(if self.resting {
-                "Время отдохнуть"
-            } else {
-                "Начало фокуса"
-            });
-        }
         if self.now - self.last_save >= if self.page.is_empty() { 15 } else { 2 } {
             self.save()
         }
@@ -316,7 +341,7 @@ impl Dock {
     }
     fn alert(&mut self, label: &str) {
         self.alarm = label.into();
-        self.alarm_until = self.now + 10;
+        self.alarm_until = self.now + 4;
         if self.cfg.default_alert {
             std::thread::spawn(|| unsafe {
                 let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
@@ -346,9 +371,10 @@ impl Dock {
                 }
             }
             "Now Playing" | "7 Days" | "Hourly" | "Today & Forecast" => 4.2,
+            "Day Timeline" => 5.2,
             "Clock" if self.cfg.seconds || self.cfg.use12 => 2.55,
-            "Clock" | "Date" | "Flip Clock" | "World Time" | "Weather" | "Timer" | "Stopwatch"
-            | "Microphone" => 1.95,
+            "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
+            "Clock" | "Date" | "Flip Clock" | "World Time" | "Weather" | "Microphone" => 1.95,
             _ => 2.8,
         };
         ratio * h
@@ -361,7 +387,8 @@ impl Dock {
             .map(|w| self.tile_width(w) + 4.)
             .sum::<f32>()
             + 44.)
-            .max(if self.alarm.is_empty() { 130. } else { 280. })
+            .max(130.)
+            + if self.alarm.is_empty() { 0. } else { 215. }
     }
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
@@ -384,7 +411,8 @@ impl Dock {
                 }
             }
             "settings" => 505.,
-            "Calendar" | "Date" | "7 Days" | "Day Number" => 500.,
+            "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
+            | "Todos" | "Notes" => 500.,
             "preview" => 185.,
             _ => 350.,
         }
@@ -575,16 +603,17 @@ impl Dock {
                 if self.alarm.is_empty() {
                     self.bar(ui, bar);
                 } else {
-                    let a = Rect::from_center_size(bar.center(), vec2(260., h - 6.));
+                    let a = Rect::from_min_size(bar.min + vec2(4., 3.), vec2(207., h - 6.));
+                    self.bar(ui, Rect::from_min_max(bar.min + vec2(215., 0.), bar.max));
                     ui.painter().rect_filled(a, 12, rgb(31, 111, 230));
                     text(
                         ui,
                         a.center(),
-                        &format!("{}     ×", self.alarm),
-                        17.,
+                        &format!("{}   ×", short(&self.alarm, 23)),
+                        14.,
                         Color32::WHITE,
                     );
-                    if ui.interact(bar, Id::new("alert"), Sense::click()).clicked() {
+                    if ui.interact(a, Id::new("alert"), Sense::click()).clicked() {
                         self.alarm.clear()
                     }
                 }
@@ -611,12 +640,13 @@ impl Dock {
         let mut sub = ui.new_child(UiBuilder::new().max_rect(area));
         sub.set_clip_rect(area);
         let ui = &mut sub;
-        let overflow = (self.width() - r.width()).max(0.);
+        let content = self.width() - if self.alarm.is_empty() { 0. } else { 215. };
+        let overflow = (content - r.width()).max(0.);
         if ui.rect_contains_pointer(area) {
             self.offset -= ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x)
         }
         self.offset = self.offset.clamp(0., overflow);
-        let mut x = area.left() + 5. - self.offset + (r.width() - self.width()).max(0.) / 2.;
+        let mut x = area.left() + 5. - self.offset + (r.width() - content).max(0.) / 2.;
         let mut dest = self.cfg.layout.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         for (index, id) in self.cfg.layout.clone().iter().enumerate() {
@@ -816,10 +846,25 @@ impl Dock {
                     VK_MEDIA_PLAY_PAUSE
                 }])
             }
-            "Timer" | "Stopwatch" | "Pomodoro" if portion > 0.68 => self.toggle(id),
-            "Todos" if portion < 0.25 => {
-                if let Some(t) = self.cfg.todos.iter_mut().find(|t| !t.0) {
-                    t.0 = true
+            "Timer" | "Stopwatch" | "Pomodoro" => {
+                let dx = (r.right() - p.x) / r.height();
+                if dx < 0.83 {
+                    self.toggle(id);
+                } else if dx < 1.37 && self.secondary_clock(id) {
+                    self.clock_action(id);
+                } else {
+                    self.go(id);
+                }
+            }
+            "Todos" if portion < 0.4 => {
+                let index = usize::from(
+                    portion > 0.24
+                        && p.y > r.center().y
+                        && self.cfg.todos.iter().filter(|t| !t.0).nth(1).is_some(),
+                );
+                if let Some(t) = self.cfg.todos.iter_mut().filter(|t| !t.0).nth(index) {
+                    t.0 = true;
+                    self.save();
                 } else {
                     self.go(id)
                 }
@@ -880,11 +925,19 @@ impl Dock {
             _ => self.go(id),
         }
     }
-    fn toggle(&mut self, id: &str) {
+    fn secondary_clock(&self, id: &str) -> bool {
         match id {
-            "Timer" => self.timer.toggle(self.now),
-            "Pomodoro" => self.pomo.toggle(self.now),
-            _ => self.watch.toggle(self.now),
+            "Pomodoro" => true,
+            "Timer" => self.timer.running() || self.timer.elapsed(self.millis()) > 0,
+            _ => self.watch.running(),
+        }
+    }
+    fn toggle(&mut self, id: &str) {
+        let ms = self.millis();
+        match id {
+            "Timer" => self.timer.toggle(ms),
+            "Pomodoro" => self.pomo.toggle(ms),
+            _ => self.watch.toggle(ms),
         }
     }
     fn menu(&mut self, ui: &mut Ui) {
@@ -1189,7 +1242,7 @@ impl Dock {
             Color32::from_white_alpha(18)
         };
         let accent = match id {
-            "Pomodoro" if self.resting => GREEN,
+            "Pomodoro" if self.cycle.resting() => GREEN,
             "Pomodoro" => RED,
             "Stopwatch" => rgb(239, 144, 19),
             _ => BLUE,
@@ -1501,26 +1554,80 @@ impl Dock {
                 }
             }
             "Timer" | "Stopwatch" | "Pomodoro" => {
-                let (timer, title, sec) = match id {
+                let ms = self.millis();
+                let (timer, title, reading) = match id {
                     "Timer" => (
                         &self.timer,
-                        "Таймер",
-                        self.timer.remaining(self.now, self.cfg.timer),
+                        "Таймер".to_owned(),
+                        duration(self.timer.remaining_seconds(ms, self.cfg.timer)),
                     ),
-                    "Stopwatch" => (&self.watch, "Секундомер", self.watch.elapsed(self.now)),
+                    "Stopwatch" => {
+                        if self.watch.running() {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(45));
+                        }
+                        (
+                            &self.watch,
+                            format!("Круг {}", self.watch.laps.len() + 1),
+                            stopwatch(self.watch.elapsed(ms)),
+                        )
+                    }
                     _ => (
                         &self.pomo,
-                        if self.resting {
-                            "Перерыв"
-                        } else {
-                            "Фокус"
-                        },
-                        self.pomo.remaining(self.now, self.phase()),
+                        format!(
+                            "{}  {}/4",
+                            if self.cycle.resting() {
+                                "Отдых"
+                            } else {
+                                "Фокус"
+                            },
+                            self.cycle.index()
+                        ),
+                        duration(
+                            self.pomo
+                                .remaining_seconds(ms, self.cycle.seconds(&self.cfg)),
+                        ),
                     ),
                 };
-                label(title, &duration(sec));
+                let x = r.left() + 10. * s;
+                p.text(
+                    pos2(x, c.y - 11. * s),
+                    Align2::LEFT_CENTER,
+                    title,
+                    FontId::proportional(11. * s),
+                    accent,
+                );
+                let size = if reading.len() > 8 {
+                    12.
+                } else if reading.len() > 5 {
+                    16.
+                } else {
+                    22.
+                };
+                p.text(
+                    pos2(x, c.y + 8. * s),
+                    Align2::LEFT_CENTER,
+                    reading,
+                    FontId::proportional(size * s),
+                    fg,
+                );
                 let a = pos2(r.right() - 0.42 * h, c.y);
-                p.circle_filled(a, 0.31 * h, accent);
+                if self.secondary_clock(id) {
+                    let b = pos2(r.right() - 1.08 * h, c.y);
+                    p.circle_filled(b, 0.24 * h, tint);
+                    text(
+                        ui,
+                        b,
+                        match id {
+                            "Timer" => "↻",
+                            "Stopwatch" => "⚑",
+                            _ => "▶│",
+                        },
+                        12. * s,
+                        fg,
+                    );
+                }
+                p.circle_filled(a, 0.32 * h, accent);
                 text(
                     ui,
                     a,
@@ -1530,15 +1637,54 @@ impl Dock {
                 );
             }
             "Todos" => {
-                let done = self.cfg.todos.iter().filter(|x| x.0).count();
-                label(
-                    &format!("✓   {done} / {}", self.cfg.todos.len()),
-                    self.cfg
-                        .todos
-                        .iter()
-                        .find(|x| !x.0)
-                        .map_or("Задачи", |t| &t.1),
+                let left = self.cfg.todos.iter().filter(|t| !t.0).count();
+                let total = self.cfg.todos.len();
+                let a = pos2(r.left() + h * 0.46, c.y);
+                let color = if total > 0 && left == 0 { GREEN } else { BLUE };
+                arc(ui, a, h * 0.3, 1., sub.gamma_multiply(0.20));
+                if total != 0 {
+                    arc(ui, a, h * 0.3, (total - left) as f32 / total as f32, color);
+                }
+                text(
+                    ui,
+                    a,
+                    &if left == 0 && total > 0 {
+                        "✓".into()
+                    } else {
+                        left.to_string()
+                    },
+                    14. * s,
+                    if left == 0 { color } else { fg },
                 );
+                let x = r.left() + h * 0.95;
+                if left == 0 {
+                    p.text(
+                        pos2(x, c.y),
+                        Align2::LEFT_CENTER,
+                        if total == 0 {
+                            "+ Новая задача"
+                        } else {
+                            "Всё готово"
+                        },
+                        FontId::proportional(13. * s),
+                        fg,
+                    );
+                }
+                for (i, t) in self.cfg.todos.iter().filter(|t| !t.0).take(2).enumerate() {
+                    let y = if left == 1 {
+                        c.y
+                    } else {
+                        c.y + (i as f32 - 0.5) * h * 0.40
+                    };
+                    p.circle_stroke(pos2(x, y), 4.5 * s, Stroke::new(1_f32, sub));
+                    p.text(
+                        pos2(x + 10. * s, y),
+                        Align2::LEFT_CENTER,
+                        short(&t.1, 15),
+                        FontId::proportional(12. * s),
+                        fg,
+                    );
+                }
             }
             "Notes" => label(
                 "Заметки",
@@ -1560,7 +1706,34 @@ impl Dock {
                     label(&date, "Нет событий")
                 }
             }
-            "Screen Time" | "Day Timeline" => {
+            "Day Timeline" => {
+                let n = day.map_or(0, |d| d.total());
+                p.text(
+                    pos2(r.left() + 8. * s, r.top() + 10. * s),
+                    Align2::LEFT_CENTER,
+                    now.format("%d.%m").to_string(),
+                    FontId::proportional(11. * s),
+                    fg,
+                );
+                p.text(
+                    pos2(r.right() - 8. * s, r.top() + 10. * s),
+                    Align2::RIGHT_CENTER,
+                    format!(
+                        "{} ч {} м   •   Фокус × {}",
+                        n / 3600,
+                        n / 60 % 60,
+                        day.map_or(0, |d| d.rounds)
+                    ),
+                    FontId::proportional(11. * s),
+                    sub,
+                );
+                self.timeline(
+                    ui,
+                    Rect::from_min_max(r.min + vec2(8. * s, 20. * s), r.max - vec2(8. * s, 4. * s)),
+                    now.date_naive(),
+                );
+            }
+            "Screen Time" => {
                 let total = day.map_or(0, |d| d.total());
                 label(
                     "Экранное время",
@@ -1569,7 +1742,7 @@ impl Dock {
                 if let Some(d) = day {
                     let a =
                         Rect::from_min_max(pos2(r.right() - 48. * s, c.y), r.max - vec2(6., 6.));
-                    chart(ui, a, &d.hours.map(|n| n as f32), BLUE);
+                    productivity::bars(ui, a, &d.hours.map(u64::from), BLUE);
                 }
             }
             "Clock" => label(&date, &time),

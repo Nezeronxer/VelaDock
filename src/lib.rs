@@ -166,10 +166,27 @@ pub fn known(name: &str) -> bool {
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[serde(default)]
 pub struct Day {
     pub hours: [u32; 24],
     pub apps: BTreeMap<String, u32>,
     pub rounds: u32,
+    pub rounds_at: Vec<u16>,
+    pub categories: [[u16; 24]; 5],
+}
+pub const CATEGORIES: [&str; 5] = ["Работа", "Браузер", "Связь", "Медиа", "Другое"];
+fn category(app: &str) -> usize {
+    match app.to_ascii_lowercase().trim_end_matches(".exe") {
+        "code" | "devenv" | "idea64" | "rustrover64" | "notepad" | "notepad++" | "excel"
+        | "winword" | "powerpnt" | "soffice.bin" | "windowsterminal" | "cmd" | "powershell"
+        | "obsidian" => 0,
+        "chrome" | "firefox" | "msedge" | "opera" | "brave" | "vivaldi" | "browser" => 1,
+        "slack" | "teams" | "ms-teams" | "whatsapp" | "telegram" | "zoom" | "discord"
+        | "outlook" | "thunderbird" => 2,
+        "spotify" | "vlc" | "mpv" | "wmplayer" | "music.ui" | "video.ui" | "obs64"
+        | "photoshop" | "premiere pro" | "resolve" => 3,
+        _ => 4,
+    }
 }
 impl Day {
     pub fn total(&self) -> u64 {
@@ -180,6 +197,8 @@ impl Day {
             return;
         }
         self.hours[hour] = self.hours[hour].saturating_add(seconds);
+        let slot = &mut self.categories[category(app)][hour];
+        *slot = slot.saturating_add(seconds as u16);
         let n = self.apps.entry(app.to_owned()).or_default();
         *n = n.saturating_add(seconds);
     }
@@ -213,6 +232,7 @@ pub struct Settings {
     pub timer: u64,
     pub focus: u64,
     pub rest: u64,
+    pub long_rest: u64,
     pub pins: Vec<String>,
     pub hidden_pins: Vec<String>,
     pub recent: Vec<(String, i64)>,
@@ -272,6 +292,7 @@ impl Default for Settings {
             timer: 60,
             focus: 25,
             rest: 5,
+            long_rest: 15,
             pins: vec![],
             hidden_pins: vec![],
             recent: vec![],
@@ -294,6 +315,24 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn week(&self, date: NaiveDate) -> ([u64; 7], BTreeMap<&str, u64>, u64) {
+        let monday =
+            date - chrono::Duration::days(i64::from(date.weekday().num_days_from_monday()));
+        let mut apps = BTreeMap::new();
+        let mut rounds = 0;
+        let days = std::array::from_fn(|i| {
+            let day = monday + chrono::Duration::days(i as i64);
+            let Some(d) = self.days.get(&day.to_string()) else {
+                return 0;
+            };
+            rounds += u64::from(d.rounds);
+            for (app, sec) in &d.apps {
+                *apps.entry(app.as_str()).or_default() += u64::from(*sec);
+            }
+            d.total()
+        });
+        (days, apps, rounds)
+    }
     pub fn load(path: &Path) -> io::Result<Self> {
         let data = match fs::read(path) {
             Ok(x) => x,
@@ -309,6 +348,7 @@ impl Settings {
         s.timer = s.timer.clamp(1, 86400);
         s.focus = s.focus.clamp(1, 180);
         s.rest = s.rest.clamp(1, 60);
+        s.long_rest = s.long_rest.clamp(1, 90);
         for z in &mut s.zones {
             *z = (*z).clamp(-720, 840)
         }
@@ -423,6 +463,24 @@ mod tests {
         assert!(full_screen(b, b));
         assert!(!full_screen(b, [0, 0, 1920, 1080]));
         assert!(!full_screen(b, [-1920, 0, 0, 1040]));
+    }
+    #[test]
+    fn week_and_legacy_day() {
+        let mut cfg = Settings::default();
+        for date in ["2026-12-20", "2026-12-21", "2026-12-27", "2026-12-28"] {
+            let d = cfg.days.entry(date.into()).or_default();
+            d.track(10, "Code.exe", 3);
+            d.track(11, "Firefox.exe", 2);
+            d.rounds = 1;
+            assert_eq!(d.categories[0][10], 3);
+            assert_eq!(d.categories[1][11], 2);
+        }
+        let (days, apps, rounds) = cfg.week("2026-12-22".parse().unwrap());
+        assert_eq!(days, [5, 0, 0, 0, 0, 0, 5]);
+        assert_eq!(apps["Code.exe"], 6);
+        assert_eq!(rounds, 2);
+        let old: Day = serde_json::from_str(r#"{"rounds":4}"#).unwrap();
+        assert_eq!(old.categories[0][0], 0);
     }
     #[test]
     fn idle_gap() {

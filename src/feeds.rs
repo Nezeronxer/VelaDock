@@ -9,6 +9,8 @@ pub struct Card {
     pub rows: Vec<String>,
     #[serde(skip)]
     pub events: crate::agenda::Events,
+    #[serde(skip)]
+    pub sun: Option<[u16; 2]>,
 }
 impl Card {
     pub fn new(title: &str, value: impl Into<String>) -> Self {
@@ -78,6 +80,14 @@ pub fn weather(city: &str, id: &str, v: &Value) -> Option<Card> {
         _ => "Дождь",
     };
     let mut c = Card::new(city, format!("{temp:.0}°  {condition}"));
+    let minutes = |v: &Value| {
+        let t = v.as_str()?.get(11..16)?;
+        let (h, m) = t.split_once(':')?;
+        Some(h.parse::<u16>().ok()?.min(23) * 60 + m.parse::<u16>().ok()?.min(59))
+    };
+    c.sun = minutes(&d["sunrise"][0])
+        .zip(minutes(&d["sunset"][0]))
+        .map(|(a, b)| [a, b]);
     for i in 0..4 {
         let hi = number(&d["temperature_2m_max"][i])?;
         let lo = number(&d["temperature_2m_min"][i])?;

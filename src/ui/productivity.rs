@@ -1,21 +1,235 @@
 use super::*;
+const COLORS: [Color32; 5] = [
+    BLUE,
+    GREEN,
+    rgb(154, 103, 235),
+    rgb(247, 157, 24),
+    rgb(135, 146, 155),
+];
+pub(super) fn bars(ui: &Ui, r: Rect, numbers: &[u64], tone: Color32) {
+    let scale = numbers.iter().max().copied().unwrap_or(1).max(1) as f32;
+    let w = r.width() / numbers.len() as f32;
+    let gap = (w * 0.16).min(5.);
+    let p = ui.painter();
+    for (i, n) in numbers.iter().enumerate() {
+        let x = r.left() + w * i as f32;
+        let bottom = r.bottom();
+        let a = Rect::from_min_max(
+            pos2(x + gap, bottom - r.height() * (*n as f32 / scale)),
+            pos2(x + w - gap, bottom),
+        );
+        if *n > 0 {
+            p.rect_filled(a, 2, tone);
+        } else {
+            p.hline(
+                a.x_range(),
+                bottom,
+                Stroke::new(1_f32, tone.gamma_multiply(0.3)),
+            );
+        }
+    }
+}
 impl Dock {
+    pub(super) fn timeline(&self, u: &Ui, r: Rect, date: NaiveDate) {
+        let painter = u.painter();
+        let w = r.width() / 24.;
+        let track = r.shrink2(vec2(0., r.height() * 0.2));
+        let day = self.cfg.days.get(&date.to_string());
+        let x = |minute: u16| r.left() + r.width() * minute.min(1440) as f32 / 1440.;
+        let muted = u.visuals().text_color().gamma_multiply(0.22);
+        for h in 0..24 {
+            let left = r.left() + w * h as f32;
+            let right = left + w - 1.;
+            painter.hline(left..=right, track.bottom(), Stroke::new(1_f32, muted));
+            if let Some(d) = day {
+                let mut y = track.bottom();
+                let max = d.hours.iter().max().copied().unwrap_or(0).max(1) as f32;
+                let mut b = d.hours[h];
+                for (i, color) in COLORS.iter().enumerate() {
+                    let n = b.min(u32::from(d.categories[i][h]));
+                    b -= n;
+                    let up = y - track.height() * n as f32 / max;
+                    if n > 0 {
+                        painter.rect_filled(
+                            Rect::from_min_max(pos2(left, up), pos2(right, y)),
+                            1,
+                            *color,
+                        );
+                    }
+                    y = up;
+                }
+                if b > 0 {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            pos2(left, y - track.height() * b as f32 / max),
+                            pos2(right, y),
+                        ),
+                        1,
+                        COLORS[4],
+                    );
+                }
+            }
+        }
+        if let Some(d) = day {
+            for m in &d.rounds_at {
+                painter.circle_filled(pos2(x(*m), r.bottom() - 2.), 2., RED);
+            }
+        }
+        for events in std::iter::once(&self.cfg.events)
+            .chain(self.feeds.values.get("Calendar").map(|v| &v.events))
+        {
+            if let Some(s) = events.get(&date.to_string()) {
+                for line in s.lines() {
+                    if let Some((clock, _)) = line.split_once(' ')
+                        && let Ok(t) = chrono::NaiveTime::parse_from_str(clock, "%H:%M")
+                    {
+                        painter.circle_filled(
+                            pos2(x((t.hour() * 60 + t.minute()) as u16), r.top() + 2.),
+                            2.5,
+                            COLORS[2],
+                        );
+                    }
+                }
+            }
+        }
+        if date == Local::now().date_naive() {
+            if let Some(times) = self.feeds.values.values().find_map(|c| c.sun) {
+                for m in times {
+                    painter.circle_filled(pos2(x(m), r.top() + 2.), 2.5, COLORS[3]);
+                }
+            }
+            let t = Local::now();
+            painter.vline(
+                x((t.hour() * 60 + t.minute()) as u16),
+                track.y_range(),
+                Stroke::new(1.5_f32, u.visuals().text_color()),
+            );
+        }
+    }
+    fn activity(&mut self, ui: &mut Ui, id: &str) {
+        ui.checkbox(&mut self.cfg.track, "Учитывать активное время");
+        let today = Local::now().date_naive();
+        let week = chrono::Duration::weeks(1);
+        ui.horizontal(|u| {
+            u.selectable_value(&mut self.weekly, false, "День");
+            u.selectable_value(&mut self.weekly, true, "Неделя");
+            if u.add_enabled(
+                self.selected > today - chrono::Duration::days(364),
+                Button::new("‹"),
+            )
+            .clicked()
+            {
+                self.selected = (self.selected - week).max(today - chrono::Duration::days(364));
+            }
+            if u.button("Сегодня").clicked() {
+                self.selected = today;
+            }
+            if u.add_enabled(self.selected < today, Button::new("›"))
+                .clicked()
+            {
+                self.selected = (self.selected + week).min(today);
+            }
+        });
+        let monday = self.selected
+            - chrono::Duration::days(i64::from(self.selected.weekday().num_days_from_monday()));
+        ui.horizontal_wrapped(|u| {
+            for i in 0..7 {
+                let date = monday + chrono::Duration::days(i);
+                if u.add_enabled(
+                    date <= today,
+                    Button::new(date.format("%d.%m").to_string())
+                        .selected(date == self.selected && !self.weekly),
+                )
+                .clicked()
+                {
+                    self.selected = date;
+                    self.weekly = false;
+                }
+            }
+        });
+        if !self.weekly && id == "Day Timeline" {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.), Sense::hover());
+            self.timeline(ui, r, self.selected);
+            ui.horizontal_wrapped(|u| {
+                for (color, label) in COLORS.into_iter().zip(veladock::CATEGORIES) {
+                    u.colored_label(color, label);
+                }
+            });
+            ui.small("Метки сверху — встречи, восход и закат при включённой погоде. Снизу — завершённые раунды.");
+        }
+        let (numbers, apps, rounds): (Vec<_>, _, _) = if self.weekly {
+            let (days, apps, n) = self.cfg.week(self.selected);
+            (days.to_vec(), apps, n)
+        } else if let Some(d) = self.cfg.days.get(&self.selected.to_string()) {
+            (
+                d.hours.map(u64::from).to_vec(),
+                d.apps
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), u64::from(*v)))
+                    .collect(),
+                u64::from(d.rounds),
+            )
+        } else {
+            ui.weak("За этот день данных нет.");
+            return;
+        };
+        let total = numbers.iter().sum::<u64>();
+        ui.strong(format!("{}   •   Фокус × {rounds}", duration(total)));
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
+        bars(ui, rect, &numbers, BLUE);
+        if let Some(p) = response.hover_pos() {
+            let i = (((p.x - rect.left()) / rect.width()) * numbers.len() as f32) as usize;
+            if let Some(n) = numbers.get(i) {
+                let key = if self.weekly {
+                    (monday + chrono::Duration::days(i as i64))
+                        .format("%d.%m")
+                        .to_string()
+                } else {
+                    format!("{i:02}:00")
+                };
+                response.on_hover_text(format!("{key}    {}", duration(*n)));
+            }
+        }
+        let mut apps: Vec<_> = apps.into_iter().collect();
+        apps.sort_by_key(|(_, s)| std::cmp::Reverse(*s));
+        for (app, n) in apps {
+            ui.horizontal(|u| {
+                u.monospace(duration(n));
+                u.add(
+                    ProgressBar::new(n as f32 / total.max(1) as f32)
+                        .desired_width(95.)
+                        .desired_height(6.),
+                );
+                u.label(app);
+            });
+        }
+    }
     pub(super) fn productivity(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Timer" | "Stopwatch" | "Pomodoro" => {
+                let ms = self.millis();
                 let (running, n) = match id {
                     "Timer" => (
                         self.timer.running(),
-                        self.timer.remaining(self.now, self.cfg.timer),
+                        self.timer.remaining_seconds(ms, self.cfg.timer),
                     ),
                     "Pomodoro" => (
                         self.pomo.running(),
-                        self.pomo.remaining(self.now, self.phase()),
+                        self.pomo
+                            .remaining_seconds(ms, self.cycle.seconds(&self.cfg)),
                     ),
-                    _ => (self.watch.running(), self.watch.elapsed(self.now)),
+                    _ => (self.watch.running(), self.watch.elapsed(ms)),
                 };
                 ui.vertical_centered(|u| {
-                    u.label(RichText::new(duration(n)).size(38.));
+                    u.label(
+                        RichText::new(if id == "Stopwatch" {
+                            stopwatch(n)
+                        } else {
+                            duration(n)
+                        })
+                        .size(38.),
+                    );
                 });
                 ui.horizontal(|u| {
                     if u.button(if running {
@@ -32,28 +246,35 @@ impl Dock {
                             "Timer" => self.timer.reset(),
                             "Pomodoro" => {
                                 self.pomo.reset();
-                                self.resting = false
+                                self.cycle = Cycle::default()
                             }
                             _ => self.watch.reset(),
                         }
                     }
-                    if id == "Stopwatch" && u.button("Круг").clicked() {
-                        self.watch.lap(self.now)
+                    if id == "Stopwatch" && u.add_enabled(running, Button::new("Круг")).clicked()
+                    {
+                        self.clock_action(id)
                     }
                     if id == "Pomodoro" && u.button("Пропустить").clicked() {
-                        self.resting = !self.resting;
-                        self.pomo.reset();
-                        self.pomo.toggle(self.now)
+                        self.advance()
                     }
                 });
                 if id == "Timer" {
-                    ui.horizontal_wrapped(|u| {
-                        for n in [1, 3, 5, 10, 15, 20, 30, 45, 60] {
-                            if u.selectable_label(self.cfg.timer == n * 60, format!("{n} мин"))
-                                .clicked()
+                    ui.add_space(10.);
+                    let w = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
+                    Grid::new("presets").num_columns(3).show(ui, |u| {
+                        for (idx, n) in [1, 3, 5, 10, 15, 20, 30, 45, 60].into_iter().enumerate() {
+                            if u.add_sized(
+                                [w, 32.],
+                                Button::new(format!("{n} мин")).selected(self.cfg.timer == n * 60),
+                            )
+                            .clicked()
                             {
                                 self.cfg.timer = n * 60;
                                 self.timer.reset()
+                            }
+                            if idx % 3 == 2 {
+                                u.end_row();
                             }
                         }
                     });
@@ -63,16 +284,29 @@ impl Dock {
                             .suffix(" секунд"),
                     );
                 } else if id == "Pomodoro" {
-                    ui.label(if self.resting {
-                        "Перерыв"
-                    } else {
-                        "Фокус"
-                    });
+                    ui.label(format!(
+                        "{}  {}/4",
+                        if self.cycle.resting() {
+                            "Перерыв"
+                        } else {
+                            "Фокус"
+                        },
+                        self.cycle.index()
+                    ));
                     ui.add(Slider::new(&mut self.cfg.focus, 1..=180).text("Фокус, мин"));
                     ui.add(Slider::new(&mut self.cfg.rest, 1..=60).text("Отдых, мин"));
+                    ui.add(
+                        Slider::new(&mut self.cfg.long_rest, 1..=90).text("После 4 раундов, мин"),
+                    );
                 } else {
                     for (i, lap) in self.watch.laps.iter().enumerate().rev() {
-                        ui.label(format!("Круг {}     {}", i + 1, duration(*lap)));
+                        let start = if i == 0 { 0 } else { self.watch.laps[i - 1] };
+                        ui.label(format!(
+                            "Круг {}     {}     всего {}",
+                            i + 1,
+                            stopwatch(*lap - start),
+                            stopwatch(*lap)
+                        ));
                     }
                 }
             }
@@ -139,43 +373,7 @@ impl Dock {
                 }
             }
             "Calendar" | "7 Days" | "Date" | "Day Number" => self.calendar(ui),
-            "Day Timeline" | "Screen Time" => {
-                ui.checkbox(&mut self.cfg.track, "Учитывать активное время");
-                ui.horizontal_wrapped(|u| {
-                    for offset in 0..7 {
-                        let d = Local::now().date_naive() - chrono::Duration::days(offset);
-                        u.selectable_value(&mut self.selected, d, d.format("%d.%m").to_string());
-                    }
-                });
-                if let Some(d) = self.cfg.days.get(&self.selected.to_string()) {
-                    ui.label(format!(
-                        "{}   •   Фокус × {}",
-                        duration(d.total()),
-                        d.rounds
-                    ));
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
-                    for (i, n) in d.hours.iter().enumerate() {
-                        let w = r.width() / 24.;
-                        let x = r.left() + w * i as f32;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                pos2(x, r.bottom() - r.height() * (*n as f32 / 3600.).min(1.)),
-                                pos2(x + w - 2., r.bottom()),
-                            ),
-                            2,
-                            BLUE,
-                        );
-                    }
-                    let mut apps: Vec<_> = d.apps.iter().collect();
-                    apps.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-                    for (app, n) in apps {
-                        ui.label(format!("{}    {}", duration(*n as u64), app));
-                    }
-                } else {
-                    ui.weak("За этот день данных нет.");
-                }
-            }
+            "Day Timeline" | "Screen Time" => self.activity(ui, id),
             _ => {
                 ui.checkbox(&mut self.cfg.use12, "12-часовой формат");
                 ui.checkbox(&mut self.cfg.seconds, "Секунды");
