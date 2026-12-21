@@ -21,6 +21,8 @@ pub struct Card {
     pub rates: BTreeMap<String, f64>,
     #[serde(skip)]
     pub stocks: Vec<(String, String, String)>,
+    #[serde(skip)]
+    pub stale: bool,
 }
 impl Card {
     pub fn new(title: &str, value: impl Into<String>) -> Self {

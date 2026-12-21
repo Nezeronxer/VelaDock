@@ -213,7 +213,13 @@ pub(super) fn quote_tile(u: &Ui, r: Rect, id: &str, quote: &veladock::feeds::Car
     let mut parts = quote.title.split_whitespace();
     let ticker = parts.next().unwrap_or("");
     let change = parts.next().unwrap_or("");
-    let tone = if change.starts_with('-') { RED } else { GREEN };
+    let tone = if quote.stale {
+        fg.gamma_multiply(0.62)
+    } else if change.starts_with('-') {
+        RED
+    } else {
+        GREEN
+    };
     let soft = fg.gamma_multiply(0.63);
     let x = r.left() + 11. * s;
     if id == "Metric" {
@@ -407,7 +413,13 @@ impl Dock {
                                 .map(|(_, v, p)| (v.as_str(), p.as_str()))
                         };
                         if let Some((price, change)) = value {
-                            let tone = if change.starts_with('-') { RED } else { GREEN };
+                            let tone = if change == "ранее" {
+                                dim
+                            } else if change.starts_with('-') {
+                                RED
+                            } else {
+                                GREEN
+                            };
                             let tag = p.text(
                                 pos2(end, left.y),
                                 Align2::RIGHT_CENTER,
@@ -442,7 +454,9 @@ impl Dock {
         let before = src.clone();
         u.horizontal(|u| {
             files::browse(u, self.hwnd, src, &mut self.err, false);
-            if !self.err.is_empty() {
+            if quote.is_some_and(|c| c.stale) {
+                u.weak("«Ранее» — последняя цена до потери связи.");
+            } else if !self.err.is_empty() {
                 u.colored_label(RED, short(&self.err, 30))
                     .on_hover_text(&self.err);
             } else if !src.is_empty() {

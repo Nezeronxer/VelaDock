@@ -1,4 +1,4 @@
-use crate::feeds::ticker;
+use crate::feeds::{Card, ticker};
 
 // Search is local. The quote service only receives the symbols the user picks.
 const STOCKS: &[(&str, &str)] = &[
@@ -105,9 +105,59 @@ pub fn toggle(list: &str, symbol: &str, single: bool) -> Option<String> {
     Some(picked.join(",").to_ascii_uppercase())
 }
 
+// Never substitute a price from another symbol or from the gallery.
+pub fn update(previous: Option<&Card>, incoming: Result<Card, String>) -> Card {
+    let mut card = match incoming {
+        Ok(card) => card,
+        Err(reason) => {
+            let Some(last) = previous.filter(|c| !c.points.is_empty()) else {
+                return Card::new("Котировка", reason);
+            };
+            let mut stale = last.clone();
+            stale.stale = true;
+            if let Some((ticker, _)) = stale.title.split_once(' ') {
+                stale.title = format!("{ticker}  ранее");
+            }
+            return stale;
+        }
+    };
+    if let Some(old) = previous {
+        for (name, price, change) in &mut card.stocks {
+            if *price == "—"
+                && let Some((_, value, _)) =
+                    old.stocks.iter().find(|(s, v, _)| s == name && v != "—")
+            {
+                price.clone_from(value);
+                *change = "ранее".into();
+                card.stale = true;
+            }
+        }
+    }
+    card
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserve_last_quote_while_offline_and_only_for_the_same_entry() {
+        let mut old = Card::new("AAPL  +3%", "57");
+        old.points = vec![56., 57.];
+        let stale = update(Some(&old), Err("offline".into()));
+        assert!(stale.stale);
+        assert_eq!(stale.value, "57");
+        assert!(!update(Some(&stale), Ok(old.clone())).stale);
+        let mut changed = Card::default();
+        old.stocks.push(("AAPL".into(), "57".into(), "+3%".into()));
+        for id in ["MSFT", "AAPL"] {
+            changed.stocks.push((id.into(), "—".into(), String::new()));
+        }
+        let result = update(Some(&old), Ok(changed));
+        assert_eq!(result.stocks[0].1, "—");
+        assert_eq!(result.stocks[1].1, "57");
+        assert_eq!(result.stocks[1].2, "ранее");
+        assert!(!update(None, Err("offline".into())).stale);
+    }
     #[test]
     fn by_name_ticker_and_custom_symbol() {
         let five = "NKE,SBUX,KO,JPM,SPOT";

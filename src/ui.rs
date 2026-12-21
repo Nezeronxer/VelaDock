@@ -2544,7 +2544,13 @@ impl Dock {
                                 Align2::RIGHT_CENTER,
                                 change,
                                 strong(10.5 * s),
-                                if change.starts_with('-') { RED } else { GREEN },
+                                if change == "ранее" {
+                                    sub
+                                } else if change.starts_with('-') {
+                                    RED
+                                } else {
+                                    GREEN
+                                },
                             );
                         }
                         return;
@@ -2589,7 +2595,9 @@ impl Dock {
                     }
                     if !data.points.is_empty() {
                         let market = matches!(id, "Stock Chart" | "Crypto");
-                        let color = if market && data.title.contains("  -") {
+                        let color = if market && data.stale {
+                            sub
+                        } else if market && data.title.contains("  -") {
                             RED
                         } else {
                             GREEN

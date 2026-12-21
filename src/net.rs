@@ -828,6 +828,9 @@ impl Feeds {
                     );
                     self.values.insert(tile.clone(), card);
                 }
+            } else if GROUPS[6].1.contains(&id.as_str()) && source(cfg, id).is_empty() {
+                let card = veladock::markets::update(self.values.get(id), value);
+                self.values.insert(id.clone(), card);
             } else {
                 self.values
                     .insert(id.clone(), value.unwrap_or_else(|e| Card::new(id, e)));
@@ -867,6 +870,8 @@ impl Feeds {
                     || cfg.source.get(id).is_some_and(|s| s.ends_with(".json"))
                 {
                     15
+                } else if GROUPS[6].1.contains(&id) {
+                    60
                 } else if is_weather(id) {
                     900
                 } else if id == "Currency" {
