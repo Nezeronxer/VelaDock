@@ -30,6 +30,7 @@ struct View {
     sliding: bool,
 }
 struct Frame {
+    _events: Option<shell::apps::ShellEvents>,
     views: Vec<View>,
     active: usize,
     graphics: Graphics,
@@ -42,10 +43,13 @@ struct Frame {
 struct Runner(Option<Frame>);
 pub fn run() -> Result<(), Box<dyn Error>> {
     use winit::platform::windows::EventLoopBuilderExtWindows;
+    let flash = shell::apps::watch_flash();
     let event_loop = EventLoop::builder()
-        .with_msg_hook(|msg| {
+        .with_msg_hook(move |msg| {
             // winit passes a pointer to the current MSG, valid only for this callback.
-            unsafe { crate::voice::hotkey(&*msg.cast()) }
+            let msg = unsafe { &*msg.cast() };
+            flash(msg);
+            crate::voice::hotkey(msg)
         })
         .build()?;
     let mut runner = Runner::default();
@@ -374,7 +378,11 @@ impl View {
             }
         }
         if visible != self.visible {
-            self.window.set_visible(visible);
+            // Revealing the bar at a screen edge must leave focus in the active application.
+            use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNA, ShowWindow};
+            unsafe {
+                let _ = ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
+            }
             self.visible = visible;
             if visible {
                 self.window.request_redraw();
@@ -407,6 +415,7 @@ impl Frame {
             graphics.adapter
         );
         let mut frame = Self {
+            _events: shell::apps::ShellEvents::listen(shell::hwnd(&root.window)),
             views: vec![root],
             active: 0,
             ctx,

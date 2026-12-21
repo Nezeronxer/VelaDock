@@ -280,6 +280,9 @@ impl Dock {
         if self.now.is_multiple_of(15) && self.layout_has("Apps") {
             self.pins = shell::pinned();
         }
+        self.launch
+            .attention
+            .retain(|h, _| self.apps.iter().any(|a| a.handle.0.addr() == *h));
         self.regroup();
         self.taskbar.refresh();
         if self.layout_has("Storage") {
@@ -398,6 +401,16 @@ impl Dock {
         let dt = now - self.now;
         let ms = self.millis();
         let mut elapsed = self.layout_has("Brightness") && self.brightness.tick(self.hwnd, now);
+        for target in shell::apps::take_flashes() {
+            if target != self.last && self.apps.iter().any(|app| app.handle == target) {
+                self.launch
+                    .attention
+                    .entry(target.0.addr())
+                    .or_insert_with(Instant::now);
+                elapsed = true;
+            }
+        }
+        elapsed |= self.launch.attention.remove(&self.last.0.addr()).is_some();
         if self.timer.running() && self.timer.remaining_seconds(ms, self.cfg.timer) == 0 {
             self.timer.reset();
             self.messages.push_back(("Таймер завершён".into(), 0));

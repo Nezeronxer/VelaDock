@@ -95,6 +95,14 @@ pub fn flip_angle(seconds: f32) -> f32 {
     }
 }
 
+pub fn attention(seconds: f32, animate: bool) -> u8 {
+    if !animate || !(0. ..2.7).contains(&seconds) {
+        return 82;
+    }
+    let half = seconds.rem_euclid(0.9) / 0.45;
+    (56. + 72. * Curve(0.42, 0., 0.58, 1.).at(1. - (1. - half).abs())).round() as u8
+}
+
 pub fn equalizer(seconds: f32, bar: usize) -> f32 {
     let t = (seconds - bar.abs_diff(2) as f32 * 0.2).max(0.) % 0.9;
     let gain = if t < 0.3 {
@@ -357,6 +365,13 @@ mod tests {
         assert_eq!(flip_angle(0.), 0.);
         assert_eq!(flip_angle(0.26), 1.);
         assert_eq!(flip_angle(0.52), 2.);
+        for i in 0..3 {
+            let start = i as f32 * 0.9;
+            assert_eq!(attention(start, true), 56);
+            assert_eq!(attention(start + 0.45, true), 128);
+        }
+        assert_eq!(attention(2.7, true), 82);
+        assert_eq!(attention(0.45, false), 82);
         assert_eq!(equalizer(0.3, 0), 1.);
         assert!((equalizer(0.3, 2) - 1.8333).abs() < 1e-4);
         assert_eq!(equalizer(0.5, 1), equalizer(0.5, 3));

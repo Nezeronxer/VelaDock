@@ -5,6 +5,41 @@ use windows::Win32::{
     UI::Shell::{Common::IObjectArray, PropertiesSystem::*},
 };
 
+thread_local! {
+    static FLASHES: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+pub struct ShellEvents(HWND);
+impl ShellEvents {
+    pub fn listen(window: HWND) -> Option<Self> {
+        unsafe { RegisterShellHookWindow(window) }
+            .as_bool()
+            .then_some(Self(window))
+    }
+}
+impl Drop for ShellEvents {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeregisterShellHookWindow(self.0);
+        }
+    }
+}
+pub fn watch_flash() -> impl Fn(&MSG) {
+    let id = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+    move |m| {
+        if id != 0 && m.message == id && m.wParam.0 as u32 == HSHELL_HIGHBIT | HSHELL_REDRAW {
+            FLASHES.with_borrow_mut(|pending| {
+                let target = HWND(m.lParam.0 as _);
+                if pending.len() < 64 && !pending.contains(&target) {
+                    pending.push(target);
+                }
+            });
+        }
+    }
+}
+pub fn take_flashes() -> Vec<HWND> {
+    FLASHES.with_borrow_mut(std::mem::take)
+}
+
 pub fn reveal(path: &str) -> Result<()> {
     if !local_path(path) {
         return Err(Error::from(E_INVALIDARG));

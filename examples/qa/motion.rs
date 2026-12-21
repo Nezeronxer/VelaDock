@@ -27,6 +27,112 @@ fn trace(mut read: impl FnMut() -> Option<i32>, ms: u64) -> Vec<(u128, i32)> {
     samples
 }
 
+// A real taskbar flash should reach the idle dock, even when the stock taskbar is hidden.
+fn flash(
+    sample: HWND,
+    at: POINT,
+    animate: bool,
+    report: &mut String,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use windows::Win32::Graphics::Gdi::*;
+    let other = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("EDIT"),
+            w!("Foreground test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            520,
+            190,
+            340,
+            210,
+            None,
+            None,
+            None,
+            None,
+        )?
+    };
+    let mut pos = POINT::default();
+    unsafe {
+        GetCursorPos(&mut pos)?;
+    }
+    let edge = if pos.y < 120 {
+        0
+    } else {
+        unsafe { GetSystemMetrics(SM_CYSCREEN) - 1 }
+    };
+    click(other, 80, 60)?;
+    wait("focus separate window", || unsafe {
+        GetForegroundWindow() == other
+    })?;
+    unsafe {
+        SetCursorPos(pos.x, edge)?;
+    }
+    sleep(Duration::from_millis(550));
+    unsafe {
+        SetCursorPos(pos.x, pos.y)?;
+    }
+    let amber = || unsafe {
+        let dc = GetDC(None);
+        let px = GetPixel(dc, at.x, at.y).0;
+        let _ = ReleaseDC(None, dc);
+        (px & 255) as i32 - ((px >> 16) & 255) as i32
+    };
+    let before = amber();
+    unsafe {
+        let _ = FlashWindowEx(&FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: sample,
+            dwFlags: FLASHW_TRAY,
+            uCount: 3,
+            dwTimeout: 450,
+        });
+    }
+    let samples = trace(|| Some(amber()), if animate { 3250 } else { 1000 });
+    unsafe {
+        DestroyWindow(other)?;
+    }
+    click(sample, 70, 60)?;
+    wait("focus clicked source", || unsafe {
+        GetForegroundWindow() == sample
+    })?;
+    unsafe {
+        SetCursorPos(pos.x, edge)?;
+    }
+    sleep(Duration::from_millis(490));
+    unsafe {
+        SetCursorPos(pos.x, pos.y)?;
+    }
+    if unsafe { GetForegroundWindow() } != sample {
+        return Err("Reveal changed focus".into());
+    }
+    let mut peaks = 0;
+    let mut high = false;
+    for (_, v) in &samples {
+        if *v > before + 86 && !high {
+            peaks += 1;
+            high = true;
+        }
+        if *v < before + 71 {
+            high = false;
+        }
+    }
+    let end = samples.last().map_or(0, |x| x.1);
+    if end <= before + 35 || peaks != if animate { 3 } else { 0 } {
+        let max = samples.iter().map(|s| s.1).max().unwrap_or_default();
+        return Err(format!(
+            "Flash: {peaks} peaks, {before} -> {max} -> {end}, {} steps",
+            samples.len()
+        )
+        .into());
+    }
+    wait("attention cleared", || (amber() - before).abs() < 10)?;
+    report.push_str(&format!(
+        "  flash / focus   {peaks} pulses, {} changes    OK\n",
+        samples.len()
+    ));
+    Ok(())
+}
+
 fn animations() -> windows::core::Result<bool> {
     let mut enabled = windows::core::BOOL::default();
     unsafe {
@@ -87,7 +193,7 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     let sample = unsafe {
         CreateWindowExW(
             WS_EX_APPWINDOW,
-            w!("STATIC"),
+            w!("EDIT"),
             w!("VelaDock preview test"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             50,
@@ -177,6 +283,15 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             !preview() && widths(h) == Some(width)
         })?;
         report.push_str("  live window preview opened / stayed / closed   OK\n");
+        flash(
+            sample,
+            POINT {
+                x: base.left + 137 * dpi / 96,
+                y: middle - 18 * dpi / 96,
+            },
+            animate,
+            report,
+        )?;
         unsafe {
             SetCursorPos(sw / 2, sh / 2)?;
         }

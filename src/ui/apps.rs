@@ -3,6 +3,7 @@ use veladock::launcher::Item;
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) attention: HashMap<usize, Instant>,
     pub(super) selected: usize,
     pub(super) window: usize,
     pub(super) drag: Option<String>,
@@ -248,6 +249,28 @@ impl Dock {
                 continue;
             }
             let item = self.launchers[i - start].clone();
+            if live
+                && let Some(start) = std::iter::once(&item)
+                    .chain(&item.members)
+                    .flat_map(|a| &a.windows)
+                    .filter_map(|idx| {
+                        self.launch
+                            .attention
+                            .get(&self.apps.get(*idx)?.handle.0.addr())
+                    })
+                    .max()
+            {
+                let t = start.elapsed().as_secs_f32();
+                let opacity = veladock::motion::attention(t, self.animate);
+                p.rect_filled(
+                    icon.expand(5. * s),
+                    self.cfg_radius(10. * s),
+                    Color32::from_rgba_unmultiplied(245, 158, 11, opacity),
+                );
+                if self.animate && t < 2.7 {
+                    u.ctx().request_repaint();
+                }
+            }
             let mut icon_ui = u.new_child(UiBuilder::new().max_rect(cell));
             if live && let Some(slot) = self.launch.row.position(&item.key(), time) {
                 icon_ui.multiply_opacity(slot.opacity);
