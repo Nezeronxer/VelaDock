@@ -8,6 +8,10 @@ mod metrics;
 #[cfg(windows)]
 mod net;
 #[cfg(windows)]
+mod notifications;
+#[cfg(windows)]
+mod radio;
+#[cfg(windows)]
 mod screen;
 #[cfg(windows)]
 mod shell;

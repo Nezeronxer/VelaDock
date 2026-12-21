@@ -170,6 +170,7 @@ pub fn needs_key(id: &str) -> bool {
         id,
         "TikTok"
             | "DeepSeek Balance"
+            | "GLM Usage"
             | "GitHub"
             | "GitHub Overview"
             | "Gmail"
@@ -199,22 +200,139 @@ pub fn needs_key(id: &str) -> bool {
             | "Search Console"
     )
 }
+fn local_file(path: &str, limit: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if !crate::shell::local_path(path) {
+        return Err("Укажите локальный файл".into());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut data))
+        .map_err(|_| "Нет файла")?;
+    if data.len() > limit {
+        return Err("Файл слишком большой".into());
+    }
+    Ok(data)
+}
+pub const CALENDARS: [&str; 2] = ["Google Calendar", "Outlook Calendar"];
+fn calendar(cfg: &Settings) -> Card {
+    use veladock::agenda;
+    let mut c = Card::new("Calendar", "");
+    if !cfg.ics.trim().is_empty() {
+        let imported = local_file(cfg.ics.trim(), 4 << 20).and_then(|bytes| {
+            agenda::ics(
+                &mut c.events,
+                std::str::from_utf8(&bytes).map_err(|_| "Нужен ICS в UTF-8")?,
+            )
+        });
+        match imported {
+            Ok(0) => c.rows.push("iCalendar • события загружены".into()),
+            Ok(n) => c.rows.push(format!("iCalendar • пропущено {n}")),
+            Err(e) => c.rows.push(format!("iCalendar • {e}")),
+        }
+    }
+    let start = chrono::Utc::now();
+    let end = start + chrono::Duration::days(90);
+    let timestamp =
+        |v: chrono::DateTime<chrono::Utc>| enc(&v.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    let (from, to) = (timestamp(start), timestamp(end));
+    for (i, name) in CALENDARS.iter().enumerate() {
+        if !cfg.calendars[i] {
+            continue;
+        }
+        let response = if i == 0 {
+            bearer(
+                "www.googleapis.com",
+                &format!(
+                    "/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin={from}&timeMax={to}&maxResults=250&fields=nextPageToken,items(summary,status,start)"
+                ),
+                name,
+            )
+        } else {
+            bearer(
+                "graph.microsoft.com",
+                &format!(
+                    "/v1.0/me/calendar/calendarView?startDateTime={from}&endDateTime={to}&$top=250&$select=subject,start,isAllDay,isCancelled"
+                ),
+                name,
+            )
+        };
+        let info = response
+            .and_then(|doc| {
+                let n = agenda::api(&mut c.events, i == 0, &doc)?;
+                let partial =
+                    doc["nextPageToken"].is_string() || doc["@odata.nextLink"].is_string();
+                Ok(if partial {
+                    "первая страница".into()
+                } else if n > 0 {
+                    format!("пропущено {n}")
+                } else {
+                    "90 дней".into()
+                })
+            })
+            .unwrap_or_else(|e| e);
+        c.rows.push(format!("{name} • {info}"));
+    }
+    c
+}
 fn get(id: &str, cfg: &Settings) -> Result<Card> {
+    if id == "Calendar" {
+        return Ok(calendar(cfg));
+    }
     let invalid = "Нет данных";
     let opt = cfg.source.get(id).map(String::as_str).unwrap_or("").trim();
-    if opt.to_lowercase().ends_with(".json") {
+    let lower = opt.to_lowercase();
+    if lower.ends_with(".json") {
+        let bytes = local_file(opt, 1 << 20)?;
+        if let Ok(card) = Card::parse(&bytes) {
+            return Ok(card);
+        }
+        if veladock::usage::SOURCES.contains(&id) {
+            let doc = serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?;
+            return veladock::usage::parse(id, &doc);
+        }
+        return Err("Проверьте формат карточки".into());
+    }
+    if id == "ChatGPT Usage" && lower.ends_with(".jsonl") {
         if !crate::shell::local_path(opt) {
-            return Err("Укажите локальный файл".into());
+            return Err("Укажите локальный файл Codex".into());
         }
-        use std::io::Read;
-        let mut data = Vec::new();
-        std::fs::File::open(opt)
-            .and_then(|f| f.take(1048577).read_to_end(&mut data))
-            .map_err(|_| "Нет файла")?;
-        if data.len() > 1048576 {
-            return Err("Файл больше 1 МБ".into());
+        return veladock::usage::codex(std::fs::File::open(opt).map_err(|_| "Нет файла Codex")?);
+    }
+    if matches!(id, "OpenCode Usage" | "OpenCode Plan Usage") && lower.ends_with(".db") {
+        if !crate::shell::local_path(opt) {
+            return Err("Укажите локальный opencode.db".into());
         }
-        return Card::parse(&data);
+        return veladock::opencode::read(opt, id == "OpenCode Plan Usage");
+    }
+    if id == "Cursor Usage" && lower.ends_with(".csv") {
+        return veladock::usage::cursor_export(&local_file(opt, 16 << 20)?);
+    }
+    if id == "AI Limits" {
+        let mut card = Card::new("AI Limits", "");
+        for (i, service) in cfg.ai.iter().enumerate() {
+            if !veladock::usage::SOURCES.contains(&service.as_str()) {
+                return Err("Выберите два сервиса".into());
+            }
+            let result = get(service, cfg).unwrap_or_else(|e| Card::new(service, e));
+            let name = service.split_whitespace().next().unwrap_or(service);
+            let text = format!("{name}   {}", result.value);
+            if i == 0 {
+                card.title = text.clone();
+            } else {
+                card.value = text.clone();
+            }
+            card.rows.push(text);
+            card.rows.extend(result.rows);
+        }
+        return Ok(card);
+    }
+    if id == "GLM Usage" {
+        let doc = bearer("api.z.ai", "/api/monitor/usage/quota/limit", id)?;
+        return veladock::usage::parse(id, &doc);
+    }
+    if veladock::usage::SOURCES.contains(&id) {
+        return Err("Выберите файл".into());
     }
     if is_weather(id) {
         let geo = json(
@@ -234,6 +352,8 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     }
     let mut card = Card::new(id, "");
     match id {
+        "WhatsApp" if cfg.whatsapp_notifications => return crate::notifications::whatsapp(),
+        "WhatsApp" => return Err("Подключить".into()),
         "Currency" => {
             let (a, b) = cfg.pair.split_once('/').ok_or("USD/EUR")?;
             if ![a, b]
@@ -419,7 +539,12 @@ impl Feeds {
     }
     pub fn tick(&mut self, cfg: &Settings) {
         let now = Instant::now();
+        self.values.retain(|id, _| cfg.layout.contains(id));
+        self.next.retain(|id, _| cfg.layout.contains(id));
         self.pending.retain(|id, rx| {
+            if !cfg.layout.contains(id) {
+                return false;
+            }
             let value = match rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => return true,
@@ -431,6 +556,7 @@ impl Feeds {
         });
         for id in &cfg.layout {
             if !(is_weather(id)
+                || id == "Calendar" && (cfg.calendars.contains(&true) || !cfg.ics.is_empty())
                 || matches!(id.as_str(), "Currency" | "WhatsApp")
                 || GROUPS[6..].iter().any(|g| g.1.contains(&id.as_str())))
                 || id == "Wallpaper Gallery"
@@ -447,15 +573,17 @@ impl Feeds {
             let name = id.clone();
             self.next.insert(
                 name.clone(),
-                now + Duration::from_secs(
-                    if cfg.source.get(id).is_some_and(|s| s.ends_with(".json")) {
-                        15
-                    } else if is_weather(id) {
-                        900
-                    } else {
-                        300
-                    },
-                ),
+                now + Duration::from_secs(if id == "WhatsApp" {
+                    5
+                } else if (veladock::usage::SOURCES.contains(&id.as_str()) && id != "GLM Usage")
+                    || cfg.source.get(id).is_some_and(|s| s.ends_with(".json"))
+                {
+                    15
+                } else if is_weather(id) {
+                    900
+                } else {
+                    300
+                }),
             );
             self.pending.insert(name.clone(), rx);
             let input = Settings {
@@ -466,9 +594,17 @@ impl Feeds {
                 amount: cfg.amount,
                 pair: cfg.pair.clone(),
                 source: cfg.source.clone(),
+                calendars: cfg.calendars,
+                ai: cfg.ai.clone(),
+                ics: cfg.ics.clone(),
+                whatsapp_notifications: cfg.whatsapp_notifications,
                 ..Default::default()
             };
             std::thread::spawn(move || {
+                unsafe {
+                    use windows::Win32::System::Com::*;
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
                 let _ = tx.send(get(&name, &input));
             });
         }

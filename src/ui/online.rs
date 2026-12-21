@@ -17,6 +17,71 @@ impl Dock {
             u.text_edit_singleline(&mut self.cfg.city);
         }
         match id {
+            "AI Limits" => {
+                u.label("Выберите два сервиса. Их источники можно настроить здесь или в отдельных карточках.");
+                for (i, service) in self.cfg.ai.iter_mut().enumerate() {
+                    ComboBox::from_id_salt(("limit", i))
+                        .selected_text(service.as_str())
+                        .show_ui(u, |u| {
+                            for name in veladock::usage::SOURCES {
+                                u.selectable_value(service, name.into(), name);
+                            }
+                        });
+                    let source = self.cfg.source.entry(service.clone()).or_default();
+                    u.add(
+                        TextEdit::singleline(source)
+                            .hint_text("Локальный файл данных")
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                u.weak("Для живых данных GLM сохраните ключ в карточке GLM Usage.");
+            }
+            "ChatGPT Usage" => {
+                u.label("Локальный файл сессии Codex .jsonl или JSON с лимитами. Показываются последние известные значения.");
+            }
+            "Claude Usage" | "Claude Plan Usage" => {
+                u.label("JSON со счётчиками rate_limits из строки состояния Claude Code.");
+            }
+            "Gemini Usage" => {
+                u.label("Локальная статистика квот в JSON с полем buckets.");
+            }
+            "Grok Usage" => {
+                u.label("Локальная выгрузка JSON с оставшимся и общим количеством запросов или токенов.");
+            }
+            "OpenCode Usage" | "OpenCode Plan Usage" => {
+                u.label(
+                    "Полный путь к opencode.db. Только счётчики за последнюю сессию и семь дней.",
+                );
+            }
+            "Cursor Usage" => {
+                u.label("Путь к CSV из раздела Usage в Cursor.");
+            }
+            "GLM Usage" => {
+                u.label("Z.ai • ключ API или локальный отчёт JSON.");
+            }
+            "WhatsApp" => {
+                u.label("Разрешение Windows охватывает уведомления всех приложений. VelaDock показывает только число уведомлений WhatsApp и заголовок последнего. Эти данные не сохраняются.");
+                if self.cfg.whatsapp_notifications && u.button("Отключить в VelaDock").clicked()
+                {
+                    self.cfg.whatsapp_notifications = false;
+                    self.feeds.refresh(id);
+                    self.save();
+                }
+                if u.button("Запросить доступ Windows").clicked() {
+                    match crate::notifications::request() {
+                        Ok(()) => {
+                            self.cfg.whatsapp_notifications = true;
+                            self.err.clear();
+                            self.feeds.refresh(id);
+                            self.save();
+                        }
+                        Err(e) => self.err = e,
+                    }
+                }
+                if u.button("Разрешения уведомлений Windows").clicked() {
+                    shell::open("ms-settings:privacy-notifications");
+                }
+            }
             "Stock Chart" | "Stock Watchlist" => {
                 let single = id == "Stock Chart";
                 let field = if single {
@@ -105,7 +170,10 @@ impl Dock {
             );
             u.small("Ключ сохраняется в диспетчере учётных данных Windows.");
             if u.button("Отключить").clicked() {
-                let _ = net::save_key(id, "");
+                if let Err(e) = net::save_key(id, "") {
+                    self.err = e.to_string();
+                    return;
+                }
                 self.token.clear();
                 self.feeds.refresh(id)
             }
@@ -121,6 +189,9 @@ impl Dock {
             self.err.clear();
             self.save();
             self.feeds.refresh(id);
+            if veladock::usage::SOURCES.contains(&id) {
+                self.feeds.refresh("AI Limits");
+            }
             self.feeds.tick(&self.cfg);
         }
     }

@@ -7,6 +7,8 @@ pub struct Card {
     pub value: String,
     pub points: Vec<f32>,
     pub rows: Vec<String>,
+    #[serde(skip)]
+    pub events: crate::agenda::Events,
 }
 impl Card {
     pub fn new(title: &str, value: impl Into<String>) -> Self {

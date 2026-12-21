@@ -1,8 +1,12 @@
+pub mod agenda;
 pub mod feeds;
 pub mod launcher;
+#[cfg(any(windows, test))]
+pub mod opencode;
 pub mod revenue;
 pub mod storage;
 pub mod timer;
+pub mod usage;
 use chrono::{Datelike, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
@@ -199,6 +203,10 @@ pub struct Settings {
     pub notebook: Vec<String>,
     pub todos: Vec<(bool, String)>,
     pub events: BTreeMap<String, String>,
+    pub calendars: [bool; 2],
+    pub ai: [String; 2],
+    pub ics: String,
+    pub cities: [String; 3],
     pub timer: u64,
     pub focus: u64,
     pub rest: u64,
@@ -219,6 +227,7 @@ pub struct Settings {
     pub source: BTreeMap<String, String>,
     pub wall_dir: String,
     pub default_alert: bool,
+    pub whatsapp_notifications: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -250,6 +259,10 @@ impl Default for Settings {
             notebook: vec![],
             todos: vec![],
             events: BTreeMap::new(),
+            calendars: [false; 2],
+            ai: ["ChatGPT Usage".into(), "Claude Usage".into()],
+            ics: String::new(),
+            cities: Default::default(),
             timer: 60,
             focus: 25,
             rest: 5,
@@ -270,6 +283,7 @@ impl Default for Settings {
             source: BTreeMap::new(),
             wall_dir: String::new(),
             default_alert: true,
+            whatsapp_notifications: false,
         }
     }
 }
@@ -381,10 +395,12 @@ mod tests {
     #[test]
     fn settings() {
         let p = std::env::temp_dir().join(format!("vela-{}.json", std::process::id()));
-        let mut s = Settings::default();
-        s.notes = "заметка 🎧".into();
-        s.layout = vec!["RAM".into(), "RAM".into(), "unknown".into()];
-        s.size = 42;
+        let s = Settings {
+            notes: "заметка 🎧".into(),
+            layout: vec!["RAM".into(), "RAM".into(), "unknown".into()],
+            size: 42,
+            ..Default::default()
+        };
         s.save(&p).unwrap();
         s.save(&p).unwrap();
         let s = Settings::load(&p).unwrap();

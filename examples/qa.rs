@@ -134,6 +134,34 @@ mod vm {
         for binary in ["vela.exe", "vela32.exe"] {
             report.push_str(&format!("\n{binary}\n"));
             let program = env::current_exe()?.with_file_name(binary);
+            let test = program.with_file_name(if binary == "vela.exe" {
+                "unit.exe"
+            } else {
+                "unit32.exe"
+            });
+            let suite = Command::new(test)
+                .env("LOCALAPPDATA", &folder)
+                .arg("--test-threads=1")
+                .output()?;
+            let stdout = String::from_utf8_lossy(&suite.stdout);
+            let summary = stdout
+                .lines()
+                .find(|s| s.starts_with("test result: "))
+                .ok_or_else(|| {
+                    format!(
+                        "Unit test exit {} - {}",
+                        suite.status,
+                        stdout.lines().last().unwrap_or("no output")
+                    )
+                })?;
+            report.push_str(&format!(
+                "  {}\n",
+                summary.split(';').take(2).collect::<Vec<_>>().join(",")
+            ));
+            if !suite.status.success() {
+                let failures: Vec<_> = stdout.lines().filter(|s| s.ends_with("FAILED")).collect();
+                return Err(format!("Unit tests {failures:?}").into());
+            }
             let launch = || {
                 Command::new(&program)
                     .env("LOCALAPPDATA", &folder)

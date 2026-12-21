@@ -180,6 +180,49 @@ impl Dock {
                 ui.checkbox(&mut self.cfg.use12, "12-часовой формат");
                 ui.checkbox(&mut self.cfg.seconds, "Секунды");
                 for (i, z) in self.cfg.zones.iter_mut().enumerate() {
+                    let city = &mut self.cfg.cities[i];
+                    ui.horizontal(|u| {
+                        u.label(format!("Город {}", i + 1));
+                        u.add(
+                            TextEdit::singleline(city)
+                                .desired_width(164.)
+                                .hint_text("Europe/Moscow"),
+                        );
+                        ComboBox::from_id_salt(("city", i))
+                            .selected_text("Выбрать")
+                            .show_ui(u, |u| {
+                                for zone in [
+                                    "",
+                                    "Europe/Moscow",
+                                    "Europe/London",
+                                    "Europe/Paris",
+                                    "Asia/Tokyo",
+                                    "Asia/Kolkata",
+                                    "Asia/Shanghai",
+                                    "Asia/Dubai",
+                                    "America/New_York",
+                                    "America/Chicago",
+                                    "America/Los_Angeles",
+                                    "Australia/Sydney",
+                                ] {
+                                    u.selectable_value(
+                                        city,
+                                        zone.to_owned(),
+                                        if zone.is_empty() {
+                                            "Смещение вручную"
+                                        } else {
+                                            zone
+                                        },
+                                    );
+                                }
+                            });
+                    });
+                    if city.parse::<chrono_tz::Tz>().is_ok() {
+                        continue;
+                    }
+                    if !city.is_empty() {
+                        ui.weak("Неизвестный часовой пояс. Используется ручное смещение.");
+                    }
                     ui.add(
                         Slider::new(z, -720..=840)
                             .step_by(15.)
@@ -209,6 +252,7 @@ impl Dock {
                 self.selected = Local::now().date_naive();
             }
         });
+        let remote = self.feeds.values.get("Calendar");
         let first = self.selected.with_day(1).unwrap();
         Grid::new("dates")
             .num_columns(7)
@@ -224,7 +268,9 @@ impl Dock {
                 }
                 for i in 1..=31 {
                     if let Some(d) = first.with_day(i) {
-                        let mark = if self.cfg.events.contains_key(&d.to_string()) {
+                        let mark = if self.cfg.events.contains_key(&d.to_string())
+                            || remote.is_some_and(|c| c.events.contains_key(&d.to_string()))
+                        {
                             "•"
                         } else {
                             ""
@@ -237,6 +283,37 @@ impl Dock {
                 }
             });
         let key = self.selected.to_string();
+        ui.separator();
+        ui.horizontal(|u| {
+            u.strong(self.selected.format("%d.%m").to_string());
+            u.add(
+                DragValue::new(&mut self.event_time[0])
+                    .range(0..=23)
+                    .min_decimals(0)
+                    .suffix(" ч"),
+            );
+            u.add(
+                DragValue::new(&mut self.event_time[1])
+                    .range(0..=59)
+                    .suffix(" мин"),
+            );
+            let response = u.add(
+                TextEdit::singleline(&mut self.edit)
+                    .desired_width(180.)
+                    .hint_text("Новое событие"),
+            );
+            if u.button("+").clicked()
+                || response.lost_focus() && u.input(|i| i.key_pressed(Key::Enter))
+            {
+                let t = chrono::NaiveTime::from_hms_opt(self.event_time[0], self.event_time[1], 0);
+                veladock::agenda::add(&mut self.cfg.events, self.selected, t, &self.edit);
+                self.edit.clear();
+                response.request_focus();
+            }
+        });
+        if let Some(notes) = remote.and_then(|card| card.events.get(&key)) {
+            ui.strong(notes);
+        }
         let mut value = self.cfg.events.get(&key).cloned().unwrap_or_default();
         if ui
             .add(
@@ -252,6 +329,65 @@ impl Dock {
             } else {
                 self.cfg.events.insert(key, value);
             }
+        }
+        if self.page == "Calendar" {
+            ui.collapsing("Другие календари", |u| self.connections(u));
+        }
+    }
+    fn connections(&mut self, u: &mut Ui) {
+        if let Some(card) = self.feeds.values.get("Calendar") {
+            for s in &card.rows {
+                u.label(s);
+            }
+        }
+        u.label("Локальный файл .ics • iCloud или другой календарь");
+        u.add(TextEdit::singleline(&mut self.cfg.ics).desired_width(f32::INFINITY));
+        u.small("Повторяющиеся события файла отображаются только в дату начала.");
+        u.horizontal(|u| {
+            for (i, label) in net::CALENDARS.iter().enumerate() {
+                if u.selectable_value(&mut self.calendar_service, i, *label)
+                    .changed()
+                {
+                    self.token.clear();
+                }
+            }
+        });
+        u.add(
+            TextEdit::singleline(&mut self.token)
+                .password(true)
+                .hint_text("Токен OAuth для чтения событий"),
+        );
+        let service = net::CALENDARS[self.calendar_service];
+        let mut refresh = false;
+        u.horizontal(|u| {
+            if u.add_enabled(!self.token.trim().is_empty(), Button::new("Подключить"))
+                .clicked()
+            {
+                match net::save_key(service, self.token.trim()) {
+                    Ok(()) => {
+                        self.cfg.calendars[self.calendar_service] = true;
+                        refresh = true;
+                    }
+                    Err(e) => self.err = e.to_string(),
+                }
+            }
+            if self.cfg.calendars[self.calendar_service] && u.button("Отключить").clicked()
+            {
+                self.cfg.calendars[self.calendar_service] = false;
+                if let Err(e) = net::save_key(service, "") {
+                    self.err = e.to_string();
+                }
+                refresh = true;
+            }
+            if u.button("Обновить").clicked() {
+                refresh = true;
+            }
+        });
+        if refresh {
+            self.token.clear();
+            self.feeds.refresh("Calendar");
+            self.feeds.tick(&self.cfg);
+            self.save();
         }
     }
 }

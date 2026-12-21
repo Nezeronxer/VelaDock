@@ -1,6 +1,6 @@
 use crate::{
     metrics::{self, Metrics},
-    net, shell,
+    net, radio, shell,
 };
 use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
 use egui::*;
@@ -28,6 +28,8 @@ pub struct Dock {
     pub page: String,
     pub quit: bool,
     rx: Receiver<Metrics>,
+    demand: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    cover: Option<TextureHandle>,
     m: Metrics,
     last: HWND,
     apps: Vec<shell::App>,
@@ -52,6 +54,8 @@ pub struct Dock {
     edit: String,
     query: String,
     selected: NaiveDate,
+    event_time: [u32; 2],
+    calendar_service: usize,
     err: String,
     brightness: Option<f32>,
     storage: Option<(u64, u64)>,
@@ -60,6 +64,9 @@ pub struct Dock {
     command: String,
     programs: Vec<String>,
     pub feeds: net::Feeds,
+    radio_tab: usize,
+    radios: radio::State,
+    updating: Option<Receiver<Result<radio::State, String>>>,
     token: String,
     context: String,
     drag: Option<String>,
@@ -67,6 +74,10 @@ pub struct Dock {
 }
 impl Dock {
     pub fn new(cfg: Settings, hwnd: HWND) -> Self {
+        let demand = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(metrics::demand(
+            &cfg.layout,
+            false,
+        )));
         let mut d = Self {
             glass: Default::default(),
             capture: None,
@@ -83,7 +94,9 @@ impl Dock {
             warp: false,
             page: String::new(),
             quit: false,
-            rx: metrics::sample(),
+            rx: metrics::sample(demand.clone()),
+            demand,
+            cover: None,
             m: Metrics::default(),
             last: shell::foreground(),
             apps: vec![],
@@ -108,6 +121,8 @@ impl Dock {
             edit: String::new(),
             query: String::new(),
             selected: Local::now().date_naive(),
+            event_time: [12, 0],
+            calendar_service: 0,
             err: String::new(),
             brightness: None,
             storage: None,
@@ -116,6 +131,9 @@ impl Dock {
             command: String::new(),
             programs: vec![],
             feeds: net::Feeds::default(),
+            radio_tab: 0,
+            radios: Default::default(),
+            updating: None,
             token: String::new(),
             context: String::new(),
             drag: None,
@@ -168,6 +186,10 @@ impl Dock {
             .or_else(|| apps.next())
     }
     fn refresh(&mut self) {
+        self.demand.store(
+            metrics::demand(&self.cfg.layout, self.page == "widgets"),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let apps = shell::windows();
         self.apps
             .retain(|a| apps.iter().any(|x| x.handle == a.handle));
@@ -246,6 +268,12 @@ impl Dock {
             self.alarm.clear();
         }
         while let Ok(m) = self.rx.try_recv() {
+            if m.song.title != self.m.song.title
+                || m.song.artist != self.m.song.artist
+                || m.song.cover.is_none()
+            {
+                self.cover = None;
+            }
             self.m = m
         }
         self.refresh();
@@ -356,6 +384,7 @@ impl Dock {
                 }
             }
             "settings" => 505.,
+            "Calendar" | "Date" | "7 Days" | "Day Number" => 500.,
             "preview" => 185.,
             _ => 350.,
         }
@@ -378,6 +407,9 @@ impl Dock {
         self.token.clear();
         self.edit.clear();
         self.err.clear();
+        if id == "Quick Toggles" {
+            self.updating = Some(radio::start(self.radio_tab, radio::Action::Read));
+        }
         if id == "Brightness" {
             self.brightness = metrics::brightness(self.hwnd, None)
         }
@@ -385,8 +417,12 @@ impl Dock {
         if id == "Commands" {
             self.programs = files::installed()
         }
-        if id == "Calendar" {
-            self.selected = Local::now().date_naive()
+        if matches!(
+            id,
+            "Calendar" | "Date" | "7 Days" | "Day Number" | "Day Timeline" | "Screen Time"
+        ) {
+            self.selected = Local::now().date_naive();
+            self.event_time = [(Local::now().hour() + 1) % 24, 0];
         }
         if id == "widgets" {
             self.filter.clear()
@@ -406,6 +442,11 @@ impl Dock {
         }
     }
     pub fn ui(&mut self, ctx: &Context) {
+        if self.cover.is_none()
+            && let Some(img) = self.m.song.cover.as_ref()
+        {
+            self.cover = Some(ctx.load_texture("artwork", img.clone(), TextureOptions::LINEAR));
+        }
         use crate::screen::{self, Capture, Selection};
         if let Some(picker) = self.picker.as_mut() {
             if let Some(result) = picker.show(ctx) {
@@ -757,6 +798,14 @@ impl Dock {
                 }
             }
             s if s.starts_with("Now Playing") => {
+                if id != "Now Playing Mini" && p.y < r.center().y {
+                    self.go(id);
+                    return;
+                }
+                if id == "Now Playing Bar" && p.y > r.bottom() - 6. {
+                    metrics::seek(portion);
+                    return;
+                }
                 shell::shortcut(&[if id == "Now Playing Mini" || id.ends_with("(compact)") {
                     VK_MEDIA_PLAY_PAUSE
                 } else if portion < 0.25 {
@@ -821,14 +870,12 @@ impl Dock {
                 }
             }
             "Quick Toggles" => {
-                shell::open(
-                    [
-                        "ms-settings:network-wifi",
-                        "ms-settings:bluetooth",
-                        "ms-settings:network-mobilehotspot",
-                        "ms-settings:network-airplanemode",
-                    ][(portion * 4.).min(3.) as usize],
-                );
+                let tab = (portion * 4.).min(3.) as usize;
+                if tab != self.radio_tab && self.page == id {
+                    self.page.clear();
+                }
+                self.radio_tab = tab;
+                self.go(id);
             }
             _ => self.go(id),
         }
@@ -1102,6 +1149,24 @@ impl Dock {
             });
     }
 
+    fn zone(&self, i: usize) -> (String, chrono::NaiveDateTime) {
+        if let Ok(tz) = self.cfg.cities[i].parse::<chrono_tz::Tz>() {
+            return (
+                tz.name().rsplit('/').next().unwrap_or("").replace('_', " "),
+                Utc::now().with_timezone(&tz).naive_local(),
+            );
+        }
+        let z = self.cfg.zones[i];
+        (
+            format!(
+                "UTC {}{:02}:{:02}",
+                if z < 0 { "−" } else { "+" },
+                z.abs() / 60,
+                z.abs() % 60
+            ),
+            Utc::now().naive_utc() + chrono::Duration::minutes(z.into()),
+        )
+    }
     fn paint(&mut self, ui: &mut Ui, r: Rect, id: &str, hover: bool, inline: bool) {
         if !ui.is_rect_visible(r) {
             return;
@@ -1389,6 +1454,20 @@ impl Dock {
                     arc(ui, c, h * 0.39, m.song.progress, BLUE);
                     symbol(play)
                 } else {
+                    let mut body = r;
+                    if id == "Now Playing"
+                        && let Some(art) = &self.cover
+                    {
+                        let image = Rect::from_min_size(r.min + vec2(4., 4.), Vec2::splat(h - 8.));
+                        p.image(
+                            art.id(),
+                            image,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                        body.min.x += h;
+                    }
+                    let c = body.center();
                     let t = if m.song.title.is_empty() {
                         "Нет воспроизведения"
                     } else {
@@ -1397,7 +1476,7 @@ impl Dock {
                     text(
                         ui,
                         c - vec2(0., 10. * s),
-                        &short(t, (r.width() / 7.) as _),
+                        &short(t, (body.width() / 7.) as _),
                         12. * s,
                         fg,
                     );
@@ -1471,15 +1550,16 @@ impl Dock {
                     .next()
                     .unwrap_or("+ Новая"),
             ),
-            "Calendar" => label(
-                &date,
-                self.cfg
-                    .events
-                    .range(now.format("%F").to_string()..)
-                    .next()
-                    .and_then(|(_, e)| e.lines().next())
-                    .unwrap_or("Нет событий"),
-            ),
+            "Calendar" => {
+                let remote = self.feeds.values.get("Calendar").map(|c| &c.events);
+                if let Some((when, title)) =
+                    veladock::agenda::next(&self.cfg.events, remote, now.naive_local())
+                {
+                    label(&when, title)
+                } else {
+                    label(&date, "Нет событий")
+                }
+            }
             "Screen Time" | "Day Timeline" => {
                 let total = day.map_or(0, |d| d.total());
                 label(
@@ -1532,17 +1612,17 @@ impl Dock {
             }
             "Analog Minimal" => analog(ui, c, h * 0.43, now.hour(), now.minute(), fg),
             "World Time" => {
-                let z = self.cfg.zones[0];
+                let (place, local) = self.zone(0);
                 label(
-                    &format!("UTC {:+.2}", z as f32 / 60.),
-                    &(Utc::now() + chrono::Duration::minutes(z.into()))
-                        .format("%H:%M")
+                    &place,
+                    &local
+                        .format(veladock::clock(self.cfg.use12, false))
                         .to_string(),
                 );
             }
             "World Clocks" => {
-                for (i, z) in self.cfg.zones.iter().enumerate() {
-                    let t = Utc::now() + chrono::Duration::minutes((*z).into());
+                for i in 0..3 {
+                    let (_, t) = self.zone(i);
                     analog(
                         ui,
                         pos2(r.left() + r.width() * (i as f32 + 0.5) / 3., c.y),
@@ -1671,7 +1751,20 @@ impl Dock {
             "Keyboard" => symbol("⌨"),
             "Do Not Disturb" => symbol("☾"),
             "Notifications" => symbol("☷"),
-            "Quick Toggles" => symbol("WiFi   BT   ◎   ✈"),
+            "Quick Toggles" => {
+                for (i, title) in ["Wi-Fi", "BT", "◎", "✈"].iter().enumerate() {
+                    let at = pos2(r.left() + (i as f32 + 0.5) * r.width() / 4., c.y);
+                    let active = self.page == id && self.radio_tab == i;
+                    p.circle_filled(at, h * 0.33, if active { BLUE } else { tint });
+                    text(
+                        ui,
+                        at,
+                        title,
+                        if i < 2 { 11. * s } else { 17. * s },
+                        if active { Color32::WHITE } else { fg },
+                    );
+                }
+            }
             "Wallpaper Gallery" => label("Обои", "Галерея"),
             _ => {
                 if let Some(data) = self.feeds.values.get(id) {
@@ -1690,8 +1783,82 @@ impl Dock {
         }
     }
 
+    fn quick(&mut self, ui: &mut Ui) {
+        use radio::Action;
+        if let Some(pending) = &self.updating {
+            match pending.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.spinner();
+                    return;
+                }
+                Ok(Ok(state)) => {
+                    self.radios = state;
+                    self.err.clear();
+                }
+                Ok(Err(e)) => {
+                    self.err = e;
+                    self.radios = Default::default();
+                }
+                Err(_) => self.err = "Нет ответа от Windows".into(),
+            }
+            self.updating = None;
+        }
+        let mut action = None;
+        ui.horizontal_wrapped(|u| {
+            for (i, label) in radio::LABELS.iter().enumerate() {
+                if u.selectable_value(&mut self.radio_tab, i, *label).changed() {
+                    self.radios = Default::default();
+                    action = Some(Action::Read);
+                }
+            }
+        });
+        for (radio, title, on) in &self.radios.controls {
+            let mut active = *on;
+            if ui.checkbox(&mut active, title).changed() {
+                action = Some(Action::Change(radio.clone(), active));
+            }
+        }
+        if let Some(mut on) = self.radios.hotspot
+            && ui.checkbox(&mut on, "Мобильная точка доступа").changed()
+        {
+            action = Some(Action::Hotspot(on));
+        }
+        if self.radio_tab == 0 && !self.radios.profiles.is_empty() {
+            ui.label("Сохранённые сети поблизости");
+            for profile in &self.radios.profiles {
+                ui.horizontal(|u| {
+                    u.label(format!("{}   {} %", profile.name, profile.quality));
+                    if u.button(if profile.connected {
+                        "Отключиться"
+                    } else {
+                        "Подключиться"
+                    })
+                    .clicked()
+                    {
+                        action = Some(Action::Join(profile.clone()));
+                    }
+                });
+            }
+        } else if self.radio_tab == 3 {
+            ui.weak("Режим полёта переключается в системных настройках.");
+        } else if self.radios.controls.is_empty() && self.radios.hotspot.is_none() {
+            ui.weak("Windows не предоставила доступный адаптер.");
+        }
+        ui.horizontal(|u| {
+            if u.button("Обновить").clicked() {
+                action = Some(Action::Read);
+            }
+            if u.button("Открыть настройки Windows").clicked() {
+                shell::open(radio::SETTINGS[self.radio_tab]);
+            }
+        });
+        if let Some(a) = action {
+            self.updating = Some(radio::start(self.radio_tab, a));
+        }
+    }
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
+            "Quick Toggles" => self.quick(ui),
             "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands"
             | "Wallpaper Gallery" => self.files(ui, id),
             "Audio Output" | "Microphone" => {
@@ -1761,9 +1928,34 @@ impl Dock {
                 }
             }
             id if id.starts_with("Now Playing") => {
-                ui.label(&self.m.song.title);
-                ui.weak(&self.m.song.artist);
-                ui.add(ProgressBar::new(self.m.song.progress));
+                if self.m.song.title.is_empty() {
+                    ui.weak("Нет активного плеера");
+                }
+                ui.horizontal(|ui| {
+                    if let Some(art) = &self.cover {
+                        ui.image((art.id(), Vec2::splat(88.)));
+                    }
+                    ui.vertical(|ui| {
+                        ui.strong(&self.m.song.title);
+                        ui.weak(&self.m.song.artist);
+                    });
+                });
+                let length = self.m.song.duration;
+                let mut progress = self.m.song.progress;
+                ui.horizontal(|u| {
+                    u.label(duration((length as f32 * progress) as u64));
+                    let r = u.add_enabled(
+                        length > 0,
+                        Slider::new(&mut progress, 0.0..=1.).show_value(false),
+                    );
+                    if r.drag_stopped() || r.changed() && !r.dragged() {
+                        metrics::seek(progress);
+                    }
+                    if r.changed() {
+                        self.m.song.progress = progress;
+                    }
+                    u.label(duration(length));
+                });
                 ui.horizontal(|u| {
                     for (k, t) in [
                         (VK_MEDIA_PREV_TRACK, "◀◀"),
@@ -1777,8 +1969,8 @@ impl Dock {
                 });
             }
             "CPU" | "RAM" | "Temperature" | "Top CPU" | "Top RAM" | "Language" | "Tray"
-            | "Theme Toggle" | "Quick Toggles" | "Do Not Disturb" | "Notifications"
-            | "Keyboard" | "Show Desktop" | "Screenshot Capture" => {
+            | "Theme Toggle" | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop"
+            | "Screenshot Capture" => {
                 if ui.button("Выполнить").clicked() {
                     self.page.clear();
                     self.click(id, ui.max_rect(), ui.max_rect().center())
