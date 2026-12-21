@@ -21,7 +21,7 @@ struct Frame {
     ctx: egui::Context,
     dock: Dock,
     bounds: [i32; 4],
-    last: [i32; 11],
+    last: [i32; 12],
     visible: bool,
     next: Instant,
     repaint: Instant,
@@ -109,7 +109,7 @@ impl Frame {
             ctx,
             dock: Dock::new(cfg, hwnd),
             bounds: [0; 4],
-            last: [-1; 11],
+            last: [-1; 12],
             visible: false,
             next: Instant::now(),
             repaint: Instant::now(),
@@ -135,25 +135,32 @@ impl Frame {
         let (sw, sh) = (sz.width as i32, sz.height as i32);
         self.bounds = [p.x, p.y, p.x + sw, p.y + sh];
         self.dock.bounds = self.bounds;
-        let dock = &self.dock;
-        let popup = !dock.page.is_empty();
         self.dock.screen_width = (sw as f32 / scale).max(1.);
         let dock = &self.dock;
-        let width = ((dock
-            .width()
-            .max(if popup { dock.popup_width() } else { 0. })
-            * scale)
-            .ceil() as i32)
-            .min(if dock.cfg.style.full_width {
-                sw
-            } else {
-                sw - 8
-            });
+        let popup = !dock.page.is_empty();
+        let strip = ((dock.width() * scale).ceil() as i32).min(if dock.cfg.style.full_width {
+            sw
+        } else {
+            sw - 8
+        });
+        let panel = if popup {
+            ((dock.popup_width() * scale).round() as i32).min(sw - 8)
+        } else {
+            0
+        };
+        let anchor = if matches!(dock.page.as_str(), "widgets" | "settings") {
+            None
+        } else {
+            dock.anchor.map(|x| (x * scale).round() as i32)
+        };
+        let [left, width, start, panel_left] = dock.cfg.style.place(sw, strip, panel, anchor);
+        self.dock.geometry = [start, strip, panel_left, panel].map(|n| n as f32 / scale);
+        let dock = &self.dock;
         let height = (((dock.height() + if popup { dock.popup_height() + 8. } else { 0. }) * scale)
             .ceil() as i32)
             .min(sh - 120)
             .max(32);
-        let x = p.x + dock.cfg.style.offset((sw - width) as f32) as i32;
+        let x = p.x + left;
         let lift = (dock.cfg.lift as f32 * scale) as i32;
         let y = if dock.cfg.top {
             p.y + lift
@@ -172,11 +179,6 @@ impl Frame {
         } else {
             255
         };
-        let panel = if popup {
-            ((dock.popup_width() * scale) as i32).min(width)
-        } else {
-            0
-        };
         let bar = (dock.height() * scale).round() as i32 * if dock.cfg.top { 1 } else { -1 };
         let edge = if dock.cfg.autohide || dock.cfg.style.float {
             0
@@ -189,8 +191,6 @@ impl Frame {
         } else {
             (x, y, width, height, alpha, panel, bar)
         };
-        let strip = ((dock.width() * scale).ceil() as i32).min(width);
-        let start = dock.cfg.style.offset((width - strip) as f32).round() as i32;
         let gap = (8. * scale).round() as i32;
         let radius = if dock.picker.is_some() {
             0
@@ -207,6 +207,7 @@ impl Frame {
             bar,
             strip,
             start,
+            panel_left,
             gap,
             radius,
         ];
@@ -221,7 +222,7 @@ impl Frame {
                 height,
                 radius,
                 alpha,
-                (panel, strip, start, gap),
+                (panel, strip, start, panel_left, gap),
                 bar,
             );
             self.last = key;
@@ -251,6 +252,15 @@ impl Frame {
                 self.window.request_redraw();
             }
         }
+    }
+    fn pointer(&self) -> egui::Pos2 {
+        let p = shell::cursor();
+        let scale = self.window.scale_factor() as f32;
+        let origin = self.window.inner_position().unwrap_or_default();
+        egui::pos2(
+            (p.x - origin.x) as f32 / scale,
+            (p.y - origin.y) as f32 / scale,
+        )
     }
     fn render(&mut self, el: &ActiveEventLoop) {
         let input = self.input.take_egui_input(&self.window);
@@ -301,7 +311,11 @@ impl ApplicationHandler for Runner {
             }
             // egui-winit marks RedrawRequested itself as repaintable. Rendering schedules its own deadline.
             WindowEvent::RedrawRequested => return f.render(el),
-            WindowEvent::DroppedFile(path) => f.dock.pin(path.to_string_lossy().into_owned()),
+            WindowEvent::HoveredFile(_) => f.dock.file_hover(true),
+            WindowEvent::HoveredFileCancelled => f.dock.file_hover(false),
+            WindowEvent::DroppedFile(path) => f
+                .dock
+                .drop_file(f.pointer(), path.to_string_lossy().into_owned()),
             WindowEvent::Focused(false)
                 if f.dock.page != "preview"
                     && shell::pid(shell::foreground()) != std::process::id() =>
@@ -317,6 +331,9 @@ impl ApplicationHandler for Runner {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(f) = self.0.as_mut() else { return };
         if Instant::now() >= f.next {
+            if f.dock.file_hovering() {
+                f.dock.external_hover(f.pointer());
+            }
             let changed = f.dock.tick();
             f.layout();
             let busy = f.ctx.is_using_pointer();

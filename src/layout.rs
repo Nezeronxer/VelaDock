@@ -44,6 +44,23 @@ impl Style {
     pub fn offset(&self, extra: f32) -> f32 {
         extra.max(0.) * (1. + f32::from(self.align)) / 2.
     }
+    pub fn place(&self, screen: i32, strip: i32, panel: i32, anchor: Option<i32>) -> [i32; 4] {
+        let bar = self.offset((screen - strip) as f32) as i32;
+        if panel == 0 {
+            return [bar, strip, 0, 0];
+        }
+        let left = anchor.map_or_else(
+            || self.offset((screen - panel) as f32) as i32,
+            |x| (bar + x - panel / 2).clamp(0, (screen - panel).max(0)),
+        );
+        let start = bar.min(left);
+        [
+            start,
+            (bar + strip).max(left + panel) - start,
+            bar - start,
+            left - start,
+        ]
+    }
     pub fn strip_width(&self, natural: f32, screen: f32) -> f32 {
         if self.full_width {
             return screen;
@@ -159,6 +176,30 @@ mod tests {
         assert!(s.layout.is_empty());
         assert_eq!(s.notes, "Общая");
         assert_eq!((s.profiles.len(), s.active), (1, 0));
+    }
+    #[test]
+    fn popups_stay_on_screen_without_moving_the_dock() {
+        for align in [-1, 0, 1] {
+            let s = Style {
+                align,
+                ..Default::default()
+            };
+            let original = s.place(1024, 800, 0, None)[0];
+            for width in [230, 420, 1024] {
+                for x in [None, Some(0), Some(120), Some(520), Some(799)] {
+                    let [left, w, bar, panel] = s.place(1024, 800, width, x);
+                    assert_eq!(bar + left, original);
+                    assert!(
+                        left >= 0
+                            && panel >= 0
+                            && bar >= 0
+                            && panel + width <= w
+                            && bar + 800 <= w
+                            && left + w <= 1024
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn strip_clamps_width_and_alignment() {

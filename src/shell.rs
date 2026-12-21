@@ -16,6 +16,7 @@ use winit::{
 };
 use winreg::{RegKey, enums::*};
 
+pub mod apps;
 pub fn hwnd(w: &Window) -> HWND {
     let RawWindowHandle::Win32(h) = w.window_handle().unwrap().as_raw() else {
         unreachable!()
@@ -188,13 +189,12 @@ pub fn round(
     height: i32,
     r: i32,
     alpha: u8,
-    (panel, strip, start, gap): (i32, i32, i32, i32),
+    (panel, strip, start, left, gap): (i32, i32, i32, i32, i32),
     bar: i32,
 ) {
     unsafe {
         let region = if panel > 0 {
             let edge = bar.abs();
-            let left = (width - panel) / 2;
             let (first, last, top, bottom) = if bar > 0 {
                 (0, edge, edge + gap, height)
             } else {

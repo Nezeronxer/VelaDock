@@ -67,6 +67,18 @@ impl Dock {
     }
     pub(super) fn listen(&mut self) {
         match self.smart.keys.update(&mut self.cfg, &mut self.err) {
+            voice::APPS if self.picker.is_none() => {
+                self.dismiss();
+                self.launch.window = 0;
+                self.launch.selected = 0;
+                self.go("switch");
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd);
+                }
+            }
+            id @ voice::APPS..=voice::LAST_APP if self.picker.is_none() => {
+                self.click_app((id - voice::APPS) as usize, false)
+            }
             voice::TALK if self.cfg.talk_key && self.picker.is_none() => self.talk(true),
             voice::TODO if self.cfg.todo_key && self.picker.is_none() => {
                 self.go("Todos");

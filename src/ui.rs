@@ -20,11 +20,14 @@ pub struct Dock {
     hover: Option<(HWND, Instant)>,
     previews: Vec<(HWND, Rect, shell::Thumbnail)>,
     preview_time: Instant,
+    preview_page: usize,
     pub cfg: Settings,
     pub hwnd: HWND,
     pub taskbar: shell::Taskbar,
     pub monitors: usize,
     pub screen_width: f32,
+    pub anchor: Option<f32>,
+    pub geometry: [f32; 4],
     selected_tile: Option<usize>,
     profile_selection: usize,
     confirm_remove: bool,
@@ -42,6 +45,7 @@ pub struct Dock {
     pins: Vec<String>,
     resolved: HashMap<String, String>,
     launchers: Vec<veladock::launcher::Item>,
+    launch: apps::State,
     app_menu: Option<(String, Option<HWND>, bool)>,
     recent_window: HWND,
     icons: HashMap<String, Option<TextureHandle>>,
@@ -106,6 +110,7 @@ impl Dock {
             hover: None,
             previews: vec![],
             preview_time: Instant::now(),
+            preview_page: 0,
             cfg,
             hwnd,
             taskbar: shell::Taskbar::new(),
@@ -123,6 +128,7 @@ impl Dock {
             pins: shell::pinned(),
             resolved: HashMap::new(),
             launchers: vec![],
+            launch: Default::default(),
             app_menu: None,
             recent_window: HWND::default(),
             icons: HashMap::new(),
@@ -142,6 +148,8 @@ impl Dock {
             pomo: Timer::default(),
             cycle: Cycle::default(),
             screen_width: 1024.,
+            anchor: None,
+            geometry: [0.; 4],
             selected_tile: None,
             profile_selection: 0,
             confirm_remove: false,
@@ -198,7 +206,9 @@ impl Dock {
     }
     pub fn pin(&mut self, path: String) {
         self.cfg.hidden_pins.retain(|p| p != &path);
-        if !self.cfg.pins.contains(&path) && !self.pins.contains(&path) {
+        if !self.cfg.pins.contains(&path)
+            && (!self.cfg.apps.windows_pins || !self.pins.contains(&path))
+        {
             self.cfg.pins.push(path);
         }
         if !self.cfg.layout.iter().any(|w| w == "Apps") {
@@ -209,7 +219,11 @@ impl Dock {
         let pins = self
             .pins
             .iter()
-            .filter(|p| !self.cfg.hidden_pins.contains(p))
+            .filter(|p| {
+                self.cfg.apps.windows_pins
+                    && !self.cfg.hidden_pins.contains(p)
+                    && !self.cfg.pins.contains(p)
+            })
             .chain(&self.cfg.pins);
         let resolved = &mut self.resolved;
         for path in pins.clone() {
@@ -220,10 +234,10 @@ impl Dock {
                 );
             }
         }
-        self.launchers = veladock::launcher::group(
+        self.launchers = self.cfg.apps.arrange(veladock::launcher::group(
             pins.map(|p| (p.as_str(), resolved[p].as_str())),
             self.apps.iter().map(|a| a.path.as_str()),
-        );
+        ));
     }
     fn launcher_window(&self, i: usize) -> Option<&shell::App> {
         let item = self.launchers.get(i.checked_sub(1)?)?;
@@ -519,6 +533,7 @@ impl Dock {
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
             "widgets" => 1152.,
+            "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
             "from" | "to" => 400.,
             "menu" => 310.,
             "profiles" => 320.,
@@ -533,7 +548,7 @@ impl Dock {
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
             "menu" => {
                 let base = if self.context == "Apps" && self.app_menu.is_some() {
-                    385.
+                    (446. + 28. * self.launch.docs.len() as f32).min(568.)
                 } else if self.context.is_empty() {
                     198.
                 } else {
@@ -548,11 +563,22 @@ impl Dock {
             "settings" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
             "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
             | "Todos" | "Notes" => 500.,
-            "preview" => 185.,
+            "preview" => {
+                if self.preview_apps().count() > 3 {
+                    212.
+                } else {
+                    185.
+                }
+            }
+            "group" | "stack" | "recycle" => self.file_height(),
             _ => 350.,
         }
     }
     pub fn dismiss(&mut self) {
+        self.anchor = None;
+        self.launch.drag = None;
+        self.launch.docs.clear();
+        self.launch.pending.clear();
         self.smart.listening = None;
         self.token.clear();
         self.client.clear();
@@ -565,6 +591,7 @@ impl Dock {
         }
     }
     fn go(&mut self, id: &str) {
+        self.launch.pending.clear();
         self.page = if self.page == id {
             String::new()
         } else {
@@ -705,17 +732,18 @@ impl Dock {
                     ),
                     vec2(r.width(), h),
                 );
-                let bar = Rect::from_min_size(
-                    bar.min + vec2(self.cfg.style.offset(r.width() - self.width()), 0.),
-                    vec2(self.width().min(r.width()), h),
+                let [start, strip, panel_left, panel_width] = self.geometry;
+                let bar = Rect::from_min_size(bar.min + vec2(start, 0.), vec2(strip, h));
+                let bounds = Rect::from_min_size(
+                    r.min + vec2(panel_left, 0.),
+                    vec2(panel_width, r.height()),
                 );
-                let bounds = r.shrink2(vec2(((r.width() - self.popup_width()) * 0.5).max(0.), 0.));
                 let panel = if self.cfg.top {
                     Rect::from_min_max(pos2(bounds.left(), bar.bottom() + 8.), bounds.max)
                 } else {
                     Rect::from_min_max(bounds.min, pos2(bounds.right(), bar.top() - 8.))
                 };
-                if panel.height() > 32. && !self.page.is_empty() {
+                if panel.width() > 32. && panel.height() > 32. && !self.page.is_empty() {
                     ui.painter().rect_filled(
                         panel,
                         self.cfg.style.radius,
@@ -742,6 +770,10 @@ impl Dock {
                             ui.heading(match page.as_str() {
                                 "settings" => "Настройки",
                                 "profiles" => "Профили",
+                                "switch" => "Открытые окна",
+                                "stack" => stem(&self.launch.stack),
+                                "group" => "Группа приложений",
+                                "recycle" => "Корзина",
                                 "menu" => "VelaDock",
                                 "from" => "Конвертировать из",
                                 "to" => "Конвертировать в",
@@ -763,6 +795,10 @@ impl Dock {
                                 "from" | "to" => self.fx_picker(ui, page == "to"),
                                 "settings" => self.settings(ui),
                                 "profiles" => self.choose_profile(ui),
+                                "switch" => self.switch_windows(ui),
+                                "stack" => self.stack(ui),
+                                "group" => self.folder(ui),
+                                "recycle" => self.show_recycle(ui),
                                 _ => self.detail(ui, &page),
                             }
                         });
@@ -789,6 +825,11 @@ impl Dock {
     }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let h = r.height();
+        if let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+            && r.contains(p)
+        {
+            self.anchor = Some(p.x - self.geometry[0]);
+        }
         let more = Rect::from_min_size(pos2(r.right() - 37., r.top()), vec2(31., h));
         let response = ui.interact(more, Id::new("menu"), Sense::click_and_drag());
         text(ui, more.center(), "•••", 15., ui.visuals().text_color());
@@ -817,6 +858,8 @@ impl Dock {
         }
         self.offset = self.offset.clamp(0., overflow);
         let mut x = area.left() - self.offset + self.cfg.style.offset(r.width() - content);
+        self.launch.bar = None;
+        self.launch.bin = None;
         let mut dest = self.cfg.layout.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         for (index, id) in self.cfg.layout.clone().iter().enumerate() {
@@ -830,6 +873,15 @@ impl Dock {
                 continue;
             }
             let resp = ui.interact(rect, Id::new(("tile", id)), Sense::click_and_drag());
+            if id == "Apps" {
+                self.launch.bar = Some(rect);
+                if self.page != "widgets" {
+                    self.app_input(ui, rect, &resp);
+                }
+            }
+            if id == "Recycle Bin" {
+                self.launch.bin = Some(rect.intersect(area));
+            }
             let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
             self.paint(ui, rect, id, resp.hovered(), inline);
             if id == "Currency" && self.page != "widgets" {
@@ -841,6 +893,7 @@ impl Dock {
                 self.search_field(ui, id == "Commands", Some(field));
             }
             if id == "Apps"
+                && self.launch.drag.is_none()
                 && self.cfg.style.previews
                 && (self.page.is_empty() || self.page == "preview")
                 && resp.hovered()
@@ -852,11 +905,18 @@ impl Dock {
                         && h == app.handle
                     {
                         if since.elapsed().as_millis() > 420 && !resp.dragged() && !resp.clicked() {
+                            self.anchor = Some(
+                                rect.left() - self.geometry[0]
+                                    + 4.
+                                    + (i as f32 - f32::from(self.cfg.style.start) + 0.5)
+                                        * (self.height() - 9.),
+                            );
                             self.page = "preview".into();
                             self.preview_time = Instant::now();
                         }
                     } else {
                         self.hover = Some((app.handle, Instant::now()));
+                        self.preview_page = 0;
                         ui.ctx()
                             .request_repaint_after(std::time::Duration::from_millis(430));
                     }
@@ -868,25 +928,31 @@ impl Dock {
             }
             if resp.secondary_clicked() {
                 self.context = id.clone();
-                self.app_menu = if id == "Apps" {
-                    resp.interact_pointer_pos().and_then(|pos| {
-                        let i = self.app_position(pos.x - rect.left());
-                        let item = self.launchers.get(i.checked_sub(1)?)?;
-                        Some((
-                            item.path.clone(),
-                            self.launcher_window(i).map(|a| a.handle),
-                            item.pinned,
-                        ))
-                    })
-                } else {
-                    None
-                };
+                self.app_menu = None;
+                if id == "Apps"
+                    && let Some(p) = resp.interact_pointer_pos()
+                {
+                    let i = self.app_position(p.x - rect.left());
+                    if i == 0 && self.page != "widgets" {
+                        self.dismiss();
+                        shell::shortcut(&[VK_LWIN, VK_X]);
+                        return;
+                    }
+                    self.start_menu(i);
+                }
                 self.go("menu");
             }
-            if resp.drag_started() && (!self.cfg.style.locked || self.page == "widgets") {
+            if resp.drag_started()
+                && self.launch.drag.is_none()
+                && (!self.cfg.style.locked || self.page == "widgets")
+            {
                 self.drag = Some(id.clone());
             }
-            if resp.dragged() && self.page != "widgets" && !self.cfg.style.locked {
+            if resp.dragged()
+                && self.launch.drag.is_none()
+                && self.page != "widgets"
+                && !self.cfg.style.locked
+            {
                 let y = shell::cursor().y;
                 if y < self.bounds[1] + 70 {
                     self.cfg.top = true
@@ -994,17 +1060,7 @@ impl Dock {
         match id {
             "Apps" => {
                 let i = self.app_position(p.x - r.left());
-                if i == 0 {
-                    shell::shortcut(&[VK_LWIN])
-                } else if let Some(a) = self.launcher_window(i) {
-                    let h = a.handle;
-                    self.page.clear();
-                    self.hover = None;
-                    shell::activate(h, self.last);
-                } else if let Some(item) = self.launchers.get(i - 1) {
-                    shell::open(&item.path);
-                    self.page.clear();
-                }
+                self.click_app(i, false);
             }
             "Currency"
                 if portion > 0.72
@@ -1170,6 +1226,12 @@ impl Dock {
         {
             ui.strong(short(stem(&path), 28));
             if !path.is_empty()
+                && self
+                    .cfg
+                    .apps
+                    .groups
+                    .iter()
+                    .all(|g| !g.paths.contains(&path))
                 && ui
                     .button(if pinned {
                         "Открепить в VelaDock"
@@ -1180,6 +1242,7 @@ impl Dock {
             {
                 if pinned {
                     self.cfg.pins.retain(|p| p != &path);
+                    self.cfg.apps.detach(&path);
                     if self.pins.contains(&path) {
                         self.cfg.hidden_pins.push(path.clone());
                     }
@@ -1189,6 +1252,9 @@ impl Dock {
                 self.regroup();
                 self.save();
                 self.page.clear();
+            }
+            if !path.is_empty() {
+                self.app_actions(ui, &path, h);
             }
             if let Some(h) = h
                 && self.apps.iter().any(|a| a.handle == h)
@@ -1512,10 +1578,12 @@ impl Dock {
             _ => self.accent(),
         };
         let radius = self.cfg.style.radius.min((h / 2.) as u8);
-        if !self.cfg.style.clean || hover {
+        if (!self.cfg.style.clean && (id != "Apps" || self.cfg.apps.cards))
+            || (hover && id != "Apps")
+        {
             p.rect_filled(r, radius, tint);
         }
-        if hover || matches!(id, "Pomodoro" | "Timer") {
+        if hover && id != "Apps" || matches!(id, "Pomodoro" | "Timer") {
             p.rect_stroke(
                 r,
                 radius,
@@ -1554,66 +1622,7 @@ impl Dock {
             text(ui, c + vec2(0., 9. * s), title, 8. * s, sub);
         };
         match id {
-            "Apps" => {
-                let step = self.height() - 9.;
-                let center = |i: usize| pos2(r.left() + 4. + (i as f32 + 0.5) * step, c.y);
-                if self.cfg.style.start {
-                    for i in [-1., 1.] {
-                        for j in [-1., 1.] {
-                            p.rect_filled(
-                                Rect::from_center_size(
-                                    center(0) + vec2(i, j) * 6.7 * s,
-                                    vec2(11., 11.) * s,
-                                ),
-                                1,
-                                fg,
-                            );
-                        }
-                    }
-                }
-                for (i, item) in self.launchers.iter().enumerate() {
-                    let path = item.path.as_str();
-                    let app = item.windows.first().and_then(|n| self.apps.get(*n));
-                    let pt = center(i + usize::from(self.cfg.style.start));
-                    let rect = Rect::from_center_size(pt, Vec2::splat(31. * s));
-                    if !ui.is_rect_visible(rect) {
-                        continue;
-                    }
-                    let icon = self.icons.entry(path.to_owned()).or_insert_with(|| {
-                        shell::icon(path)
-                            .map(|im| ui.ctx().load_texture(path, im, TextureOptions::LINEAR))
-                    });
-                    if let Some(icon) = icon {
-                        p.image(
-                            icon.id(),
-                            rect,
-                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        let name = app.map_or(path, |a| &a.title);
-                        text(ui, pt, &short(name, 2), 14., fg);
-                    }
-                    if app.is_some() {
-                        let width = if item
-                            .windows
-                            .iter()
-                            .any(|i| self.apps[*i].handle == self.last)
-                        {
-                            15.
-                        } else if item.windows.len() > 1 {
-                            9.
-                        } else {
-                            4.
-                        };
-                        p.rect_filled(
-                            Rect::from_center_size(pos2(pt.x, r.bottom() - 4.), vec2(width, 3.)),
-                            2,
-                            self.accent(),
-                        );
-                    }
-                }
-            }
+            "Apps" => self.paint_apps(ui, r, fg, hover),
             "CPU" => ring(m.cpu, "CPU"),
             "RAM" => ring(m.ram, "RAM"),
             "Top CPU" | "Top RAM" => {
@@ -2591,6 +2600,7 @@ impl Drop for Dock {
         self.save();
     }
 }
+mod apps;
 mod clocks;
 mod files;
 mod layout;

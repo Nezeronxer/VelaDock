@@ -73,6 +73,17 @@ pub(super) fn installed() -> Vec<String> {
 }
 
 impl Dock {
+    pub(super) fn preview_apps(&self) -> impl Iterator<Item = &shell::App> {
+        let hovered = self
+            .hover
+            .and_then(|(h, _)| self.apps.iter().find(|a| a.handle == h));
+        self.apps.iter().filter(move |x| {
+            hovered.is_some_and(|app| {
+                x.handle == app.handle
+                    || self.cfg.apps.grouped && !app.path.is_empty() && x.path == app.path
+            })
+        })
+    }
     pub(super) fn preview(&mut self, ui: &mut Ui) {
         if ui.rect_contains_pointer(ui.max_rect()) {
             self.preview_time = Instant::now();
@@ -82,32 +93,44 @@ impl Dock {
             self.hover = None;
             return;
         }
-        let Some(app) = self
-            .hover
-            .and_then(|(h, _)| self.apps.iter().find(|a| a.handle == h))
-        else {
+        let pages = self.preview_apps().count().div_ceil(3);
+        if pages == 0 {
             self.page.clear();
             return;
-        };
+        }
+        self.preview_page = self.preview_page.min(pages - 1);
+        if pages > 1 {
+            ui.horizontal(|u| {
+                if u.button("‹").clicked() {
+                    self.preview_page = (self.preview_page + pages - 1) % pages;
+                }
+                u.label(format!("{} / {pages}", self.preview_page + 1));
+                if u.button("›").clicked() {
+                    self.preview_page = (self.preview_page + 1) % pages;
+                }
+            });
+        }
         let mut keep = Vec::new();
-        let list: Vec<_> = self
-            .apps
-            .iter()
-            .filter(|x| x.handle == app.handle || !app.path.is_empty() && x.path == app.path)
+        let list = self
+            .preview_apps()
+            .skip(self.preview_page * 3)
             .take(3)
-            .collect();
-        let width = (ui.available_width() - 15.) / list.len().max(1) as f32;
+            .map(|a| (a.handle, a.title.clone()))
+            .collect::<Vec<_>>();
+        let width = (ui.available_width() - 8. * (list.len() - 1) as f32) / list.len() as f32;
         ui.horizontal(|u| {
-            for app in list {
-                let h = app.handle;
+            for (h, title) in list {
                 u.vertical(|u| {
                     u.set_width(width);
                     u.horizontal(|u| {
-                        if u.button("×").on_hover_text("Закрыть окно").clicked() {
-                            shell::close_window(h);
-                            self.page.clear();
-                        }
-                        u.label(short(&app.title, ((width - 45.) / 8.) as usize));
+                        u.label(short(&title, ((width - 45.) / 8.) as usize));
+                        u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                            if u.button("×").on_hover_text("Закрыть окно").clicked() {
+                                shell::close_window(h);
+                                self.page.clear();
+                                self.hover = None;
+                            }
+                        });
                     });
                     let (r, resp) = u.allocate_exact_size(vec2(width, 120.), Sense::click());
                     if resp.clicked() {
@@ -130,7 +153,7 @@ impl Dock {
                             text(
                                 u,
                                 r.center(),
-                                &short(&app.title, 16),
+                                &short(&title, 16),
                                 13.,
                                 u.visuals().text_color(),
                             );
@@ -144,6 +167,26 @@ impl Dock {
     pub(super) fn files(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Apps" => {
+                ui.horizontal(|u| {
+                    for (caption, folder) in
+                        [("Закрепить файл…", false), ("Закрепить папку…", true)]
+                    {
+                        if u.button(caption).clicked() {
+                            match shell::choose(self.hwnd, folder) {
+                                Ok(Some(path)) if shell::local_path(&path) => {
+                                    self.pin(path);
+                                    self.regroup();
+                                    self.save();
+                                }
+                                Ok(Some(_)) => {
+                                    self.err = "Выберите локальный файл или папку".into()
+                                }
+                                Ok(None) => {}
+                                Err(e) => self.err = e.to_string(),
+                            }
+                        }
+                    }
+                });
                 ui.label("Перетащите ярлык или файл на панель для закрепления.");
                 if !self.cfg.hidden_pins.is_empty()
                     && ui.button("Показать скрытые ярлыки Windows").clicked()
@@ -163,7 +206,9 @@ impl Dock {
                     });
                 }
                 if let Some(i) = remove {
-                    self.cfg.pins.remove(i);
+                    let path = self.cfg.pins.remove(i);
+                    self.cfg.apps.detach(&path);
+                    self.regroup();
                 }
                 for app in &self.apps {
                     ui.horizontal(|u| {

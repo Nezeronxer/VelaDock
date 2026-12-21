@@ -20,12 +20,17 @@ use windows_future::AsyncStatus;
 
 pub const TALK: i32 = 0x5601;
 pub const TODO: i32 = 0x5602;
+pub const APPS: i32 = 0x5610;
+pub const LAST_APP: i32 = APPS + 10;
 thread_local! { static PRESSED:Cell<i32> = const {Cell::new(0)}; }
 
 // Observe just our own registered shortcuts in winit's existing Windows message loop.
 pub fn hotkey(msg: &MSG) -> bool {
     let id = msg.wParam.0 as i32;
-    if msg.message == WM_HOTKEY && msg.hwnd.is_invalid() && matches!(id, TALK | TODO) {
+    if msg.message == WM_HOTKEY
+        && msg.hwnd.is_invalid()
+        && matches!(id, TALK | TODO | APPS..=LAST_APP)
+    {
         PRESSED.set(id);
         true
     } else {
@@ -36,8 +41,40 @@ pub fn hotkey(msg: &MSG) -> bool {
 #[derive(Default)]
 pub struct Keys {
     registered: [bool; 2],
+    mode: usize,
+    apps: [bool; 11],
 }
 impl Keys {
+    fn register_apps(&mut self, mode: usize) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        for (i, key) in b"T1234567890".iter().enumerate() {
+            let id = APPS + i as i32;
+            unsafe {
+                if self.apps[i] {
+                    let _ = UnregisterHotKey(None, id);
+                }
+                let modifier = if mode == 1 {
+                    MOD_WIN
+                } else {
+                    MOD_CONTROL | MOD_ALT
+                };
+                self.apps[i] = mode != 0
+                    && RegisterHotKey(None, id, modifier | MOD_NOREPEAT, u32::from(*key)).is_ok();
+            }
+        }
+    }
+    pub fn unavailable(&self) -> String {
+        "T1234567890"
+            .chars()
+            .enumerate()
+            .filter(|(i, _)| self.mode != 0 && !self.apps[*i])
+            .map(|(_, c)| c.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
     pub fn update(&mut self, settings: &mut veladock::Settings, err: &mut String) -> i32 {
         for (i, (id, enabled, key, caption)) in [
             (TALK, &mut settings.talk_key, VK_SPACE, "Alt+Space"),
@@ -63,11 +100,13 @@ impl Keys {
             }
             self.registered[i] = *enabled;
         }
+        self.register_apps(settings.apps.keys);
         PRESSED.replace(0)
     }
 }
 impl Drop for Keys {
     fn drop(&mut self) {
+        self.register_apps(0);
         for (i, id) in [TALK, TODO].into_iter().enumerate() {
             if self.registered[i] {
                 unsafe {

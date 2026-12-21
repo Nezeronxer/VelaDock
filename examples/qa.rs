@@ -191,6 +191,7 @@ mod vm {
                 "Day Progress",
                 "Clock",
             ],
+            "launch" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
             "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
             "world" => &["World Clocks", "World Time", "Clock", "Flip Clock"],
             "clocks" => &[
@@ -339,6 +340,22 @@ mod vm {
         };
         let now = Local::now();
         cfg.set_done(2, true, now.date_naive());
+        if preset == "launch" {
+            let data = folder.join("Sample");
+            fs::create_dir(&data)?;
+            fs::write(data.join("Disposable-Only.txt"), "VelaDock")?;
+            fs::write(data.join("Keep-this.txt"), "Keep")?;
+            cfg.apps.windows_pins = false;
+            cfg.apps.keys = 2;
+            cfg.pins = [
+                r"C:\Windows\System32\notepad.exe",
+                r"C:\Windows\System32\charmap.exe",
+                r"C:\Windows\System32\mspaint.exe",
+            ]
+            .map(String::from)
+            .to_vec();
+            cfg.pins.push(data.to_string_lossy().into_owned());
+        }
         if preset == "profiles" {
             cfg.duplicate();
             cfg.profiles[1].name = "Работа".into();

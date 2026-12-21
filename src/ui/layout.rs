@@ -89,9 +89,8 @@ impl Dock {
                 u.selectable_value(&mut self.cfg.monitor, n, format!("Экран {}", n + 1));
             }
         });
-        ui.horizontal_wrapped(|u| {
-            u.checkbox(&mut self.cfg.style.start, "Кнопка «Пуск»");
-            u.checkbox(&mut self.cfg.style.previews, "Миниатюры окон");
+        ui.collapsing("Приложения и кнопка «Пуск»", |u| {
+            self.app_settings(u)
         });
         ui.collapsing("Профили панели", |u| {
             self.profile_list(u, true);

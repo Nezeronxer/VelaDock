@@ -19,7 +19,7 @@ qrcodegen = "1.8"
 windows-collections = "0.3"
 windows-future = "0.3"
 egui = "0.32.3"
-image = {version="0.25",default-features=false,features=["jpeg","png","bmp"]}
+image = {version="0.25",default-features=false,features=["jpeg","png","bmp","ico"]}
 egui-directx11 = "0.11"
 egui-winit = {version="0.32.3", default-features=false, features=["clipboard"]}
 winit = { version="0.30", default-features=false, features=["rwh_06"] }
@@ -27,11 +27,11 @@ sysinfo = "0.37"
 winreg = "0.55"
 windows = {version="0.62", features=[
  "Win32_Networking_WinHttp","Win32_Foundation","Win32_System_Diagnostics_Debug","Win32_System_Memory","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_Security_Credentials","Win32_Globalization","Win32_UI_HiDpi","Win32_Graphics_Direct3D","Win32_Graphics_Direct3D11","Win32_Graphics_Dxgi_Common",
- "Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_UI_Input_KeyboardAndMouse",
+ "Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_UI_Shell_PropertiesSystem","Win32_Storage_EnhancedStorage","Win32_Storage_Packaging_Appx","Win32_UI_Input_KeyboardAndMouse",
  "Win32_System_Com","Win32_System_Power","Win32_System_Wmi","Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_LibraryLoader","Win32_System_SystemInformation",
  "Win32_Media_Audio_Endpoints","Media_Control","Foundation","Media_SpeechRecognition","Foundation_Collections","Globalization","Devices_Bluetooth_GenericAttributeProfile","Win32_System_Ole","Win32_UI_Controls","Win32_System_WinRT",
  "Win32_Devices_Display","Win32_System_DataExchange","Win32_Security","Win32_Storage_FileSystem",
- "Security_Cryptography_Core","Storage_Streams","Devices_Radios","Devices_Enumeration","Devices_Bluetooth","Win32_UI_Accessibility","Networking_Connectivity","Networking_NetworkOperators",
+ "Security_Cryptography_Core","Storage_Streams","Graphics_Imaging","Media_Ocr","Devices_Radios","Devices_Enumeration","Devices_Bluetooth","Win32_UI_Accessibility","Networking_Connectivity","Networking_NetworkOperators",
  "Win32_NetworkManagement_WiFi","Win32_NetworkManagement_Ndis","UI_Notifications_Management","ApplicationModel"
 ]}
 [target.'cfg(windows)'.dev-dependencies]
