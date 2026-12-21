@@ -43,6 +43,7 @@ struct Frame {
 struct Runner(Option<Frame>);
 pub fn run() -> Result<(), Box<dyn Error>> {
     use winit::platform::windows::EventLoopBuilderExtWindows;
+    let _energy = shell::watch_saver();
     let flash = shell::apps::watch_flash();
     let event_loop = EventLoop::builder()
         .with_msg_hook(move |msg| {

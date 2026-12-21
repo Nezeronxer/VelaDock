@@ -673,7 +673,58 @@ fn small_icon(path: &str) -> Option<egui::ColorImage> {
         ok.then(|| egui::ColorImage::from_rgba_premultiplied([32, 32], &rgba))
     }
 }
+// Windows 11 24H2 can enable standard energy saver without the legacy battery-saver flag.
+static ENERGY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+pub struct EnergyWatch(HPOWERNOTIFY);
+impl Drop for EnergyWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PowerSettingUnregisterNotification(self.0);
+        }
+    }
+}
+
+pub fn watch_saver() -> Option<EnergyWatch> {
+    if windows_build() < 26100 {
+        return None;
+    }
+    const STATUS: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
+    unsafe extern "system" fn change(
+        _: *const std::ffi::c_void,
+        kind: u32,
+        setting: *const std::ffi::c_void,
+    ) -> u32 {
+        if kind == PBT_POWERSETTINGCHANGE && !setting.is_null() {
+            let data = unsafe { &*setting.cast::<POWERBROADCAST_SETTING>() };
+            if data.PowerSetting == STATUS && data.DataLength == 4 && data.Data[0] <= 2 {
+                ENERGY.store(data.Data[0], std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        0
+    }
+    let mut sub = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(change),
+        Context: ptr::null_mut(),
+    };
+    let mut handle = ptr::null_mut();
+    unsafe {
+        PowerSettingRegisterNotification(
+            &STATUS,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE(ptr::from_mut(&mut sub).cast()),
+            &mut handle,
+        )
+    }
+    .ok()
+    .ok()?;
+    Some(EnergyWatch(HPOWERNOTIFY(handle as isize)))
+}
+
 pub fn saver() -> bool {
+    let level = ENERGY.load(std::sync::atomic::Ordering::Relaxed);
+    if level != u8::MAX {
+        return level != 0;
+    }
     let mut status = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut status).is_ok() && status.SystemStatusFlag == 1 }
 }
