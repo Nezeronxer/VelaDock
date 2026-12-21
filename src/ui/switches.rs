@@ -5,6 +5,7 @@ use veladock::quick::*;
 pub(super) struct Switches {
     pub(super) live: radio::Summary,
     pending: Option<Receiver<radio::Summary>>,
+    pub(super) awake: bool,
     next: u64,
     pub(super) row: veladock::motion::Row,
 }
@@ -23,6 +24,14 @@ impl Dock {
     pub(super) fn switch_tick(&mut self, now: u64) -> bool {
         use std::sync::mpsc::TryRecvError;
         let mut changed = false;
+        if self.switches.awake
+            && (!self.cfg.switches[AWAKE]
+                || !self.cfg.layout.iter().any(|id| id == "Quick Toggles"))
+            && shell::keep_awake(false).is_ok()
+        {
+            self.switches.awake = false;
+            changed = true;
+        }
         if let Some(job) = &self.updating {
             let result = match job.try_recv() {
                 Err(TryRecvError::Empty) => return false,
@@ -62,12 +71,15 @@ impl Dock {
         }
         if self.layout_has("Quick Toggles") && now >= self.switches.next {
             self.switches.next = now + if self.saver { 12 } else { 4 };
-            self.switches.pending = Some(radio::inspect());
+            self.switches.pending = Some(radio::inspect(self.cfg.switches));
         }
         changed
     }
     pub(super) fn switch_click(&mut self, portion: f32) {
         let (tab, details) = hit(&self.buttons(), portion).unwrap_or((WIFI, true));
+        self.switch_action(tab, details);
+    }
+    fn switch_action(&mut self, tab: usize, details: bool) {
         if self.updating.is_some() {
             return;
         }
@@ -85,6 +97,24 @@ impl Dock {
                 FLIGHT => return self.control(Control::Flight),
                 SAVER => return self.control(Control::Saver),
                 QUIET => return self.control(Control::Quiet),
+                DESKTOP => Some(radio::Action::Desktop),
+                DISPLAY => return self.go("display_mode"),
+                MIC => {
+                    match metrics::mute(true) {
+                        Ok(()) => self.m.mic_muted = self.m.mic_muted.map(|m| !m),
+                        Err(_) => return self.go("Microphone"),
+                    }
+                    return;
+                }
+                AWAKE => {
+                    let enable = !self.switches.awake;
+                    if shell::keep_awake(enable).is_ok() {
+                        self.switches.awake = enable;
+                    } else {
+                        self.alert("Режим сна не изменён");
+                    }
+                    return;
+                }
                 _ => None,
             };
             if let Some(action) = action {
@@ -103,7 +133,9 @@ impl Dock {
     pub(super) fn switch_settings(&mut self, u: &mut Ui) {
         u.horizontal_wrapped(|u| {
             for (enabled, label) in self.cfg.switches.iter_mut().zip(LABELS) {
-                u.switch(enabled, label);
+                if u.switch(enabled, label).changed() {
+                    self.switches.next = 0;
+                }
             }
         });
         u.weak("Wi-Fi, Ethernet и извлечение показаны при наличии устройства. Значок переключает, стрелка открывает список.");
@@ -161,6 +193,53 @@ impl Dock {
                 }
                 false
             }
+            CAMERA => {
+                ui.weak("Разрешение для приложений этой учётной записи. Камера остаётся подключённой. Windows Hello и некоторые программы могут работать независимо.");
+                if let Some(allowed) = self.switches.live.camera {
+                    if ui
+                        .button(if allowed {
+                            "Запретить приложениям доступ к камере"
+                        } else {
+                            "Разрешить приложениям доступ к камере"
+                        })
+                        .clicked()
+                    {
+                        self.switches.next = 0;
+                        self.control(Control::Camera(!allowed));
+                        return;
+                    }
+                } else {
+                    ui.label("Проверьте разрешение в параметрах Windows.");
+                }
+                false
+            }
+            MIC | DESKTOP | AWAKE | DISPLAY => {
+                let label = match self.radio_tab {
+                    MIC if self.m.mic_muted == Some(true) => "Включить микрофон",
+                    MIC => "Отключить микрофон",
+                    DESKTOP if self.switches.live.icons == Some(false) => {
+                        "Показать значки рабочего стола"
+                    }
+                    DESKTOP => "Скрыть значки рабочего стола",
+                    AWAKE if self.switches.awake => "Вернуть обычный режим сна",
+                    AWAKE => "Оставить компьютер и экран включёнными",
+                    _ => "Выбрать режим экрана…",
+                };
+                if ui
+                    .add_enabled(
+                        self.radio_tab != AWAKE || self.cfg.switches[AWAKE],
+                        Button::new(label),
+                    )
+                    .clicked()
+                {
+                    self.switch_action(self.radio_tab, false);
+                    return;
+                }
+                if self.radio_tab == AWAKE {
+                    ui.weak("Режим работает, пока кнопка есть на панели и VelaDock запущен. Ручное выключение и блокировка остаются доступны.");
+                }
+                false
+            }
             FLIGHT | QUIET | SAVER => {
                 if self.radio_tab == SAVER {
                     ui.weak(if self.saver {
@@ -173,11 +252,7 @@ impl Dock {
                     .button(format!("Переключить • {}", LABELS[self.radio_tab]))
                     .clicked()
                 {
-                    self.control(match self.radio_tab {
-                        FLIGHT => Control::Flight,
-                        QUIET => Control::Quiet,
-                        _ => Control::Saver,
-                    });
+                    self.switch_action(self.radio_tab, false);
                     return;
                 }
                 ui.weak("Если кнопка недоступна, откроется страница Windows.");
@@ -244,6 +319,10 @@ impl Dock {
                 } else {
                     "Доступ в интернет по Wi-Fi не подтверждён"
                 });
+                if ui.button("Управление известными сетями…").clicked()
+                {
+                    shell::open("ms-settings:network-wifisettings");
+                }
                 if ui.button("Все доступные сети…").clicked() {
                     shell::open("ms-availablenetworks:");
                 }

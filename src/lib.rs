@@ -273,7 +273,8 @@ pub struct Settings {
     pub profiles: Vec<layout::Profile>,
     pub active: usize,
     pub style: layout::Style,
-    pub switches: [bool; 8],
+    #[serde(deserialize_with = "quick::decode")]
+    pub switches: quick::Buttons,
     pub top: bool,
     pub theme: usize,
     pub size: usize,

@@ -128,8 +128,7 @@ pub struct Dock {
 impl Dock {
     pub fn new(cfg: Settings, hwnd: HWND) -> Self {
         let demand = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(metrics::demand(
-            &cfg.layout,
-            false,
+            &cfg, false,
         )));
         let mut d = Self {
             popup: Default::default(),
@@ -305,7 +304,7 @@ impl Dock {
     }
     fn refresh(&mut self) {
         self.demand.store(
-            metrics::demand(&self.cfg.layout, self.page == "widgets"),
+            metrics::demand(&self.cfg, self.page == "widgets"),
             std::sync::atomic::Ordering::Relaxed,
         );
         let apps = shell::windows();
@@ -717,6 +716,8 @@ impl Dock {
             "saved" => 70.,
             "Downloads" => self.recent.height(),
             "Storage" => 530.,
+            "Quick Toggles" if self.radio_tab == veladock::quick::CAMERA => 312.,
+            "Quick Toggles" => 390.,
             "Recycle Bin" => 310.,
             "Recently Opened" => 94. + self.cfg.recent.len().clamp(2, 7) as f32 * 46.,
             "Stock" | "Stock Chart" | "Stock Watchlist" => 488.,

@@ -10,7 +10,7 @@ use windows::{
     core::{GUID, HSTRING, PCWSTR},
 };
 
-pub const SETTINGS: [&str; 8] = [
+pub const SETTINGS: [&str; LABELS.len()] = [
     "ms-settings:network-wifi",
     "ms-settings:bluetooth",
     "ms-settings:network-mobilehotspot",
@@ -19,6 +19,11 @@ pub const SETTINGS: [&str; 8] = [
     "ms-settings:powersleep",
     "ms-settings:notifications",
     "ms-settings:devicesconnected",
+    "ms-settings:sound",
+    "ms-settings:privacy-webcam",
+    "ms-settings:powersleep",
+    "ms-settings:themes",
+    "ms-settings:display",
 ];
 type Result<T> = std::result::Result<T, String>;
 
@@ -118,8 +123,10 @@ pub struct Summary {
     pub ethernet: Vec<(String, bool)>,
     pub hotspot: Option<bool>,
     pub usb: Vec<crate::shell::Removable>,
+    pub icons: Option<bool>,
+    pub camera: Option<bool>,
 }
-pub fn inspect() -> Receiver<Summary> {
+pub fn inspect(enabled: Buttons) -> Receiver<Summary> {
     use windows::Networking::Connectivity::NetworkConnectivityLevel as Level;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -130,6 +137,12 @@ pub fn inspect() -> Receiver<Summary> {
         if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
             let _ = tx.send(state);
             return;
+        }
+        if enabled[DESKTOP] {
+            state.icons = crate::shell::desktop_icons(false).ok();
+        }
+        if enabled[CAMERA] {
+            state.camera = crate::shell::camera_access();
         }
         if let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.join()) {
             if cfg!(target_arch = "x86_64") {
@@ -190,6 +203,7 @@ pub enum Action {
     Read,
     Change(Radio, bool),
     Join(Profile),
+    Desktop,
     Hotspot(bool),
 }
 fn hotspot() -> windows::core::Result<NetworkOperatorTetheringManager> {
@@ -389,6 +403,10 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
                             result.AdditionalErrorMessage().map_err(err)?
                         ));
                     }
+                }
+                Action::Desktop => {
+                    crate::shell::desktop_icons(true)
+                        .map_err(|_| "Проводник не переключил значки рабочего стола")?;
                 }
                 Action::Read => {}
             }

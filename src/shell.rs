@@ -720,6 +720,57 @@ pub fn watch_saver() -> Option<EnergyWatch> {
     Some(EnergyWatch(HPOWERNOTIFY(handle as isize)))
 }
 
+pub fn keep_awake(on: bool) -> Result<()> {
+    let mut flags = ES_CONTINUOUS;
+    if on {
+        flags |= ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+    }
+    if unsafe { SetThreadExecutionState(flags) }.0 == 0 {
+        return Err(Error::from(E_FAIL));
+    }
+    Ok(())
+}
+pub fn camera_access() -> Option<bool> {
+    let key=RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam").ok()?;
+    match key.get_value::<String, _>("Value").ok()?.as_str() {
+        "Allow" => Some(true),
+        "Deny" => Some(false),
+        _ => None,
+    }
+}
+pub fn desktop_icons(toggle: bool) -> Result<bool> {
+    use windows::Win32::System::{
+        Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider},
+        Variant::VARIANT,
+    };
+    unsafe {
+        let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let dir = VARIANT::from(CSIDL_DESKTOP as i32);
+        let window = shell.FindWindowSW(
+            &dir,
+            &VARIANT::default(),
+            SWC_DESKTOP,
+            &mut 0,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let browser: IShellBrowser = window
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        let view: IFolderView2 = browser.QueryActiveShellView()?.cast()?;
+        let mask = FWF_NOICONS.0 as u32;
+        let flags = view.GetCurrentFolderFlags()?;
+        if toggle {
+            view.SetCurrentFolderFlags(mask, !flags & mask)?;
+            let after = view.GetCurrentFolderFlags()?;
+            if (after ^ flags) & mask == 0 {
+                return Err(Error::from(E_FAIL));
+            }
+            return Ok(after & mask == 0);
+        }
+        Ok(flags & mask == 0)
+    }
+}
 pub fn saver() -> bool {
     let level = ENERGY.load(std::sync::atomic::Ordering::Relaxed);
     if level != u8::MAX {

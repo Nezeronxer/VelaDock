@@ -44,6 +44,7 @@ fn main() {
     }
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
+        Some("--quick-test") => vm::quick_test(&mut report),
         Some("--gallery-test") => vm::gallery::check(&mut report),
         Some("--msi") => vm::install(&mut report),
         Some("--talk-test") => vm::talk_test(&mut report),
@@ -59,7 +60,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --gallery-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --quick-test, --gallery-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -471,7 +472,7 @@ mod vm {
             cfg.theme = 1;
         }
         if preset == "switches" {
-            cfg.switches = [true; 8];
+            cfg.switches.fill(true);
         }
         if preset == "large" {
             cfg.size = 2;
@@ -829,6 +830,72 @@ mod vm {
         Ok(())
     }
     // Requires an isolated virtual cable from the guest speaker to its microphone.
+    pub fn quick_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        use veladock::quick::{AWAKE, DISPLAY};
+        use windows::Win32::{System::Power::*, UI::HiDpi::GetDpiForWindow};
+        let mask = (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED).0;
+        let awake = || -> windows::core::Result<u32> {
+            let mut flags = 0u32;
+            unsafe {
+                CallNtPowerInformation(
+                    SystemExecutionState,
+                    None,
+                    0,
+                    Some((&raw mut flags).cast()),
+                    size_of::<u32>() as u32,
+                )
+                .ok()?;
+            }
+            Ok(flags & mask)
+        };
+        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() || awake()? != 0 {
+            return Err("Close other docks and wake requests first".into());
+        }
+        let dir = env::temp_dir().join(format!("vela-buttons-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let mut cfg = Settings {
+            layout: vec!["Quick Toggles".into()],
+            mode: 2,
+            track: false,
+            ..Default::default()
+        };
+        cfg.switches.fill(false);
+        cfg.switches[AWAKE] = true;
+        cfg.switches[DISPLAY] = true;
+        cfg.save(&dir.join("VelaDock/settings.json"))?;
+        for name in ["vela.exe", "vela32.exe"] {
+            let mut app = TestApp(
+                Command::new(env::current_exe()?.with_file_name(name))
+                    .env("LOCALAPPDATA", &dir)
+                    .spawn()?,
+            );
+            wait("button dock", || window(app.0.id()).is_some_and(visible))?;
+            let h = window(app.0.id()).ok_or("Missing dock")?;
+            sleep(Duration::from_millis(850));
+            for expected in [mask, 0, mask] {
+                click(h, 22, 30)?;
+                wait("execution state", || awake().ok() == Some(expected))?;
+                sleep(Duration::from_millis(310));
+            }
+            click(h, 57, 30)?;
+            wait("display shortcut", || unsafe {
+                let mut r = RECT::default();
+                GetWindowRect(h, &mut r).is_ok()
+                    && (277..=288)
+                        .contains(&((r.bottom - r.top) * 96 / GetDpiForWindow(h).max(1) as i32))
+            })?;
+            unsafe {
+                PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            wait("dock exit", || app.0.try_wait().ok().flatten().is_some())?;
+            wait("wake lock released", || awake().ok() == Some(0))?;
+            report.push_str(&format!(
+                "{name}   PC + display on/off/on, picker, release at exit   OK\n"
+            ));
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     pub fn talk_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         use windows::Win32::{Media::Speech::*, System::Com::*};
         if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {

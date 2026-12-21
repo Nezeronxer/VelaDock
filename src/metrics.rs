@@ -173,17 +173,18 @@ const SENSORS: u8 = 2;
 const MEDIA: u8 = 4;
 const NET: u8 = 8;
 const AUDIO: u8 = 16;
-pub fn demand(layout: &[String], gallery: bool) -> u8 {
+pub fn demand(cfg: &veladock::Settings, gallery: bool) -> u8 {
     let mut mask = if gallery {
         TOP | SENSORS | NET | AUDIO
     } else {
         0
     };
-    for id in layout {
+    for id in &cfg.layout {
         mask |= match id.as_str() {
             "Top CPU" | "Top RAM" => TOP,
             "Temperature" => SENSORS,
             "Network" => NET,
+            "Quick Toggles" if cfg.switches[veladock::quick::MIC] => AUDIO,
             "Audio Output" | "Microphone" | "Recorder" | "Talk" => AUDIO,
             s if s.starts_with("Now Playing") => MEDIA,
             _ => 0,

@@ -520,6 +520,11 @@ impl Dock {
                 ETHERNET => ('\u{e839}', "LAN"),
                 SAVER => ('\u{ec0a}', "♧"),
                 QUIET => ('\u{e708}', "☾"),
+                MIC => ('\u{e720}', "Mic"),
+                CAMERA => ('\u{e722}', "Cam"),
+                AWAKE => ('\u{e706}', "☀"),
+                DESKTOP => ('\u{e80a}', "▦"),
+                DISPLAY => ('\u{e7f4}', "◐"),
                 _ => ('\u{e898}', "⏏"),
             };
             let selected = match i {
@@ -527,6 +532,11 @@ impl Dock {
                 HOTSPOT => self.switches.live.hotspot == Some(true),
                 ETHERNET => self.switches.live.ethernet.iter().any(|(_, on)| *on),
                 SAVER => self.saver,
+                MIC => self.m.mic_muted == Some(false),
+                CAMERA => self.switches.live.camera == Some(true),
+                AWAKE => self.switches.awake,
+                DESKTOP => self.switches.live.icons == Some(true),
+                DISPLAY => self.night.is_some(),
                 _ => false,
             };
             let wide = wide(i);
@@ -606,6 +616,15 @@ impl Dock {
                 u.ctx().request_repaint();
             } else {
                 glyph(u, pos, code, alt, 13. * s, ink);
+                if i == MIC && self.m.mic_muted == Some(true)
+                    || i == CAMERA && self.switches.live.camera == Some(false)
+                {
+                    let d = vec2(7., -7.) * s;
+                    p.line_segment(
+                        [pos - d, pos + d],
+                        Stroke::new(1.65 * s, RED.gamma_multiply(slot.opacity)),
+                    );
+                }
             }
             if wide {
                 p.vline(

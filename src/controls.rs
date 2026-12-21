@@ -23,6 +23,7 @@ pub enum Control {
     Quiet,
     Flight,
     Saver,
+    Camera(bool),
 }
 
 fn tray(
@@ -194,6 +195,79 @@ fn panel(h: HWND) -> bool {
             || path.starts_with(&format!(r"{dir}\systemapps\shellexperiencehost_"))
                 && path.ends_with(r"\shellexperiencehost.exe"))
 }
+// Use the current user's named Windows control and leave machine-wide and policy settings alone.
+fn camera(client: &IUIAutomation, allow: bool) -> Result<String> {
+    let id = "SystemSettings_CapabilityAccess_Camera_UserGlobal_ToggleSwitch";
+    let condition =
+        unsafe { client.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id))? };
+    let mut dir = [0; 512];
+    let len = unsafe {
+        windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(Some(&mut dir))
+    } as usize;
+    if len == 0 || len >= dir.len() {
+        return Err(E_FAIL.into());
+    }
+    let expected = format!(
+        r"{}\ImmersiveControlPanel\SystemSettings.exe",
+        String::from_utf16_lossy(&dir[..len])
+    );
+    shell::open("ms-settings:privacy-webcam");
+    for _ in 0..32 {
+        thread::sleep(Duration::from_millis(110));
+        let h = shell::foreground();
+        if !matches!(
+            shell::class(h).as_str(),
+            "ApplicationFrameWindow"
+                | "WinUIDesktopWin32WindowClass"
+                | "Windows.UI.Core.CoreWindow"
+        ) {
+            continue;
+        }
+        unsafe {
+            let Ok(button) = client
+                .ElementFromHandle(h)
+                .and_then(|root| root.FindFirst(TreeScope_Descendants, &condition))
+            else {
+                continue;
+            };
+            if !shell::process_path(button.CurrentProcessId()? as u32)
+                .eq_ignore_ascii_case(&expected)
+                || !button.CurrentIsEnabled()?.as_bool()
+                || h != shell::foreground()
+            {
+                return Err(E_ACCESSDENIED.into());
+            }
+            let pattern =
+                button.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)?;
+            let desired = if allow {
+                ToggleState_On
+            } else {
+                ToggleState_Off
+            };
+            let before = pattern.CurrentToggleState()?;
+            if before != desired {
+                if before == ToggleState_Indeterminate || shell::camera_access() != Some(!allow) {
+                    return Err(E_FAIL.into());
+                }
+                pattern.Toggle()?;
+            }
+            for _ in 0..12 {
+                if pattern.CurrentToggleState()? == desired && shell::camera_access() == Some(allow)
+                {
+                    return Ok(if allow {
+                        "Доступ к камере разрешён"
+                    } else {
+                        "Доступ к камере запрещён"
+                    }
+                    .into());
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+            break;
+        }
+    }
+    Err(E_FAIL.into())
+}
 fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
     let modern = shell::windows_build() >= 22000;
     let (key, id) = match action {
@@ -327,12 +401,16 @@ pub fn activate(action: Control, dock: HWND, task: tray::Request) -> Receiver<Ou
         let result =
             CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
                 .and_then(|client| match action {
+                    Control::Camera(allow) => camera(&client, allow).map(Output::Message),
                     Control::Tray => tray(&client, dock, anchor, &task),
                     _ => toggle(&client, action).map(Output::Message),
                 });
         CoUninitialize();
         let message = result.unwrap_or_else(|_| {
             match action {
+                Control::Camera(_) => {
+                    return Output::Message("Проверьте доступ в параметрах Windows".into());
+                }
                 Control::Tray if !matches!(task, tray::Request::Native) => {
                     return Output::Message("Откройте меню трея вручную".into());
                 }
