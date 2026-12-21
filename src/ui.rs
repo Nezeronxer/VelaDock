@@ -556,12 +556,31 @@ impl Dock {
                     * (h - 9.)
                     + 8.;
             }
-            "CPU" | "RAM" | "Battery" | "Battery Dots" | "Battery Ring" | "Battery Gauge"
-            | "Battery Core" | "Day Number" | "Analog Minimal" | "Now Playing Mini"
-            | "Recycle Bin" | "Language" | "Keyboard" | "Notifications" | "Show Desktop"
-            | "Theme Toggle" | "Do Not Disturb" | "Wallpaper Gallery" => 1.,
+            "CPU"
+            | "RAM"
+            | "Battery"
+            | "Battery Dots"
+            | "Battery Ring"
+            | "Battery Gauge"
+            | "Battery Core"
+            | "Day Number"
+            | "Analog Minimal"
+            | "Analog Classic"
+            | "Analog Classic Dark"
+            | "Now Playing Mini"
+            | "Recycle Bin"
+            | "Language"
+            | "Keyboard"
+            | "Notifications"
+            | "Show Desktop"
+            | "Theme Toggle"
+            | "Do Not Disturb"
+            | "Wallpaper Gallery" => 1.,
             "Tray" if !self.cfg.tray.is_empty() => 0.62 * (self.cfg.tray.len() + 1) as f32,
             "Tray" => 1.,
+            "System Stats" => 1.96,
+            "World Clock" => 3.65,
+            "Weather Forecast" => 4.55,
             "Screenshot Capture" => 2.55 + 0.78 * self.shots.len() as f32,
             "Now Playing" | "7 Days" => 4.2,
             "Now Playing Bar" => 3.7,
@@ -1506,7 +1525,7 @@ impl Dock {
                     self.go(id)
                 }
             }
-            "CPU" | "RAM" | "Top CPU" | "Top RAM" => {
+            "CPU" | "RAM" | "System Stats" | "Top CPU" | "Top RAM" => {
                 shell::open("taskmgr.exe");
             }
             "Talk" if self.page != "widgets" => self.talk(false),
@@ -2010,6 +2029,11 @@ impl Dock {
             "Apps" => self.paint_apps(&mut child, r, fg, hover),
             "CPU" => tiles::meter(ui, r, false, m.cpu, fg, accent),
             "RAM" => tiles::meter(ui, r, true, m.ram, fg, accent),
+            "System Stats" => {
+                let (left, right) = r.split_left_right_at_fraction(0.5);
+                tiles::meter(ui, left, false, m.cpu, fg, accent);
+                tiles::meter(ui, right, true, m.ram, fg, accent);
+            }
             "Top CPU" | "Top RAM" => self.process_tile(ui, r, fg, id == "Top CPU"),
             "Device Batteries" => {
                 let pc = m.power.map(|(v, _)| ("ПК", v));
@@ -2845,8 +2869,8 @@ impl Dock {
             }
             "Temperature" => system::sensors(ui, &self.m, &mut self.cfg.fahrenheit),
             "Tray" => self.tray_options(ui),
-            "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Language" | "Theme Toggle"
-            | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop" => {
+            "CPU" | "RAM" | "System Stats" | "Top CPU" | "Top RAM" | "Language"
+            | "Theme Toggle" | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop" => {
                 if ui.button("Выполнить").clicked() {
                     self.page.clear();
                     self.click(id, ui.max_rect(), ui.max_rect().center())

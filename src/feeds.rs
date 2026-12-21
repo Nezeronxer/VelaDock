@@ -171,7 +171,8 @@ impl Weather {
         let t = &v["current"];
         let h = &v["hourly"];
         let mut days = Vec::new();
-        for i in 0..4 {
+        let count = d["time"].as_array()?.len().clamp(4, 5);
+        for i in 0..count {
             let date = d["time"][i].as_str()?.parse().ok()?;
             days.push((
                 date,
@@ -340,6 +341,16 @@ mod tests {
         assert_eq!(w.sun_position(9 * 3600), Some(0.5));
         assert_eq!(w.card("City", "Hourly").points, [8., 7., 6., 5., 4., 3.]);
         assert_eq!(w.hours[1].0, 0);
+        assert_eq!(w.days.len(), 4);
+        for (key, item) in [
+            ("time", json!("2026-01-05")),
+            ("temperature_2m_max", json!(13)),
+            ("temperature_2m_min", json!(2)),
+            ("weather_code", json!(3)),
+        ] {
+            data["daily"][key].as_array_mut().unwrap().push(item);
+        }
+        assert_eq!(Weather::parse(&data).unwrap().days.len(), 5);
         data["daily"]["sunrise"][0] = Value::Null;
         assert!(Weather::parse(&data).unwrap().sun.is_none());
         data["hourly"]["weather_code"][2] = Value::Null;

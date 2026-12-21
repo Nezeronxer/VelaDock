@@ -525,7 +525,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         let data = json(
             "api.open-meteo.com",
             &format!(
-                "/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&current=temperature_2m,wind_speed_10m,weather_code,precipitation,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=4"
+                "/v1/forecast?latitude={lat}&longitude={lon}&timezone=auto&current=temperature_2m,wind_speed_10m,weather_code,precipitation,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=5"
             ),
         )?;
         return feeds::Weather::parse(&data)

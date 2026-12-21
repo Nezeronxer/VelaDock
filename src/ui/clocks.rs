@@ -295,6 +295,95 @@ impl Dock {
                 }
             }
             "Analog Minimal" => analog(ui, c, h * 0.415, now.hour(), now.minute(), fg),
+            "Analog Classic" | "Analog Classic Dark" => {
+                let (face, ink) = if id == "Analog Classic" {
+                    (Color32::WHITE, rgb(23, 25, 30))
+                } else {
+                    (rgb(19, 20, 22), Color32::WHITE)
+                };
+                let radius = 0.415 * h;
+                p.circle_filled(c, radius, face);
+                p.circle_stroke(c, radius, Stroke::new(s, fg.gamma_multiply(0.48)));
+                for n in 1..=12 {
+                    let dir = Vec2::angled((n as f32 - 3.) * std::f32::consts::TAU / 12.);
+                    p.text(
+                        c + dir * radius * 0.78,
+                        Align2::CENTER_CENTER,
+                        n,
+                        strong(6. * s),
+                        ink,
+                    );
+                }
+                for (fraction, length, width, color) in [
+                    (
+                        (now.hour() as f32 + now.minute() as f32 / 60.) / 12.,
+                        0.43,
+                        1.8,
+                        ink,
+                    ),
+                    (now.minute() as f32 / 60., 0.67, 1.3, ink),
+                    (now.second() as f32 / 60., 0.75, 0.8, RED),
+                ] {
+                    let hand = Vec2::angled((fraction - 0.25) * std::f32::consts::TAU) * radius;
+                    p.line_segment(
+                        [c - hand * 0.09, c + hand * length],
+                        Stroke::new(width * s, color),
+                    );
+                }
+                p.circle_filled(c, 1.5 * s, RED);
+            }
+            "World Clock" => {
+                for i in 0..self.cfg.clock_count.min(3) {
+                    let (place, t) = self.zone(i);
+                    let y = c.y
+                        + (i as f32 - (self.cfg.clock_count.min(3) as f32 - 1.) / 2.) * 15.5 * s;
+                    let day = (6..19).contains(&t.hour());
+                    p.circle_filled(
+                        pos2(x, y),
+                        3.1 * s,
+                        if day {
+                            rgb(255, 181, 30)
+                        } else {
+                            rgb(103, 122, 245)
+                        },
+                    );
+                    tiles::line(
+                        p,
+                        pos2(x + 8. * s, y),
+                        r.width() - (if self.cfg.use12 { 125. } else { 105. }) * s,
+                        &place,
+                        strong(11. * s),
+                        fg,
+                    );
+                    let right = r.right() - 9. * s;
+                    let minutes =
+                        ((t - now.naive_local()).num_seconds() as f32 / 60.).round() as i32;
+                    let offset = if minutes % 60 == 0 {
+                        format!("{:+} ч", minutes / 60)
+                    } else {
+                        format!(
+                            "{}{}:{:02}",
+                            if minutes < 0 { "−" } else { "+" },
+                            minutes.abs() / 60,
+                            minutes.abs() % 60
+                        )
+                    };
+                    p.text(
+                        pos2(right - if self.cfg.use12 { 63. } else { 42. } * s, y),
+                        Align2::RIGHT_CENTER,
+                        offset,
+                        FontId::proportional(10. * s),
+                        sub,
+                    );
+                    p.text(
+                        pos2(right, y),
+                        Align2::RIGHT_CENTER,
+                        t.format(veladock::clock(self.cfg.use12, false)).to_string(),
+                        strong(11. * s),
+                        fg,
+                    );
+                }
+            }
             "World Time" => {
                 let (place, t) = self.zone(0);
                 p.text(

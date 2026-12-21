@@ -40,7 +40,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Clock",
             "Flip Clock",
             "World Clocks",
+            "Analog Classic",
+            "Analog Classic Dark",
             "7 Days",
+            "World Clock",
             "World Time",
             "Today",
             "Date",
@@ -68,6 +71,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     (
         "Система",
         &[
+            "System Stats",
             "Top CPU",
             "Top RAM",
             "Tray",
@@ -126,6 +130,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         &[
             "Weather",
             "Weather Details",
+            "Weather Forecast",
             "Today & Forecast",
             "Weather Status",
             "Hourly",
@@ -548,7 +553,7 @@ mod tests {
             .iter()
             .flat_map(|g| g.1)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(all.len(), 116);
+        assert_eq!(all.len(), 121);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
     }
     #[test]

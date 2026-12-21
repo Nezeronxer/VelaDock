@@ -251,6 +251,14 @@ mod vm {
                 "Pomodoro",
             ],
             "world" => &["World Clocks", "World Time", "Clock", "Flip Clock"],
+            "classic" => &[
+                "Analog Classic",
+                "Analog Classic Dark",
+                "World Clock",
+                "System Stats",
+                "Weather Forecast",
+                "Today & Forecast",
+            ],
             "clocks" => &[
                 "Clock",
                 "Segment Clock",
@@ -545,6 +553,22 @@ mod vm {
                 cfg.source
                     .insert(id.into(), path.to_string_lossy().into_owned());
             }
+        } else if preset == "classic" {
+            let path = folder.join("weather.json");
+            let doc = serde_json::json!({
+                "utc_offset_seconds":10800,
+                "daily":{"time":["2026-01-01","2026-01-02","2026-01-03","2026-01-04","2026-01-05"],
+                    "temperature_2m_max":[12,10,9,8,7],"temperature_2m_min":[1,3,2,0,-1],
+                    "weather_code":[0,1,3,61,71]},
+                "current":{"temperature_2m":9,"weather_code":1,"time":"2026-01-01T12:00","wind_speed_10m":1,"precipitation":5,"is_day":1},
+                "hourly":{"time":["2026-01-01T12:00","2026-01-01T13:00","2026-01-01T14:00","2026-01-01T15:00","2026-01-01T16:00","2026-01-01T17:00"],
+                    "temperature_2m":[9,8,9,10,12,9],"weather_code":[1,2,3,2,1,2],"is_day":[1,1,1,1,1,1]}
+            });
+            fs::write(&path, serde_json::to_vec(&doc)?)?;
+            for id in ["Weather Forecast", "Today & Forecast"] {
+                cfg.source
+                    .insert(id.into(), path.to_string_lossy().into_owned());
+            }
         } else if preset == "polar" {
             let orders: Vec<_> = (0..22)
                 .map(|i| {
@@ -620,7 +644,7 @@ mod vm {
             .iter()
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect::<Vec<_>>();
-        if all.len() != 116 {
+        if all.len() != 121 {
             return Err("Check the catalogue count.".into());
         }
         for binary in ["vela.exe", "vela32.exe"] {
