@@ -1,6 +1,49 @@
 use super::*;
 use std::{env, fs, path::PathBuf};
 
+pub(super) fn badge_title(u: &mut Ui, icon: char, color: Color32, title: &str, caption: &str) {
+    let fg = u.visuals().text_color();
+    let (r, _) = u.allocate_exact_size(vec2(210., 40.), Sense::hover());
+    let badge = Rect::from_min_size(r.min, Vec2::splat(40.));
+    let alert = color == RED;
+    u.painter().rect_filled(
+        badge,
+        12,
+        if alert {
+            color.gamma_multiply(0.17)
+        } else {
+            color
+        },
+    );
+    tiles::glyph(
+        u,
+        badge.center(),
+        icon,
+        "•",
+        21.,
+        if alert { color } else { Color32::WHITE },
+    );
+    let label = r.left_center() + vec2(50., 0.);
+    tiles::line(
+        u.painter(),
+        label - vec2(0., if caption.is_empty() { 0. } else { 8. }),
+        162.,
+        title,
+        strong(14.),
+        fg,
+    );
+    if !caption.is_empty() {
+        tiles::line(
+            u.painter(),
+            label + vec2(0., 9.),
+            160.,
+            caption,
+            FontId::proportional(11.),
+            fg.gamma_multiply(0.64),
+        );
+    }
+}
+
 pub(super) fn browse(
     ui: &mut Ui,
     owner: HWND,
@@ -241,6 +284,217 @@ impl Dock {
         });
         self.previews.retain(|(h, _)| keep.contains(h));
     }
+    pub(super) fn bin_panel(&mut self, u: &mut Ui) {
+        let empty = self.bin.is_some_and(|(n, _)| n == 0);
+        let title = if empty {
+            "Уже пусто"
+        } else {
+            "Очистить корзину?"
+        };
+        badge_title(u, '\u{e74d}', RED, title, "");
+        u.add_space(7.);
+        match self.bin {
+            Some((0, _)) => {
+                u.weak("Корзина Windows уже пуста.");
+            }
+            Some((n, bytes)) => {
+                u.strong(format!(
+                    "Объектов — {n}  ·  {}",
+                    disk::size(bytes.max(0) as u64)
+                ));
+                u.label("После очистки восстановить файлы из корзины будет нельзя.");
+            }
+            None => {
+                u.weak("Не удалось прочитать содержимое корзины.");
+            }
+        }
+        if u.link("Открыть корзину").clicked() {
+            shell::open("shell:RecycleBinFolder");
+            self.dismiss();
+            return;
+        }
+        if !self.err.is_empty() {
+            u.colored_label(RED, short(&self.err, 68));
+        }
+        u.add_space((u.available_height() - 78.).max(0.));
+        let width = u.available_width();
+        let clear = Button::new(
+            RichText::new("Очистить корзину…")
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(rgb(226, 55, 78))
+        .corner_radius(10);
+        if u.add_enabled_ui(self.bin.is_some_and(|(n, _)| n > 0), |u| {
+            u.add_sized([width, 35.], clear)
+        })
+        .inner
+        .clicked()
+        {
+            match shell::empty_trash(self.hwnd) {
+                Ok(()) => {
+                    self.bin = shell::trash();
+                    self.dismiss();
+                }
+                Err(e) => self.err = e.to_string(),
+            }
+        }
+        if u.add_sized(
+            [width, 35.],
+            Button::new(RichText::new("Отмена").strong()).corner_radius(10),
+        )
+        .clicked()
+        {
+            self.dismiss();
+        }
+    }
+    pub(super) fn recent_panel(&mut self, u: &mut Ui) {
+        u.horizontal(|u| {
+            badge_title(
+                u,
+                '\u{e81c}',
+                rgb(96, 88, 222),
+                "Недавние приложения",
+                &format!("Сегодня  ·  {}", self.cfg.recent.len()),
+            );
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                if tiles::close(u) {
+                    self.dismiss();
+                }
+                if u.link("Очистить").clicked() {
+                    self.cfg.recent.clear();
+                    self.save();
+                }
+            });
+        });
+        if !self.err.is_empty() {
+            u.colored_label(RED, short(&self.err, 56));
+        }
+        if self.cfg.recent.is_empty() {
+            u.add_space(28.);
+            u.vertical_centered(|u| {
+                u.weak("Здесь появятся открытые сегодня приложения.");
+            });
+            return;
+        }
+        let fg = u.visuals().text_color();
+        let mut remove = None;
+        let mut launch = None;
+        let now = Local::now().timestamp();
+        u.spacing_mut().item_spacing.y = 2.;
+        ScrollArea::vertical().id_salt("recent-apps").show(u, |u| {
+            for (i, (path, when)) in self.cfg.recent.iter().enumerate() {
+                let (row, _) =
+                    u.allocate_exact_size(vec2(u.available_width(), 44.), Sense::hover());
+                if !u.is_rect_visible(row) {
+                    continue;
+                }
+                let mut body = row;
+                body.max.x -= 32.;
+                let key = Id::new(("recent-app", path));
+                let open = u
+                    .interact(body, key, Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let del = u
+                    .interact(
+                        Rect::from_min_max(body.right_top(), row.max),
+                        key.with("remove"),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Убрать из списка");
+                let over = open.hovered() || del.hovered() || open.has_focus() || del.has_focus();
+                let k = effects::tween(
+                    u,
+                    key.with("hover"),
+                    f32::from(over),
+                    0.14,
+                    veladock::motion::OUT,
+                );
+                u.painter()
+                    .rect_filled(row, 9, fg.gamma_multiply(0.033 + 0.05 * k));
+                if let Some(icon) = self.icons.get(u.ctx(), path, false) {
+                    u.painter().image(
+                        icon.id(),
+                        Rect::from_center_size(row.left_center() + vec2(22., 0.), Vec2::splat(24.)),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
+                let name = u.data_mut(|d| {
+                    d.get_temp_mut_or_insert_with(key.with("name"), || {
+                        shell::apps::description(path).unwrap_or_else(|| stem(path).to_owned())
+                    })
+                    .clone()
+                });
+                let left = row.left_center() + vec2(44., 0.);
+                tiles::line(
+                    u.painter(),
+                    left - vec2(0., 8.),
+                    row.width() - 78.,
+                    &name,
+                    strong(13.),
+                    fg,
+                );
+                let age = now.saturating_sub(*when).max(0) / 60;
+                let age = match age {
+                    0 => "Только что".into(),
+                    1..60 => format!("{age} мин назад"),
+                    _ => format!("{} ч назад", age / 60),
+                };
+                tiles::line(
+                    u.painter(),
+                    left + vec2(0., 9.),
+                    row.width() - 78.,
+                    &age,
+                    FontId::proportional(11.),
+                    fg.gamma_multiply(0.62),
+                );
+                tiles::glyph(
+                    u,
+                    del.rect.center(),
+                    '\u{e711}',
+                    "×",
+                    10.,
+                    fg.gamma_multiply(if del.hovered() { 0.95 } else { 0.15 + k * 0.45 }),
+                );
+                open.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
+                del.widget_info(|| {
+                    WidgetInfo::labeled(
+                        WidgetType::Button,
+                        true,
+                        format!("Убрать {name} из списка"),
+                    )
+                });
+                if del.clicked() {
+                    remove = Some(i);
+                }
+                if open.on_hover_text(path).clicked() {
+                    launch = Some(path.clone());
+                }
+            }
+        });
+        if let Some(i) = remove {
+            self.cfg.recent.remove(i);
+            self.save();
+        }
+        if let Some(path) = launch {
+            if let Some(app) = self
+                .apps
+                .iter()
+                .find(|a| a.path.eq_ignore_ascii_case(&path))
+            {
+                shell::activate(app.handle, HWND::default());
+            } else if !shell::local_path(&path)
+                || !Path::new(&path).is_file()
+                || !shell::open(&path)
+            {
+                self.err = "Не удалось открыть приложение".into();
+                return;
+            }
+            self.dismiss();
+        }
+    }
     pub(super) fn files(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Apps" => {
@@ -299,135 +553,6 @@ impl Dock {
                             self.cfg.pins.push(app.path.clone())
                         }
                     });
-                }
-            }
-            "Recently Opened" => {
-                ui.horizontal(|u| {
-                    u.strong(format!("Сегодня  •  {}", self.cfg.recent.len()));
-                    if u.button("Очистить").clicked() {
-                        self.cfg.recent.clear();
-                    }
-                });
-                let mut remove = None;
-                for (i, (path, ts)) in self.cfg.recent.iter().enumerate() {
-                    let age = (Local::now().timestamp() - ts).max(0) / 60;
-                    ui.horizontal(|ui| {
-                        if let Some(icon) = self.icons.get(ui.ctx(), path, false) {
-                            ui.image((icon.id(), Vec2::splat(24.)));
-                        }
-                        if ui.button(stem(path)).clicked() {
-                            if let Some(app) = self.apps.iter().find(|a| a.path == *path) {
-                                shell::activate(app.handle, HWND::default());
-                            } else if shell::local_path(path) && Path::new(path).is_file() {
-                                shell::open(path);
-                            }
-                            self.page.clear();
-                        }
-                        ui.weak(if age == 0 {
-                            "Только что".into()
-                        } else if age < 60 {
-                            format!("{age} мин назад")
-                        } else {
-                            format!("{} ч назад", age / 60)
-                        });
-                        if ui.button("×").clicked() {
-                            remove = Some(i)
-                        }
-                    });
-                }
-                if let Some(i) = remove {
-                    self.cfg.recent.remove(i);
-                }
-            }
-            "Recycle Bin" => {
-                if let Some((n, b)) = self.bin {
-                    ui.label(format!("{n} объектов    {:.1} МБ", b as f64 / 1048576.));
-                    if ui
-                        .add_enabled(n > 0, Button::new("Очистить корзину…"))
-                        .clicked()
-                    {
-                        shell::empty_trash();
-                    }
-                }
-                if ui.button("Открыть корзину").clicked() {
-                    shell::open("shell:RecycleBinFolder");
-                }
-            }
-            "Storage" => {
-                ui.horizontal(|u| {
-                    if u.text_edit_singleline(&mut self.cfg.drive).changed() {
-                        self.scan = None;
-                    }
-                    if u.button("Диски").clicked() {
-                        shell::open("shell:MyComputerFolder");
-                    }
-                });
-                if let Some((free, total)) = self.storage {
-                    ui.add(
-                        ProgressBar::new(1. - free as f32 / total as f32).text(format!(
-                            "{:.1} из {:.1} ГБ свободно",
-                            free as f64 / 1073741824.,
-                            total as f64 / 1073741824.
-                        )),
-                    );
-                }
-                let local = shell::local_path(&self.cfg.drive);
-                ui.horizontal(|u| {
-                    if u.add_enabled(local, Button::new("Открыть")).clicked()
-                        && Path::new(&self.cfg.drive).is_dir()
-                    {
-                        shell::open(&self.cfg.drive);
-                    }
-                    if u.add_enabled(local, Button::new("Крупные файлы и папки"))
-                        .clicked()
-                    {
-                        self.scan = Some(veladock::storage::Scan::start(PathBuf::from(
-                            &self.cfg.drive,
-                        )));
-                    }
-                    if u.button("Хранилище Windows").clicked() {
-                        shell::open("ms-settings:storagesense");
-                    }
-                });
-                if let Some(scan) = self.scan.as_mut() {
-                    scan.update();
-                    if !scan.done && ui.button("Идёт подсчёт…  Остановить").clicked()
-                    {
-                        self.scan = None;
-                        return;
-                    }
-                    if scan.skipped > 0 || scan.largest.iter().any(|i| i.incomplete) {
-                        ui.weak(format!("Часть папок недоступна. Пропущено в корне — {}. ≥ означает неполный размер.",scan.skipped));
-                    }
-                    for item in &scan.largest {
-                        let unit = if item.bytes >= 1 << 30 {
-                            "ГБ"
-                        } else {
-                            "МБ"
-                        };
-                        let amount = item.bytes as f64
-                            / if unit == "ГБ" {
-                                1073741824.
-                            } else {
-                                1048576.
-                            };
-                        ui.horizontal(|u| {
-                            u.monospace(format!(
-                                "{}{amount:>7.1} {unit}",
-                                if item.incomplete { "≥" } else { " " }
-                            ));
-                            let name = item.path.file_name().unwrap_or_default().to_string_lossy();
-                            if item.folder {
-                                if u.button(short(&name, 34)).clicked() {
-                                    shell::open(&item.path.to_string_lossy());
-                                }
-                            } else {
-                                u.label(short(&name, 36));
-                            }
-                        });
-                    }
-                } else {
-                    ui.weak("Подсчёт идёт в фоне. Символические ссылки и точки подключения пропускаются.");
                 }
             }
             "Search" | "Commands" => self.search(ui, id),

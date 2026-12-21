@@ -85,6 +85,18 @@ pub fn string_property(store: IPropertyStore, key: &PROPERTYKEY) -> Option<HSTRI
     }
 }
 
+pub fn description(path: &str) -> Option<String> {
+    if !local_path(path) {
+        return None;
+    }
+    let store =
+        unsafe { SHGetPropertyStoreFromParsingName(&HSTRING::from(path), None, GPS_DEFAULT).ok()? };
+    string_property(
+        store,
+        &windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription,
+    )
+    .map(|s| s.to_string())
+}
 fn window_id(hwnd: HWND) -> Option<HSTRING> {
     unsafe {
         if let Ok(store) = SHGetPropertyStoreForWindow(hwnd)

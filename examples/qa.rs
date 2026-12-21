@@ -397,6 +397,13 @@ mod vm {
                 "Notes",
                 "Timer",
             ],
+            "disk" => &[
+                "Search",
+                "Commands",
+                "Storage",
+                "Recycle Bin",
+                "Recently Opened",
+            ],
             "files" => &[
                 "Recently Opened",
                 "Screenshot Capture",
@@ -442,6 +449,21 @@ mod vm {
         };
         let now = Local::now();
         cfg.set_done(2, true, now.date_naive());
+        if preset == "disk" {
+            for (i, path) in [
+                r"C:\Windows\System32\notepad.exe",
+                r"C:\Windows\explorer.exe",
+                r"C:\Windows\System32\cmd.exe",
+                r"C:\Windows\System32\mspaint.exe",
+                r"C:\Windows\System32\Taskmgr.exe",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                cfg.recent
+                    .push((path.into(), now.timestamp() - i as i64 * 180));
+            }
+        }
         if preset == "small" {
             cfg.size = 0;
             cfg.theme = 1;

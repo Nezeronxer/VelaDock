@@ -685,6 +685,8 @@ impl Dock {
             "widgets" => 1152.,
             "saved" => 358.,
             "Downloads" => 418.,
+            "Storage" => 394.,
+            "Recycle Bin" | "Recently Opened" => 354.,
             "Stock" | "Stock Chart" | "Stock Watchlist" => 388.,
             "Wallpaper Gallery" => 1060.,
             "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
@@ -705,6 +707,9 @@ impl Dock {
             "widgets" | "Wallpaper Gallery" => 640.,
             "saved" => 70.,
             "Downloads" => self.recent.height(),
+            "Storage" => 530.,
+            "Recycle Bin" => 310.,
+            "Recently Opened" => 94. + self.cfg.recent.len().clamp(2, 7) as f32 * 46.,
             "Stock" | "Stock Chart" | "Stock Watchlist" => 488.,
             "from" | "to" => 416.,
             "Audio Output" | "Microphone" => 425.,
@@ -952,7 +957,9 @@ impl Dock {
         if self.page != "preview" {
             self.previews.clear();
         }
-        if self.page != "Storage" {
+        if self.scan.as_ref().is_some_and(|scan| {
+            !scan.valid(Path::new(&self.cfg.drive)) || (!scan.done() && self.page != "Storage")
+        }) {
             self.scan = None;
         }
         let light = self.cfg.theme == 3;
@@ -1067,6 +1074,12 @@ impl Dock {
                         "Stock" | "Stock Chart" | "Stock Watchlist"
                     ) {
                         self.stocks(&mut u, &self.page.clone())
+                    } else if self.page == "Storage" {
+                        self.disk_panel(&mut u)
+                    } else if self.page == "Recycle Bin" {
+                        self.bin_panel(&mut u)
+                    } else if self.page == "Recently Opened" {
+                        self.recent_panel(&mut u)
                     } else if self.page == "saved" {
                         self.saved_shot(&mut u)
                     } else if calendar::opens(&self.page) {
@@ -2694,9 +2707,7 @@ impl Dock {
                     shell::open("ms-settings:privacy-microphone");
                 }
             }
-            "Apps" | "Recently Opened" | "Recycle Bin" | "Storage" | "Search" | "Commands" => {
-                self.files(ui, id)
-            }
+            "Apps" | "Search" | "Commands" => self.files(ui, id),
             "Audio Output" | "Microphone" => self.mixer_panel(ui),
             "Brightness" => {
                 if let Some(mut v) = self.brightness.value {
@@ -2847,6 +2858,7 @@ impl Drop for Dock {
 mod apps;
 mod calendar;
 mod clocks;
+mod disk;
 mod effects;
 mod files;
 mod gallery;

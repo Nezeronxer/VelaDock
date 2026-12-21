@@ -116,10 +116,21 @@ fn size(path: &Path, cancel: &AtomicBool, depth: usize) -> io::Result<Item> {
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            match entry.and_then(|e| size(&e.path(), cancel, depth + 1)) {
-                Ok(child) => {
-                    item.bytes = item.bytes.saturating_add(child.bytes);
-                    item.incomplete |= child.incomplete;
+            // Windows returns the file length together with each directory entry.
+            let child = entry.and_then(|e| {
+                let m = e.metadata()?;
+                if linked(&m) {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                if m.is_file() {
+                    return Ok((m.len(), false));
+                }
+                size(&e.path(), cancel, depth + 1).map(|dir| (dir.bytes, dir.incomplete))
+            });
+            match child {
+                Ok((bytes, incomplete)) => {
+                    item.bytes = item.bytes.saturating_add(bytes);
+                    item.incomplete |= incomplete;
                 }
                 Err(_) => item.incomplete = true,
             }
@@ -133,12 +144,16 @@ pub struct Scan {
     rx: Receiver<io::Result<Item>>,
     pub largest: Vec<Item>,
     pub skipped: usize,
-    pub done: bool,
+    pub count: usize,
+    root: PathBuf,
+    started: std::time::Instant,
+    finished: Option<std::time::Instant>,
 }
 impl Scan {
     pub fn start(path: PathBuf) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
+        let root = path.clone();
         let (tx, rx) = mpsc::sync_channel(64);
         std::thread::spawn(move || {
             if !path
@@ -172,13 +187,35 @@ impl Scan {
             rx,
             largest: Vec::new(),
             skipped: 0,
-            done: false,
+            count: 0,
+            root,
+            started: std::time::Instant::now(),
+            finished: None,
         }
     }
+    pub fn done(&self) -> bool {
+        self.finished.is_some()
+    }
+    pub fn elapsed(&self) -> f32 {
+        self.finished
+            .unwrap_or_else(std::time::Instant::now)
+            .duration_since(self.started)
+            .as_secs_f32()
+    }
+    pub fn valid(&self, root: &Path) -> bool {
+        self.root == root
+            && self
+                .finished
+                .is_none_or(|time| time.elapsed().as_secs() < 300)
+    }
     pub fn update(&mut self) {
+        if self.done() {
+            return;
+        }
         for _ in 0..64 {
             match self.rx.try_recv() {
                 Ok(Ok(item)) => {
+                    self.count += 1;
                     let i = self.largest.partition_point(|old| old.bytes >= item.bytes);
                     if i < 20 {
                         self.largest.insert(i, item);
@@ -188,7 +225,7 @@ impl Scan {
                 Ok(Err(_)) => self.skipped += 1,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.done = true;
+                    self.finished = Some(std::time::Instant::now());
                     break;
                 }
             }
@@ -263,12 +300,17 @@ mod tests {
         let mut scan = Scan::start(dir.clone());
         for _ in 0..100 {
             scan.update();
-            if scan.done {
+            if scan.done() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(scan.done);
+        assert!(scan.done());
+        assert_eq!(scan.count, 2);
+        assert!(scan.valid(&dir));
+        assert!(!scan.valid(&dir.join("sub")));
+        scan.finished = Some(std::time::Instant::now() - std::time::Duration::from_secs(301));
+        assert!(!scan.valid(&dir));
         assert_eq!(scan.largest[0].bytes, 12);
         assert_eq!(scan.largest[1].bytes, 4);
         fs::remove_dir_all(dir).unwrap();

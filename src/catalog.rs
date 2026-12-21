@@ -50,7 +50,7 @@ pub fn title(id: &str) -> &str {
         "Day Progress" => "Прогресс дня",
         "Year Progress" => "Прогресс года",
         "Apps" => "Приложения",
-        "Recently Opened" => "Недавние файлы",
+        "Recently Opened" => "Недавние приложения",
         "Recycle Bin" => "Корзина",
         "Search" => "Поиск",
         "Smart Search" => "Умный поиск",

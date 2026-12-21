@@ -808,6 +808,43 @@ pub fn language(h: HWND) -> String {
         String::from_utf16_lossy(&b[..n - 1]).to_uppercase()
     }
 }
+// Keep Windows' own file selection and confirmation dialog.
+pub fn cleanup(drive: &str) -> bool {
+    if !local_path(drive) {
+        return false;
+    }
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if !(1..buf.len()).contains(&len) {
+        return false;
+    }
+    let mut dir = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    if cfg!(target_arch = "x86")
+        && let Some(root) = dir.parent()
+    {
+        let native = root.join("Sysnative");
+        if native.join("cleanmgr.exe").is_file() {
+            dir = native;
+        }
+    }
+    Command::new(dir.join("cleanmgr.exe"))
+        .arg("/d")
+        .arg(&drive[..1])
+        .spawn()
+        .is_ok()
+}
+
+pub fn storage_roots() -> impl Iterator<Item = String> {
+    let drives = unsafe { GetLogicalDrives() };
+    (b'A'..=b'Z')
+        .filter(move |letter| drives & (1 << (*letter - b'A')) != 0)
+        .map(|letter| format!("{}:\\", char::from(letter)))
+        .filter(|path| match drive_type(path) {
+            2 => Removable::read(path.clone()).is_some(),
+            3 | 6 => true,
+            _ => false,
+        })
+}
 pub fn storage(drive: &str) -> Option<(u64, u64)> {
     if !local_path(drive) {
         return None;
@@ -835,10 +872,8 @@ pub fn trash() -> Option<(i64, i64)> {
     }
     Some((q.i64NumItems, q.i64Size))
 }
-pub fn empty_trash() {
-    unsafe {
-        let _ = SHEmptyRecycleBinW(None, None, 0);
-    }
+pub fn empty_trash(owner: HWND) -> Result<()> {
+    unsafe { SHEmptyRecycleBinW(Some(owner), None, 0) }
 }
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub fn startup() -> bool {
