@@ -84,7 +84,7 @@ impl Dock {
             })
         })
     }
-    pub(super) fn preview(&mut self, ui: &mut Ui) {
+    pub(super) fn preview(&mut self, ui: &mut Ui, transform: emath::TSTransform, opacity: f32) {
         if ui.rect_contains_pointer(ui.max_rect()) {
             self.preview_time = Instant::now();
         }
@@ -138,31 +138,36 @@ impl Dock {
                         self.hover = None;
                         shell::activate(h, HWND::default());
                     }
-                    keep.push((h, r));
-                    if !self.previews.iter().any(|(a, b, _)| h == *a && r == *b) {
-                        let s = u.ctx().pixels_per_point();
-                        let target = windows::Win32::Foundation::RECT {
-                            left: (r.left() * s) as _,
-                            right: (r.right() * s) as _,
-                            top: (r.top() * s) as _,
-                            bottom: (r.bottom() * s) as _,
-                        };
-                        if let Ok(thumb) = shell::Thumbnail::show(self.hwnd, h, target) {
-                            self.previews.push((h, r, thumb));
-                        } else {
-                            text(
-                                u,
-                                r.center(),
-                                &short(&title, 16),
-                                13.,
-                                u.visuals().text_color(),
-                            );
-                        }
+                    let s = u.ctx().pixels_per_point();
+                    let dst = transform * r;
+                    let target = windows::Win32::Foundation::RECT {
+                        left: (dst.left() * s).round() as _,
+                        right: (dst.right() * s).round() as _,
+                        top: (dst.top() * s).round() as _,
+                        bottom: (dst.bottom() * s).round() as _,
+                    };
+                    if !self.previews.iter().any(|(a, _)| *a == h)
+                        && let Ok(thumb) = shell::Thumbnail::register(self.hwnd, h)
+                    {
+                        self.previews.push((h, thumb));
+                    }
+                    if let Some((_, thumb)) = self.previews.iter_mut().find(|(a, _)| *a == h)
+                        && thumb.update(target, (opacity * 255.).round() as u8).is_ok()
+                    {
+                        keep.push(h);
+                    } else {
+                        text(
+                            u,
+                            r.center(),
+                            &short(&title, 16),
+                            13.,
+                            u.visuals().text_color(),
+                        );
                     }
                 });
             }
         });
-        self.previews.retain(|(h, r, _)| keep.contains(&(*h, *r)));
+        self.previews.retain(|(h, _)| keep.contains(h));
     }
     pub(super) fn files(&mut self, ui: &mut Ui, id: &str) {
         match id {

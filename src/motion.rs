@@ -177,7 +177,34 @@ pub struct Position {
     pub width: f32,
 }
 
+/// Preview an insertion without changing the saved order. The destination is in
+/// the original coordinate system, as expected by Settings::insert.
+pub fn drag_position(widths: &mut Vec<(&str, f32)>, key: &str, x: f32) -> usize {
+    let mut start = 0.;
+    let dest = widths
+        .iter()
+        .position(|&(_, w)| {
+            start += w;
+            x < start - w * 0.5
+        })
+        .unwrap_or(widths.len());
+    if let Some(from) = widths.iter().position(|&(k, _)| k == key) {
+        let item = widths.remove(from);
+        widths.insert(dest - usize::from(from < dest), item);
+    }
+    dest
+}
+
+const LAYOUT: Curve = Curve(0.25, 0.1, 0.25, 1.);
+
 impl Row {
+    pub fn release(&mut self, key: &str, x: f32, now: f64) {
+        if let Some(slot) = self.items.get_mut(key) {
+            let goal = slot.x.goal();
+            slot.x = Tween::new(x);
+            slot.x.update(now, goal, 0.30, LAYOUT);
+        }
+    }
     pub fn layout<'a>(
         &mut self,
         now: f64,
@@ -191,20 +218,18 @@ impl Row {
             item.live = false;
         }
         for (key, width) in widths {
-            let slot = self.items.entry(key.to_owned()).or_insert_with(|| Slot {
-                x: Tween::new(x),
-                width,
-                opacity: Tween::new(if play { 0. } else { 1. }),
-                live: true,
-            });
+            let slot = match self.items.get_mut(key) {
+                Some(existing) => existing,
+                None => self.items.entry(key.to_owned()).or_insert_with(|| Slot {
+                    x: Tween::new(x),
+                    width,
+                    opacity: Tween::new(if play { 0. } else { 1. }),
+                    live: true,
+                }),
+            };
             slot.live = true;
             slot.width = width;
-            let previous = slot.x.update(
-                now,
-                x,
-                if play { 0.25 } else { 0. },
-                Curve(0.25, 0.1, 0.25, 1.),
-            );
+            let previous = slot.x.update(now, x, if play { 0.25 } else { 0. }, LAYOUT);
             moving |= previous != x;
             x += width;
         }
@@ -285,6 +310,24 @@ mod tests {
             }
         }
         assert_eq!(row.extra, 0.);
+    }
+
+    #[test]
+    fn drag_moves_neighbors_and_releases_from_the_cursor() {
+        let mut row = Row::default();
+        let mut items = vec![("a", 40.), ("b", 80.), ("c", 30.)];
+        row.layout(0., items.iter().copied(), true);
+        assert_eq!(drag_position(&mut items, "a", 91.), 2);
+        assert_eq!(items[1].0, "a");
+        assert!(row.layout(1., items.iter().copied(), true));
+        row.release("a", 71., 1.3);
+        assert_eq!(row.position("a", 1.3).unwrap().x, 71.);
+        assert!((71. ..80.).contains(&row.position("a", 1.45).unwrap().x));
+        assert_eq!(row.position("a", 1.61).unwrap().x, 80.);
+        assert_eq!(drag_position(&mut items, "a", -2.), 0);
+        assert_eq!(items[0].0, "a");
+        assert_eq!(drag_position(&mut items, "new", 180.), 3);
+        assert_eq!(items.len(), 3);
     }
 
     #[test]

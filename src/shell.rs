@@ -736,27 +736,55 @@ impl Drop for WorkArea {
         self.clear()
     }
 }
-pub struct Thumbnail(isize);
+pub struct Thumbnail {
+    handle: isize,
+    source: SIZE,
+    last: Option<(RECT, u8)>,
+}
 impl Thumbnail {
-    pub fn show(dest: HWND, src: HWND, rect: RECT) -> Result<Self> {
+    pub fn register(dest: HWND, src: HWND) -> Result<Self> {
         unsafe {
-            let t = Self(DwmRegisterThumbnail(dest, src)?);
+            let handle = DwmRegisterThumbnail(dest, src)?;
+            Ok(Self {
+                handle,
+                source: DwmQueryThumbnailSourceSize(handle).unwrap_or_default(),
+                last: None,
+            })
+        }
+    }
+    pub fn update(&mut self, mut rect: RECT, opacity: u8) -> Result<()> {
+        let SIZE { cx, cy } = self.source;
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w <= 0 || h <= 0 {
+            return Ok(());
+        }
+        if cx > 0 && cy > 0 {
+            let fit = (w as f32 / cx as f32).min(h as f32 / cy as f32);
+            let width = (cx as f32 * fit).round() as i32;
+            let height = (cy as f32 * fit).round() as i32;
+            rect.left += (w - width) / 2;
+            rect.right = rect.left + width;
+            rect.top += (h - height) / 2;
+            rect.bottom = rect.top + height;
+        }
+        if self.last != Some((rect, opacity)) {
             let properties = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
                 rcDestination: rect,
-                fVisible: true.into(),
-                opacity: 255,
+                fVisible: (opacity > 0).into(),
+                opacity,
                 ..Default::default()
             };
-            DwmUpdateThumbnailProperties(t.0, &properties)?;
-            Ok(t)
+            unsafe { DwmUpdateThumbnailProperties(self.handle, &properties)? };
+            self.last = Some((rect, opacity));
         }
+        Ok(())
     }
 }
 impl Drop for Thumbnail {
     fn drop(&mut self) {
         unsafe {
-            let _ = DwmUnregisterThumbnail(self.0);
+            let _ = DwmUnregisterThumbnail(self.handle);
         }
     }
 }

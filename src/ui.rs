@@ -20,7 +20,7 @@ pub struct Dock {
     pub picker: Option<crate::screen::Picker>,
     shots: Vec<String>,
     hover: Option<(HWND, Instant)>,
-    previews: Vec<(HWND, Rect, shell::Thumbnail)>,
+    previews: Vec<(HWND, shell::Thumbnail)>,
     preview_time: Instant,
     preview_page: usize,
     pub cfg: Settings,
@@ -100,6 +100,7 @@ pub struct Dock {
     login: Option<net::auth::Login>,
     context: String,
     drag: Option<String>,
+    grab_x: f32,
     offset: f32,
 }
 impl Dock {
@@ -196,6 +197,7 @@ impl Dock {
             login: None,
             context: String::new(),
             drag: None,
+            grab_x: 0.,
             offset: 0.,
         };
         d.refresh();
@@ -858,7 +860,7 @@ impl Dock {
                     if self.page == "widgets" {
                         self.gallery(&mut u)
                     } else if self.page == "preview" {
-                        self.preview(&mut u)
+                        self.preview(&mut u, transform, opacity)
                     } else {
                         let page = self.page.clone();
                         u.horizontal(|ui| {
@@ -955,7 +957,8 @@ impl Dock {
         self.offset = self.offset.clamp(0., overflow);
         let time = ui.input(|i| i.time);
         let layout = self.cfg.layout.clone();
-        let widths = layout
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let mut widths = layout
             .iter()
             .map(|name| {
                 (
@@ -964,6 +967,13 @@ impl Dock {
                 )
             })
             .collect::<Vec<_>>();
+        let mut dest = layout.len();
+        if let (Some(id), Some(pos)) = (&self.drag, pointer)
+            && r.contains(pos)
+        {
+            let origin = area.left() - self.offset + self.cfg.style.offset(r.width() - content);
+            dest = veladock::motion::drag_position(&mut widths, id, pos.x - self.grab_x - origin);
+        }
         if self.tiles.layout(
             time,
             widths.into_iter(),
@@ -972,12 +982,16 @@ impl Dock {
             ui.ctx().request_repaint();
         }
         // The right edge of the last moving tile already includes the closing gap.
-        let occupied = layout
-            .last()
-            .and_then(|key| self.tiles.position(key, time))
-            .map_or(content, |slot| {
-                slot.x + slot.width + 44. + self.profile_width()
-            });
+        let occupied = if self.drag.is_some() {
+            content
+        } else {
+            layout
+                .last()
+                .and_then(|key| self.tiles.position(key, time))
+                .map_or(content, |slot| {
+                    slot.x + slot.width + 44. + self.profile_width()
+                })
+        };
         let base = area.left() - self.offset + self.cfg.style.offset(r.width() - occupied);
         let mut x = base - self.update_apps(ui, area, base);
         for (id, slot) in self.tiles.departing(time) {
@@ -994,9 +1008,7 @@ impl Dock {
         self.launch.bar = None;
         self.launch.hit = None;
         self.launch.bin = None;
-        let mut dest = self.cfg.layout.len();
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        for (index, id) in layout.iter().enumerate() {
+        for id in &layout {
             let Some(slot) = self.tiles.position(id, time) else {
                 continue;
             };
@@ -1007,9 +1019,6 @@ impl Dock {
                 x += self.lens.extra;
             }
             let rect = Rect::from_min_size(pos2(left, r.top() + 4.), vec2(w, h - 8.));
-            if pointer.is_some_and(|p| p.x < rect.center().x) {
-                dest = dest.min(index);
-            }
             if !area.intersects(rect) {
                 continue;
             }
@@ -1040,13 +1049,14 @@ impl Dock {
                 self.launch.bin = Some(rect.intersect(area));
             }
             let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
-            ui.set_opacity(slot.opacity);
+            let moving = self.drag.as_ref() == Some(id);
+            ui.set_opacity(if moving { 0. } else { slot.opacity });
             self.paint(ui, rect, id, resp.hovered(), inline);
             ui.set_opacity(1.);
             if id == "Apps" {
                 ui.set_clip_rect(area);
             }
-            if id != "Apps" && !inline {
+            if !moving && id != "Apps" && !inline {
                 let down = resp.is_pointer_button_down_on();
                 let darkness = effects::tween(
                     ui,
@@ -1063,10 +1073,10 @@ impl Dock {
                     );
                 }
             }
-            if id == "Currency" && self.page != "widgets" {
+            if !moving && id == "Currency" && self.page != "widgets" {
                 self.fx_inline(ui, rect);
             }
-            if inline {
+            if inline && !moving {
                 let mut field = rect.shrink2(vec2(7., rect.height() * 0.18));
                 field.min.x += 21.;
                 self.search_field(ui, id == "Commands", Some(field));
@@ -1075,8 +1085,12 @@ impl Dock {
                 && self.launch.drag.is_none()
                 && self.cfg.style.previews
                 && (self.page.is_empty() || self.page == "preview")
-                && resp.hovered()
-                && let Some(pos) = pointer
+                && self.drag.is_none()
+                && let Some(pos) = self.launch.hit.and_then(|bounds| {
+                    // Resize/move can precede WM_MOUSEMOVE when the preview opens.
+                    let pos = shell::client_cursor(self.hwnd, ui.ctx().pixels_per_point());
+                    bounds.contains(pos).then_some(pos)
+                })
             {
                 let i = self.app_position(pos.x - rect.left());
                 if let Some(app) = self.launcher_window(i) {
@@ -1128,6 +1142,11 @@ impl Dock {
                 && self.launch.drag.is_none()
                 && (!self.cfg.style.locked || self.page == "widgets")
             {
+                self.grab_x = ui.input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .map_or(0., |p| p.x - rect.center().x)
+                });
                 self.drag = Some(id.clone());
             }
             if resp.dragged()
@@ -1157,7 +1176,7 @@ impl Dock {
             {
                 self.click(id, rect, p);
             }
-            if self.page == "widgets" {
+            if self.page == "widgets" && !moving {
                 let pt = rect.right_top() + vec2(-7., 7.);
                 ui.painter().circle_filled(pt, 8., rgb(240, 57, 59));
                 text(ui, pt, "−", 14., Color32::WHITE);
@@ -1172,35 +1191,46 @@ impl Dock {
                     self.cfg.layout.retain(|w| w != id);
                 }
             }
-            if self.drag.is_some() && pointer.is_some_and(|p| rect.contains(p)) {
-                let x = if dest <= index {
-                    rect.left()
-                } else {
-                    rect.right()
-                };
-                ui.painter()
-                    .vline(x, r.y_range(), Stroke::new(3_f32, self.accent()));
-            }
         }
         if let Some(id) = self.drag.clone() {
+            let release = ui.input(|i| i.pointer.any_released());
             if let Some(p) = pointer {
-                let layer = ui
-                    .ctx()
-                    .layer_painter(LayerId::new(Order::Tooltip, Id::new("floating")));
-                layer.text(
-                    p + vec2(8., -16.),
-                    Align2::LEFT_BOTTOM,
-                    &id,
-                    FontId::proportional(15.),
-                    self.accent(),
+                let center = pos2(
+                    p.x - self.grab_x,
+                    if self.page == "widgets" && !r.contains(p) {
+                        p.y
+                    } else {
+                        r.center().y
+                    },
                 );
-            }
-            if ui.input(|i| i.pointer.any_released()) {
-                if pointer.is_some_and(|p| r.contains(p)) {
-                    self.cfg.insert(&id, dest);
+                let rect = Rect::from_center_size(
+                    center,
+                    vec2(self.tile_width(&id).min(area.width()), h - 8.),
+                );
+                let mut ghost = ui.new_child(
+                    UiBuilder::new()
+                        .layer_id(LayerId::new(Order::Tooltip, Id::new("drag")))
+                        .max_rect(rect),
+                );
+                ghost.set_clip_rect(ui.ctx().screen_rect());
+                ghost.multiply_opacity(0.92);
+                ghost
+                    .painter()
+                    .rect_filled(rect, self.cfg.style.radius, self.background());
+                self.paint(&mut ghost, rect, &id, true, false);
+                if release {
+                    if r.contains(p) {
+                        self.cfg.insert(&id, dest);
+                        self.save();
+                    }
+                    if self.animate {
+                        self.tiles.release(&id, rect.left() - base, time);
+                    }
                 }
+            }
+            if release {
                 self.drag = None;
-                self.save();
+                ui.ctx().request_repaint();
             }
         }
         if ui.input(|i| i.pointer.secondary_clicked())
@@ -1682,6 +1712,7 @@ impl Dock {
                                         self.save();
                                     }
                                     if resp.drag_started() {
+                                        self.grab_x = 0.;
                                         self.drag = Some(name.to_string());
                                     }
                                     let (label, _) =
