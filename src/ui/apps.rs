@@ -120,10 +120,11 @@ impl Dock {
             speed,
         );
         let keys = self.cfg.apps.keys(&self.launchers, self.cfg.style.start);
-        let moving =
-            self.launch
-                .row
-                .layout(time, keys.iter().map(|k| (k.as_str(), step)), self.animate);
+        let moving = self.launch.row.layout(
+            time,
+            keys.iter().map(|k| (k.as_str(), step)),
+            self.animate && !self.changing_size(),
+        );
         if busy || moving {
             ui.ctx().request_repaint();
         }
@@ -334,7 +335,7 @@ impl Dock {
                                     Vec2::splat(1.78 * unit),
                                 ),
                                 1,
-                                if self.cfg.theme == 3 {
+                                if self.light_tile() {
                                     Color32::WHITE
                                 } else {
                                     rgb(28, 30, 37)
@@ -892,15 +893,15 @@ impl Dock {
         }
 
         u.horizontal_wrapped(|u| {
-            u.checkbox(&mut self.cfg.style.start, "Кнопка «Пуск»");
-            u.checkbox(&mut self.cfg.style.previews, "Миниатюры окон");
-            if u.checkbox(&mut self.cfg.apps.grouped, "Группировать окна")
+            u.switch(&mut self.cfg.style.start, "Кнопка «Пуск»");
+            u.switch(&mut self.cfg.style.previews, "Миниатюры окон");
+            if u.switch(&mut self.cfg.apps.grouped, "Группировать окна")
                 .changed()
             {
                 self.regroup();
             }
-            u.checkbox(&mut self.cfg.apps.cards, "Подложка");
-            if u.checkbox(&mut self.cfg.apps.windows_pins, "Закреплённые в Windows")
+            u.switch(&mut self.cfg.apps.cards, "Подложка");
+            if u.switch(&mut self.cfg.apps.windows_pins, "Закреплённые в Windows")
                 .changed()
             {
                 self.regroup();

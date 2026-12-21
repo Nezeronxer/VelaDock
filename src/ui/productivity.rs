@@ -114,7 +114,7 @@ impl Dock {
         }
     }
     fn activity(&mut self, ui: &mut Ui, id: &str) {
-        ui.checkbox(&mut self.cfg.track, "Учитывать активное время");
+        ui.switch(&mut self.cfg.track, "Учитывать активное время");
         let today = Local::now().date_naive();
         let week = chrono::Duration::weeks(1);
         ui.horizontal(|u| {
@@ -455,8 +455,8 @@ impl Dock {
             "Calendar" | "Date" | "Day Number" => self.calendar(ui),
             "Day Timeline" | "Screen Time" => self.activity(ui, id),
             _ => {
-                ui.checkbox(&mut self.cfg.use12, "12-часовой формат");
-                ui.checkbox(&mut self.cfg.seconds, "Секунды");
+                ui.switch(&mut self.cfg.use12, "12-часовой формат");
+                ui.switch(&mut self.cfg.seconds, "Секунды");
                 ui.add(Slider::new(&mut self.cfg.clock_count, 1..=6).text("Часов на панели"));
                 for (i, z) in self
                     .cfg

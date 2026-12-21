@@ -5,11 +5,31 @@ impl Dock {
         ui.horizontal_wrapped(|u| {
             u.strong("Оформление");
             for (i, t) in THEMES.iter().enumerate() {
-                u.selectable_value(&mut self.cfg.theme, i, *t);
+                if u.selectable_value(&mut self.cfg.theme, i, *t).clicked() {
+                    self.cfg.style.clear = 0;
+                }
             }
             u.color_edit_button_srgb(&mut self.cfg.style.accent)
                 .on_hover_text("Основной цвет");
         });
+        ui.horizontal_wrapped(|u| {
+            u.label("Фон панели");
+            for (i, label) in ["Тема", "Чёрные плитки", "Белые плитки", "Матовое стекло"]
+                .into_iter()
+                .enumerate()
+            {
+                u.selectable_value(&mut self.cfg.style.clear, i as u8, label);
+            }
+        });
+        if self.cfg.theme == 0 && self.cfg.style.clear == 0 {
+            ui.switch(
+                &mut self.cfg.style.recordings,
+                "Оставлять панель в записях экрана",
+            )
+            .on_hover_text(
+                "Сохраняет видимость при захвате экрана. Стекло перестаёт повторять фон окон.",
+            );
+        }
         ui.horizontal_wrapped(|u| {
             u.label("Размер");
             let mut height = self.cfg.height();
@@ -26,7 +46,7 @@ impl Dock {
             {
                 self.cfg.style.height = height;
             }
-            u.checkbox(&mut self.cfg.style.clean, "Без фона виджетов");
+            u.switch(&mut self.cfg.style.clean, "Без фона виджетов");
         });
         ui.horizontal_wrapped(|u| {
             u.label("Позиция");
@@ -36,18 +56,18 @@ impl Dock {
             for (i, title) in [(-1, "Слева"), (0, "По центру"), (1, "Справа")] {
                 u.selectable_value(&mut self.cfg.style.align, i, title);
             }
-            u.checkbox(&mut self.cfg.style.locked, "Закрепить")
+            u.switch(&mut self.cfg.style.locked, "Закрепить")
                 .on_hover_text("Перетаскивать виджеты можно только при открытой галерее");
         });
         ui.horizontal_wrapped(|u| {
-            u.checkbox(&mut self.cfg.autohide, "Автоскрытие");
+            u.switch(&mut self.cfg.autohide, "Автоскрытие");
             if self.cfg.autohide {
-                u.checkbox(&mut self.cfg.style.desktop, "Оставлять на рабочем столе");
+                u.switch(&mut self.cfg.style.desktop, "Оставлять на рабочем столе");
             } else {
-                u.checkbox(&mut self.cfg.style.float, "Поверх окон")
+                u.switch(&mut self.cfg.style.float, "Поверх окон")
                     .on_hover_text("Развёрнутые окна занимают весь экран");
             }
-            u.checkbox(&mut self.cfg.style.full_width, "Во всю ширину");
+            u.switch(&mut self.cfg.style.full_width, "Во всю ширину");
         });
         ui.collapsing(
             "Форма, интервалы и прозрачность",
@@ -104,7 +124,7 @@ impl Dock {
                 u.selectable_value(&mut self.cfg.style.display, 2, "За курсором")
                     .on_hover_text("Задержите курсор у края другого экрана");
                 if self.cfg.style.display != 1 && self.cfg.mode == 2 {
-                    u.checkbox(
+                    u.switch(
                         &mut self.cfg.style.keep_taskbar,
                         "Оставить панель Windows на других",
                     );
@@ -236,7 +256,7 @@ impl Dock {
             self.dismiss();
         }
         if ui.button("Настроить…").clicked() {
-            self.go("settings");
+            self.go("options");
         }
     }
     pub(super) fn resize_bar(&mut self, ui: &mut Ui, r: Rect) {

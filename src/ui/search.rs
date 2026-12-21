@@ -37,7 +37,10 @@ impl Dock {
             Action::Top(top) if !self.cfg.style.locked => self.cfg.top = top,
             Action::Top(_) => self.alert("Панель закреплена"),
             Action::Page(page) => self.go(page),
-            Action::Theme(theme) => self.cfg.theme = theme,
+            Action::Theme(theme) => {
+                self.cfg.style.clear = 0;
+                self.cfg.theme = theme;
+            }
             Action::Focus => {
                 if !self.pomo.running() {
                     self.toggle("Pomodoro");
@@ -133,7 +136,7 @@ impl Dock {
                 shell::open("ms-settings:speech");
             }
         });
-        ui.checkbox(&mut self.cfg.talk_key, "Слушать при удержании Alt+Space");
+        ui.switch(&mut self.cfg.talk_key, "Слушать при удержании Alt+Space");
         ui.weak("Используется установленный язык речи Windows. Назовите команду или громкость с шагом 5.");
         for (en, ru, action) in search::PHRASES {
             if ui.link(format!("{ru}   /   {en}")).clicked() {

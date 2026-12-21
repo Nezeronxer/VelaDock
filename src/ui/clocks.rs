@@ -253,7 +253,7 @@ impl Dock {
                         r.top() + 6. * s,
                     );
                     let b = Rect::from_min_size(a, vec2(w, h - 12. * s));
-                    flap(ui, b, previous[i], n, phase, self.cfg.theme == 3);
+                    flap(ui, b, previous[i], n, phase, self.light_tile());
                 }
                 p.text(
                     pos2(r.right() - 3. * s, c.y + 7. * s),

@@ -19,6 +19,79 @@ pub(super) fn tween(ui: &Ui, id: Id, goal: f32, duration: f32, curve: Curve) -> 
     value
 }
 
+pub(super) trait SwitchUi {
+    fn switch(&mut self, on: &mut bool, title: &str) -> Response;
+}
+
+pub(super) fn switch_at(
+    u: &Ui,
+    r: Rect,
+    mut response: Response,
+    active: &mut bool,
+    label: &str,
+) -> Response {
+    if response.clicked() {
+        *active = !*active;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), *active, label)
+    });
+    if u.is_rect_visible(r) {
+        let p = u.painter();
+        let k = tween(u, response.id.with("switch"), f32::from(*active), 0.2, OUT);
+        let track = u
+            .visuals()
+            .text_color()
+            .gamma_multiply(if response.hovered() { 0.23 } else { 0.16 });
+        p.rect_filled(
+            r,
+            13,
+            track.lerp_to_gamma(
+                if u.visuals().dark_mode {
+                    rgb(47, 207, 92)
+                } else {
+                    rgb(32, 145, 69)
+                },
+                k,
+            ),
+        );
+        if response.has_focus() && u.input(|i| !i.pointer.any_down()) {
+            p.rect_stroke(
+                r.expand(1.5),
+                14,
+                Stroke::new(1_f32, BLUE),
+                StrokeKind::Outside,
+            );
+        }
+        let center = r.left_center() + vec2(13. + 18. * k, 0.);
+        p.circle_filled(center + vec2(0., 1.), 11.5, Color32::from_black_alpha(34));
+        p.circle_filled(center, 11., Color32::WHITE);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+impl SwitchUi for Ui {
+    fn switch(&mut self, on: &mut bool, title: &str) -> Response {
+        let fg = self.visuals().text_color();
+        let galley = self.painter().layout(
+            title.to_owned(),
+            FontId::proportional(13.),
+            fg,
+            (self.available_width() - 52.).max(112.),
+        );
+        let (r, resp) = self.allocate_exact_size(
+            vec2(galley.size().x + 52., galley.size().y.max(26.)),
+            Sense::click(),
+        );
+        let left = r.left_center();
+        self.painter()
+            .galley(left + vec2(52., -0.5 * galley.size().y), galley, fg);
+        let track = Rect::from_center_size(left + vec2(22., 0.), vec2(44., 26.));
+        switch_at(self, track, resp, on, title)
+    }
+}
+
 pub(super) fn around(origin: Pos2, scale: f32, dy: f32) -> emath::TSTransform {
     emath::TSTransform::new(origin.to_vec2() * (1. - scale) + vec2(0., dy), scale)
 }

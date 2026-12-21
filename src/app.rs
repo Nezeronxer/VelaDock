@@ -189,7 +189,8 @@ impl View {
             } else {
                 sw - 8
             });
-        let resizing = self.last[2] > 0
+        let resizing = !dock.changing_size()
+            && self.last[2] > 0
             && dock.animate
             && self.last[6].abs() == (dock.height() * scale).round() as i32;
         let current = self.width.update(
@@ -199,7 +200,7 @@ impl View {
             veladock::motion::Curve(0.25, 0.1, 0.25, 1.),
         );
         let strip = current.round().min(sw as f32) as i32;
-        if current != self.width.goal() {
+        if current != self.width.goal() || dock.changing_size() {
             self.repaint = self.repaint.min(Instant::now() + self.frame_interval);
         }
         let panel = if popup {
@@ -209,7 +210,7 @@ impl View {
         };
         let anchor = if matches!(
             dock.page.as_str(),
-            "widgets" | "settings" | "Wallpaper Gallery"
+            "widgets" | "settings" | "options" | "Wallpaper Gallery"
         ) {
             None
         } else {
@@ -269,7 +270,7 @@ impl View {
         let edge = if dock.cfg.autohide || dock.cfg.style.float {
             0
         } else {
-            bar + bar.signum() * (lift + 3)
+            bar.signum() * ((f32::from(dock.cfg.height()) * scale).round() as i32 + lift + 3)
         };
         self.area.reserve(hwnd, self.bounds, edge);
         let (x, y, width, height, alpha, panel, bar) = if picking {
@@ -436,6 +437,7 @@ impl Frame {
     }
 
     fn layout(&mut self, el: &ActiveEventLoop) {
+        self.dock.step_height();
         let monitors = self.views[0]
             .window
             .available_monitors()
@@ -660,7 +662,7 @@ impl ApplicationHandler for Runner {
                 if !view.visible {
                     continue;
                 }
-                let glass = f.dock.cfg.theme == 0
+                let glass = f.dock.live_glass()
                     && (idx != f.active || (f.dock.page.is_empty() && f.dock.picker.is_none()));
                 if glass {
                     delay = delay.min(view.glass.interval(f.dock.saver));

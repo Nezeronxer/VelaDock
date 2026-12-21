@@ -314,7 +314,7 @@ impl Dock {
             if online
                 && self.cfg.rotation.collection.is_some()
                 && self.cfg.rotation.days > 0
-                && u.checkbox(&mut self.cfg.rotation.all, "Все темы").changed()
+                && u.switch(&mut self.cfg.rotation.all, "Все темы").changed()
             {
                 self.cfg.rotation.collection = self.walls.source;
                 self.save();

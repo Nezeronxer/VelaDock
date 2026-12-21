@@ -17,6 +17,8 @@ pub struct Style {
     pub float: bool,
     pub desktop: bool,
     pub clean: bool,
+    pub clear: u8,
+    pub recordings: bool,
     pub accent: [u8; 3],
     pub previews: bool,
     pub start: bool,
@@ -37,6 +39,8 @@ impl Default for Style {
             float: false,
             desktop: false,
             clean: false,
+            clear: 0,
+            recordings: false,
             accent: [10, 132, 255],
             previews: true,
             start: true,
@@ -108,6 +112,7 @@ impl Settings {
     }
     pub(crate) fn normalize_layout(&mut self) {
         self.style.display = self.style.display.min(2);
+        self.style.clear = self.style.clear.min(3);
         self.style.align = self.style.align.clamp(-1, 1);
         self.style.spacing = self.style.spacing.min(24);
         self.style.radius = self.style.radius.min(50);
@@ -213,9 +218,11 @@ mod tests {
         s.style.align = 9;
         s.style.width = 1;
         s.style.height = u16::MAX;
+        s.style.clear = 99;
         s.profiles.clear();
         s.normalize_layout();
         assert_eq!(s.height(), 112);
+        assert_eq!(s.style.clear, 3);
         assert_eq!(s.style.strip_width(700., 480.), 130.);
         assert_eq!(s.style.offset(150.), 150.);
         s.style.full_width = true;

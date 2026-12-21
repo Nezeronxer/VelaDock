@@ -4,6 +4,7 @@ use crate::{
     net, radio, shell,
 };
 use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
+use effects::SwitchUi;
 use egui::*;
 use std::{collections::HashMap, path::Path, sync::mpsc::Receiver, time::Instant};
 use veladock::{
@@ -30,6 +31,8 @@ pub struct Dock {
     pub taskbar: shell::Taskbar,
     pub monitors: usize,
     pub screen_width: f32,
+    height: f32,
+    height_motion: veladock::motion::Tween,
     pub anchor: Option<f32>,
     pub geometry: [f32; 4],
     selected_tile: Option<usize>,
@@ -126,6 +129,8 @@ impl Dock {
             previews: vec![],
             preview_time: Instant::now(),
             preview_page: 0,
+            height: f32::from(cfg.height()),
+            height_motion: veladock::motion::Tween::new(f32::from(cfg.height())),
             cfg,
             hwnd,
             taskbar: shell::Taskbar::new(),
@@ -511,7 +516,24 @@ impl Dock {
         self.alarm_until = self.now + 4;
     }
     pub fn height(&self) -> f32 {
-        f32::from(self.cfg.height())
+        self.height.round()
+    }
+    pub fn changing_size(&self) -> bool {
+        self.height != f32::from(self.cfg.height())
+    }
+    pub fn step_height(&mut self) {
+        let goal = f32::from(self.cfg.height());
+        let duration = if self.animate && self.cfg.style.height == 0 {
+            0.2
+        } else {
+            0.
+        };
+        self.height = self.height_motion.update(
+            self.since.elapsed().as_secs_f64(),
+            goal,
+            duration,
+            veladock::motion::OUT,
+        );
     }
     fn tile_width(&self, id: &str) -> f32 {
         let h = self.height();
@@ -607,7 +629,8 @@ impl Dock {
             "from" | "to" => 400.,
             "menu" => 310.,
             "profiles" => 320.,
-            "settings" => 650.,
+            "settings" => 340.,
+            "options" => 650.,
             _ => 510.,
         }
     }
@@ -631,7 +654,8 @@ impl Dock {
                     base
                 }
             }
-            "settings" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
+            "settings" => 400.,
+            "options" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
             "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
             | "Todos" | "Notes" => 500.,
             "preview" => {
@@ -727,9 +751,22 @@ impl Dock {
             Err(e) => self.alert(&short(&e, 26)),
         }
     }
+    pub fn live_glass(&self) -> bool {
+        self.cfg.theme == 0 && !self.cfg.style.recordings && self.cfg.style.clear == 0
+    }
+    fn light_tile(&self) -> bool {
+        self.cfg.style.clear == 2 || (self.cfg.style.clear == 0 && self.cfg.theme == 3)
+    }
     fn background(&self) -> Color32 {
+        if self.composed && self.cfg.style.clear != 0 {
+            return Color32::TRANSPARENT;
+        }
         [
-            rgb(26, 38, 52),
+            if self.composed && self.cfg.style.recordings {
+                rgb(24, 37, 55).gamma_multiply(f32::from(self.cfg.opacity) / 100.)
+            } else {
+                rgb(26, 38, 52)
+            },
             if self.composed {
                 rgb(60, 75, 98).gamma_multiply(self.cfg.opacity as f32 / 100.)
             } else {
@@ -746,14 +783,7 @@ impl Dock {
             .frame(Frame::NONE.fill(self.background()))
             .show(ctx, |ui| {
                 let mut r = ui.max_rect();
-                glass.render(
-                    ui,
-                    hwnd,
-                    r,
-                    self.cfg.theme == 0,
-                    self.cfg.opacity,
-                    self.saver,
-                );
+                glass.render(ui, hwnd, r, self.live_glass(), self.cfg.opacity, self.saver);
                 let margin = 37. + self.profile_width();
                 text(
                     ui,
@@ -834,12 +864,20 @@ impl Dock {
             self.scan = None;
         }
         let light = self.cfg.theme == 3;
-        if ctx.style().visuals.dark_mode == light {
-            ctx.set_visuals(if light {
+        if ctx.style().visuals.dark_mode == light
+            || ctx.style().visuals.override_text_color.is_none()
+        {
+            let mut visuals = if light {
                 Visuals::light()
             } else {
                 Visuals::dark()
-            })
+            };
+            visuals.override_text_color = Some(if light {
+                rgb(23, 24, 31)
+            } else {
+                rgb(245, 246, 250)
+            });
+            ctx.set_visuals(visuals);
         }
         let accent = self.accent();
         let selection = accent.gamma_multiply(if light { 0.22 } else { 0.44 });
@@ -883,7 +921,7 @@ impl Dock {
                 ui,
                 self.hwnd,
                 bar,
-                self.cfg.theme == 0 && self.page.is_empty(),
+                self.live_glass() && self.page.is_empty(),
                 self.cfg.opacity,
                 self.saver,
             );
@@ -908,9 +946,9 @@ impl Dock {
                         panel,
                         self.cfg.style.radius,
                         if light {
-                            rgb(240, 242, 248)
+                            rgb(249, 248, 251)
                         } else {
-                            rgb(20, 25, 32)
+                            rgb(26, 26, 29)
                         },
                     );
                     let mut u = ui.new_child(
@@ -922,13 +960,17 @@ impl Dock {
                     u.spacing_mut().item_spacing = vec2(8., 7.);
                     if self.page == "widgets" {
                         self.gallery(&mut u)
+                    } else if self.page == "settings" {
+                        ScrollArea::vertical()
+                            .id_salt("compact")
+                            .show(&mut u, |u| self.compact_settings(u));
                     } else if self.page == "preview" {
                         self.preview(&mut u, transform, opacity)
                     } else {
                         let page = self.page.clone();
                         u.horizontal(|ui| {
                             ui.heading(match page.as_str() {
-                                "settings" => "Настройки",
+                                "options" => "Все настройки",
                                 "profiles" => "Профили",
                                 "Wallpaper Gallery" => "Обои",
                                 "Quick Toggles" => "Быстрые переключатели",
@@ -945,6 +987,9 @@ impl Dock {
                                 if ui.button(" × ").clicked() {
                                     self.go(&page)
                                 }
+                                if page == "options" && ui.button("‹ Назад").clicked() {
+                                    self.go("settings");
+                                }
                             });
                         });
                         u.separator();
@@ -959,7 +1004,7 @@ impl Dock {
                             match page.as_str() {
                                 "menu" => self.menu(ui),
                                 "from" | "to" => self.fx_picker(ui, page == "to"),
-                                "settings" => self.settings(ui),
+                                "options" => self.settings(ui),
                                 "profiles" => self.choose_profile(ui),
                                 "switch" => self.switch_windows(ui),
                                 "stack" => self.stack(ui),
@@ -1046,7 +1091,7 @@ impl Dock {
         if self.tiles.layout(
             time,
             widths.into_iter(),
-            self.animate && self.resizing.is_none(),
+            self.animate && self.resizing.is_none() && !self.changing_size(),
         ) {
             ui.ctx().request_repaint();
         }
@@ -1576,7 +1621,7 @@ impl Dock {
     }
     fn settings(&mut self, ui: &mut Ui) {
         self.layout_settings(ui);
-        ui.checkbox(
+        ui.switch(
             &mut self.cfg.track,
             "Считать экранное время на этом компьютере",
         );
@@ -1584,19 +1629,17 @@ impl Dock {
             self.sound_settings(u)
         });
         ui.horizontal_wrapped(|u| {
-            u.checkbox(&mut self.cfg.todo_key, "Alt+T • задачи");
-            u.checkbox(&mut self.cfg.talk_key, "Alt+Space • голосовые команды");
+            u.switch(&mut self.cfg.todo_key, "Alt+T • задачи");
+            u.switch(&mut self.cfg.talk_key, "Alt+Space • голосовые команды");
         });
         ui.horizontal(|u| {
             u.label("Часы");
             u.selectable_value(&mut self.cfg.use12, false, "24 часа");
             u.selectable_value(&mut self.cfg.use12, true, "12 часов");
-            u.checkbox(&mut self.cfg.seconds, "Секунды");
+            u.switch(&mut self.cfg.seconds, "Секунды");
         });
         let mut a = shell::startup();
-        if ui
-            .checkbox(&mut a, "Запускать при входе в Windows")
-            .changed()
+        if ui.switch(&mut a, "Запускать при входе в Windows").changed()
             && let Err(e) = shell::autorun(a)
         {
             self.err = e.to_string();
@@ -1843,16 +1886,18 @@ impl Dock {
         let c = r.center();
         let h = r.height();
         let focus = id == "Pomodoro";
-        let fg = if self.cfg.theme == 3 && !focus {
+        let fg = if self.light_tile() && !focus {
             rgb(20, 22, 29)
         } else {
             Color32::WHITE
         };
         let sub = fg.gamma_multiply(0.72);
-        let tint = if self.cfg.theme == 3 && !focus {
-            Color32::from_black_alpha(14)
-        } else {
-            Color32::from_white_alpha(18)
+        let tint = match self.cfg.style.clear {
+            1 => rgb(20, 21, 24),
+            2 => rgb(248, 248, 250),
+            3 => rgb(45, 54, 74).gamma_multiply(f32::from(self.cfg.opacity) / 100.),
+            _ if self.light_tile() && !focus => Color32::from_black_alpha(14),
+            _ => Color32::from_white_alpha(18),
         };
         let accent = match id {
             "Pomodoro" if self.cycle.resting() => GREEN,
@@ -1863,7 +1908,8 @@ impl Dock {
         let radius = self.cfg.style.radius.min((h / 2.) as u8);
         if focus {
             p.rect_filled(r, radius, rgb(31, 31, 34));
-        } else if (!self.cfg.style.clean && (id != "Apps" || self.cfg.apps.cards))
+        } else if self.cfg.style.clear != 0
+            || (!self.cfg.style.clean && (id != "Apps" || self.cfg.apps.cards))
             || (hover && id != "Apps")
         {
             p.rect_filled(r, radius, tint);
@@ -2762,6 +2808,7 @@ mod layout;
 mod media;
 mod online;
 mod phone;
+mod preferences;
 mod productivity;
 mod reminders;
 mod search;

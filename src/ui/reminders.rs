@@ -71,7 +71,7 @@ impl Dock {
         }
     }
     pub(super) fn sound_settings(&mut self, ui: &mut Ui) {
-        ui.checkbox(&mut self.cfg.default_alert, "Звуковые сигналы");
+        ui.switch(&mut self.cfg.default_alert, "Звуковые сигналы");
         ui.weak("Выберите локальный WAV или оставьте поле пустым для системного звука.");
         for (label, path) in ["Таймер", "Помодоро", "Напоминания"]
             .into_iter()
@@ -105,7 +105,7 @@ impl Dock {
         });
         ui.horizontal(|u| {
             let mut enabled = self.cfg.quiet_hours.is_some();
-            if u.checkbox(&mut enabled, "Без звука ночью").changed() {
+            if u.switch(&mut enabled, "Без звука ночью").changed() {
                 self.cfg.quiet_hours = enabled.then_some([22, 7]);
             }
             if let Some([from, to]) = &mut self.cfg.quiet_hours {
@@ -159,7 +159,7 @@ impl Dock {
         for (label, t) in BREAKS.into_iter().zip(&mut self.cfg.reminders) {
             ui.horizontal(|u| {
                 let mut enabled = *t > 0;
-                if u.checkbox(&mut enabled, label).changed() {
+                if u.switch(&mut enabled, label).changed() {
                     *t = if enabled { 45 } else { 0 };
                 }
                 if enabled {

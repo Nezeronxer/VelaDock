@@ -103,7 +103,7 @@ impl Dock {
     pub(super) fn switch_settings(&mut self, u: &mut Ui) {
         u.horizontal_wrapped(|u| {
             for (enabled, label) in self.cfg.switches.iter_mut().zip(LABELS) {
-                u.checkbox(enabled, label);
+                u.switch(enabled, label);
             }
         });
         u.weak("Wi-Fi, Ethernet и извлечение показаны при наличии устройства. Значок переключает, стрелка открывает список.");
@@ -188,7 +188,7 @@ impl Dock {
         if show {
             for (radio, title, on) in &self.radios.controls {
                 let mut active = *on;
-                if ui.checkbox(&mut active, title).changed() {
+                if ui.switch(&mut active, title).changed() {
                     action = Some(Action::Change(radio.clone(), active));
                 }
             }
@@ -214,7 +214,7 @@ impl Dock {
                 });
             }
             if let Some(mut on) = self.radios.hotspot
-                && ui.checkbox(&mut on, "Мобильная точка доступа").changed()
+                && ui.switch(&mut on, "Мобильная точка доступа").changed()
             {
                 action = Some(Action::Hotspot(on));
             }
