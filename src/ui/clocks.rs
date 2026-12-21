@@ -96,21 +96,29 @@ fn flap(ui: &Ui, b: Rect, old: usize, new: usize, phase: f32, light: bool) {
             fg,
         );
     };
-    if old != new && phase < 1. {
+    if effects::enabled(ui) && old != new && phase < 0.52 {
         half(true, new);
         half(false, old);
-        let cover = if phase < 0.5 { old } else { new };
-        let amount = (std::f32::consts::PI * phase).cos();
+        let cover = if phase < 0.26 { old } else { new };
+        let angle = veladock::motion::flip_angle(phase) * std::f32::consts::FRAC_PI_2;
+        let amount = angle.cos();
         let edge = center.y - b.height() * 0.5 * amount;
         let face = Rect::from_two_pos(pos2(b.left(), center.y), pos2(b.right(), edge));
         p.rect_filled(face, 3, bg);
-        p.with_clip_rect(p.clip_rect().intersect(face)).text(
-            center,
-            Align2::CENTER_CENTER,
-            cover.to_string(),
-            size,
-            fg,
-        );
+        let galley = p.layout_no_wrap(cover.to_string(), size, fg);
+        let [tw, th] = ui.fonts(|f| f.font_image_size());
+        if let Some(row) = galley.rows.first() {
+            let mut glyph = row.visuals.mesh.clone();
+            let origin = row.pos.to_vec2() - galley.size() * 0.5;
+            for v in &mut glyph.vertices {
+                let pos = origin + v.pos.to_vec2();
+                v.pos = center + vec2(pos.x, pos.y * amount.abs());
+                v.uv.x /= tw as f32;
+                v.uv.y /= th as f32;
+            }
+            p.with_clip_rect(p.clip_rect().intersect(face))
+                .add(Shape::mesh(glyph));
+        }
         p.rect_filled(
             face,
             2,
@@ -235,6 +243,8 @@ impl Dock {
                 let previous = clock_digits(before.hour(), before.minute(), self.cfg.use12);
                 let phase =
                     now.time().second() as f32 + now.timestamp_subsec_millis() as f32 / 1000.;
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f32(60. - phase));
                 let gap = 3. * s;
                 let w = (r.width() - gap * 6. - if self.cfg.use12 { 18. * s } else { 0. }) / 4.;
                 for (i, n) in digits.into_iter().enumerate() {
@@ -243,7 +253,7 @@ impl Dock {
                         r.top() + 6. * s,
                     );
                     let b = Rect::from_min_size(a, vec2(w, h - 12. * s));
-                    flap(ui, b, previous[i], n, phase * 2., self.cfg.theme == 3);
+                    flap(ui, b, previous[i], n, phase, self.cfg.theme == 3);
                 }
                 p.text(
                     pos2(r.right() - 3. * s, c.y + 7. * s),

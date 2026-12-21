@@ -1,0 +1,217 @@
+//! Motion is measured in seconds, independent of the display refresh rate.
+#[derive(Clone, Copy, Debug)]
+pub struct Curve(pub f32, pub f32, pub f32, pub f32);
+
+pub const RISE: Curve = Curve(0.23, 1., 0.32, 1.);
+pub const GLIDE: Curve = Curve(0.25, 0.46, 0.45, 0.94);
+pub const PRESS: Curve = Curve(0.32, 0.72, 0., 1.);
+pub const OUT: Curve = Curve(0., 0., 0.58, 1.);
+pub const IN: Curve = Curve(0.42, 0., 1., 1.);
+
+impl Curve {
+    pub fn at(self, t: f32) -> f32 {
+        if t <= 0. || t >= 1. {
+            return t.clamp(0., 1.);
+        }
+        let cubic = |a: f32, b: f32, u: f32| {
+            let v = 1. - u;
+            3. * u * v * (a * v + b * u) + u * u * u
+        };
+        let (mut low, mut high) = (0., 1.);
+        // Invert the time component even when one tangent is vertical.
+        for _ in 0..16 {
+            let u = (low + high) / 2.;
+            if cubic(self.0, self.2, u) < t {
+                low = u;
+            } else {
+                high = u;
+            }
+        }
+        cubic(self.1, self.3, (low + high) / 2.)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tween {
+    from: f32,
+    to: f32,
+    at: f64,
+    duration: f32,
+    curve: Curve,
+}
+
+impl Tween {
+    pub fn new(value: f32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            at: 0.,
+            duration: 0.,
+            curve: OUT,
+        }
+    }
+    pub fn goal(&self) -> f32 {
+        self.to
+    }
+    fn value(&self, now: f64) -> f32 {
+        if self.duration <= 0. || self.from == self.to || now - self.at >= self.duration as f64 {
+            return self.to;
+        }
+        let t = self.curve.at((now - self.at) as f32 / self.duration);
+        self.from + (self.to - self.from) * t
+    }
+    pub fn update(&mut self, now: f64, goal: f32, duration: f32, curve: Curve) -> f32 {
+        if duration <= 0. {
+            *self = Self::new(goal);
+            return goal;
+        }
+        let value = self.value(now);
+        if self.to != goal {
+            *self = Self {
+                from: value,
+                to: goal,
+                at: now,
+                duration,
+                curve,
+            };
+        }
+        value
+    }
+}
+
+pub fn lens(distance: f32, radius: f32) -> f32 {
+    if distance.abs() >= radius {
+        return 0.;
+    }
+    (1. + (std::f32::consts::PI * distance / radius).cos()) * 0.5
+}
+
+pub fn flip_angle(seconds: f32) -> f32 {
+    let t = seconds / 0.260;
+    if t < 1. {
+        IN.at(t)
+    } else {
+        1. + OUT.at(t - 1.)
+    }
+}
+
+pub fn equalizer(seconds: f32, bar: usize) -> f32 {
+    let t = (seconds - bar.abs_diff(2) as f32 * 0.2).max(0.) % 0.9;
+    let gain = if t < 0.3 {
+        Curve(0.14, 0.73, 0.34, 1.).at(t / 0.3)
+    } else {
+        1. - Curve(0.65, 0.26, 0.82, 0.45).at((t - 0.3) / 0.3)
+    };
+    1. + gain * 0.8333
+}
+
+#[derive(Default)]
+pub struct Magnifier {
+    values: Vec<Tween>,
+    pub slots: Vec<(f32, f32)>,
+    pub extra: f32,
+    entered: bool,
+}
+
+impl Magnifier {
+    pub fn update(
+        &mut self,
+        now: f64,
+        x: Option<f32>,
+        cells: (usize, f32),
+        growth: (f32, f32),
+        speed: f32,
+    ) -> bool {
+        let (count, step) = cells;
+        let (icon, max_scale) = growth;
+        let (duration, curve) = match (x.is_some(), self.entered) {
+            (false, _) => (0.32, GLIDE),
+            (true, false) => (0.26, GLIDE),
+            (true, true) => (0.13, RISE),
+        };
+        self.entered = x.is_some();
+        self.values.resize(count, Tween::new(0.));
+        self.slots.clear();
+        self.extra = 0.;
+        let mut busy = false;
+        for (i, tween) in self.values.iter_mut().enumerate() {
+            let middle = (i as f32 + 0.5) * step;
+            let goal = x.map_or(0., |p| lens(p - middle, 3.6 * step) * max_scale);
+            let goal = if goal < 0.004 { 0. } else { goal };
+            let value = tween.update(now, goal, duration * speed, curve);
+            busy |= value != goal;
+            let grow = icon * value;
+            self.slots
+                .push((middle + self.extra + grow * 0.5, 1. + value));
+            self.extra += grow;
+        }
+        busy
+    }
+
+    pub fn nearest(&self, x: f32) -> Option<usize> {
+        self.slots
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()))
+            .map(|(i, _)| i)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn curve_solves_time_and_preserves_endpoints() {
+        assert_eq!(PRESS.at(-0.1), 0.);
+        assert_eq!(RISE.at(1.1), 1.);
+        assert!((OUT.at(0.5) - 0.68464).abs() < 0.0001);
+        for i in 0..101 {
+            let t = i as f32 / 100.;
+            assert!((IN.at(t) + OUT.at(1. - t) - 1.).abs() < 0.0001);
+            assert!((Curve(0.23, 0.23, 0.5, 0.5).at(t) - t).abs() < 0.0001);
+        }
+    }
+    #[test]
+    fn reverse_during_motion_has_no_jump() {
+        let mut m = Tween::new(0.);
+        assert_eq!(m.update(2., 1., 0.26, GLIDE), 0.);
+        let halfway = m.update(2.13, 1., 0.26, GLIDE);
+        assert!((0.7..0.9).contains(&halfway));
+        assert_eq!(m.update(2.13, 0., 0.32, RISE), halfway);
+        assert!(m.update(2.17, 0., 0.32, RISE) < halfway);
+        assert_eq!(m.update(2.45, 0., 0.32, RISE), 0.);
+        assert_eq!(m.update(2.46, 1., 0., GLIDE), 1.);
+    }
+    #[test]
+    fn pointer_hits_moving_icon_through_rise_and_return() {
+        let mut row = Magnifier::default();
+        let args = ((8, 50.), (32., 0.75));
+        assert!(row.update(0., Some(175.), args.0, args.1, 1.));
+        for ms in [50, 150, 260, 310, 530, 630] {
+            let cursor = (ms <= 260).then_some(175.);
+            row.update(ms as f64 / 1000., cursor, args.0, args.1, 1.);
+            for (i, (x, _)) in row.slots.iter().enumerate() {
+                assert_eq!(row.nearest(*x), Some(i));
+            }
+            if ms == 260 {
+                assert_eq!(row.slots[3].1, 1.75);
+                assert!(row.slots[2].1 > 1.);
+            }
+        }
+        assert_eq!(row.extra, 0.);
+    }
+
+    #[test]
+    fn neighboring_icons_and_widget_keyframes() {
+        assert_eq!(lens(0., 72.), 1.);
+        assert_eq!(lens(-18., 72.), lens(18., 72.));
+        assert!((lens(36., 72.) - 0.5).abs() < 1e-5);
+        assert_eq!(lens(73., 72.), 0.);
+        assert_eq!(flip_angle(0.), 0.);
+        assert_eq!(flip_angle(0.26), 1.);
+        assert_eq!(flip_angle(0.52), 2.);
+        assert_eq!(equalizer(0.3, 0), 1.);
+        assert!((equalizer(0.3, 2) - 1.8333).abs() < 1e-4);
+        assert_eq!(equalizer(0.5, 1), equalizer(0.5, 3));
+    }
+}

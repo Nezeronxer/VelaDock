@@ -286,7 +286,15 @@ impl Glass {
             if unsafe { GetWindowRect(h, &mut bounds) }.is_err() {
                 return;
             }
-            let Some(img) = pixels([bounds.left, bounds.top, bounds.right, bounds.bottom]) else {
+            let scale = ui.ctx().pixels_per_point();
+            let x = bounds.left + (r.left() * scale).round() as i32;
+            let y = bounds.top + (r.top() * scale).round() as i32;
+            let Some(img) = pixels([
+                x,
+                y,
+                x + (r.width() * scale).round() as i32,
+                y + (r.height() * scale).round() as i32,
+            ]) else {
                 return;
             };
             if img.as_raw() != &self.previous {

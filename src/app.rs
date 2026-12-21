@@ -20,9 +20,13 @@ struct View {
     input: egui_winit::State,
     glass: crate::screen::Glass,
     bounds: [i32; 4],
-    last: [i32; 12],
+    last: [i32; 15],
     visible: bool,
     repaint: Instant,
+    frame_interval: Duration,
+    born: Instant,
+    reveal: veladock::motion::Tween,
+    sliding: bool,
 }
 struct Frame {
     views: Vec<View>,
@@ -108,6 +112,7 @@ impl View {
                 .with_inner_size(PhysicalSize::new(860, 66))
                 .with_decorations(false)
                 .with_skip_taskbar(true)
+                .with_no_redirection_bitmap(true)
                 .with_resizable(false)
                 .with_visible(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
@@ -130,12 +135,24 @@ impl View {
             input,
             glass: Default::default(),
             bounds: [0; 4],
-            last: [-1; 12],
+            last: [-1; 15],
             visible: false,
             repaint: Instant::now(),
+            frame_interval: Duration::from_secs_f64(1. / 60.),
+            born: Instant::now(),
+            reveal: veladock::motion::Tween::new(1.),
+            sliding: false,
         })
     }
     fn place(&mut self, m: &winit::monitor::MonitorHandle, dock: &mut Dock, active: bool) {
+        self.frame_interval = Duration::from_secs_f64(
+            1000.
+                / f64::from(
+                    m.refresh_rate_millihertz()
+                        .unwrap_or(60_000)
+                        .clamp(30_000, 240_000),
+                ),
+        );
         let p = m.position();
         let sz = m.size();
         let scale = m.scale_factor() as f32;
@@ -166,7 +183,25 @@ impl View {
         } else {
             dock.anchor.map(|x| (x * scale).round() as i32)
         };
-        let [left, width, start, panel_left] = dock.cfg.style.place(sw, strip, panel, anchor);
+        let raised = if active && !picking && (!popup || dock.hold_icons()) {
+            dock.raised.map(|n| (n * scale).round() as i32)
+        } else {
+            [0; 3]
+        };
+        let lift_icons = raised[2] > 0 && self.surface.transparent();
+        let strip = if lift_icons {
+            (strip + (dock.lens.extra * scale).round() as i32).min(sw)
+        } else {
+            strip
+        };
+        let [mut left, mut width, mut start, panel_left] =
+            dock.cfg.style.place(sw, strip, panel, anchor);
+        if lift_icons && !popup {
+            // Resize the swap chain once per hover. The window region follows the visible row.
+            start = left;
+            width = sw;
+            left = 0;
+        }
         if active {
             dock.geometry = [start, strip, panel_left, panel].map(|n| n as f32 / scale);
         }
@@ -174,6 +209,11 @@ impl View {
             .ceil() as i32)
             .min(sh - 120)
             .max(32);
+        let height = if lift_icons {
+            height + raised[2]
+        } else {
+            height
+        };
         let x = p.x + left;
         let lift = (dock.cfg.lift as f32 * scale) as i32;
         let y = if dock.cfg.top {
@@ -205,7 +245,66 @@ impl View {
         } else {
             (x, y, width, height, alpha, panel, bar)
         };
-        let gap = (8. * scale).round() as i32;
+        let mouse = shell::cursor();
+        let near = mouse.x >= x - 5
+            && mouse.x <= x + width + 5
+            && mouse.y >= p.y
+            && mouse.y < p.y + sh
+            && if dock.cfg.top {
+                mouse.y
+                    < y + if self.visible {
+                        height + 10
+                    } else {
+                        3 - (y - p.y)
+                    }
+            } else {
+                mouse.y > if self.visible { y - 10 } else { p.y + sh - 4 }
+            };
+        let fullscreen = !popup && !picking && shell::fullscreen(self.bounds);
+        let show = popup
+            || picking
+            || (!fullscreen
+                && (!dock.cfg.autohide
+                    || near
+                    || shell::desktop_foreground(dock.cfg.style.desktop)
+                    || dock.recording.is_some()
+                    || !dock.alarm.is_empty()));
+        let smooth = dock.animate
+            && dock.cfg.autohide
+            && !picking
+            && !popup
+            && !fullscreen
+            && self.last[2] > 0;
+        let secs = if !smooth {
+            0.
+        } else if show {
+            0.2
+        } else {
+            0.18
+        };
+        let t = self.reveal.update(
+            self.born.elapsed().as_secs_f64(),
+            f32::from(show),
+            secs,
+            if show {
+                veladock::motion::OUT
+            } else {
+                veladock::motion::IN
+            },
+        );
+        self.sliding = t != f32::from(show);
+        let visible = show || self.sliding;
+        let travel = if dock.cfg.top {
+            p.y - height - y
+        } else {
+            p.y + sh - y
+        };
+        let y = if self.sliding {
+            y + (travel as f32 * (1. - t)).round() as i32
+        } else {
+            y
+        };
+        let gap = (8. * scale).round() as i32 + raised[2];
         let radius = if picking {
             0
         } else {
@@ -224,41 +323,35 @@ impl View {
             panel_left,
             gap,
             radius,
+            raised[0],
+            raised[1],
+            raised[2],
         ];
         if key != self.last {
-            let _ = self
-                .window
-                .request_inner_size(PhysicalSize::new(width as u32, height as u32));
-            self.window.set_outer_position(PhysicalPosition::new(x, y));
-            shell::round(
-                hwnd,
-                width,
-                height,
-                radius,
-                alpha,
-                (panel, strip, start, panel_left, gap),
-                bar,
-            );
+            if key[2..4] != self.last[2..4] {
+                let _ = self
+                    .window
+                    .request_inner_size(PhysicalSize::new(width as u32, height as u32));
+            }
+            if key[..2] != self.last[..2] && visible {
+                self.window.set_outer_position(PhysicalPosition::new(x, y));
+            }
+            if key[2..] != self.last[2..] {
+                shell::round(
+                    hwnd,
+                    width,
+                    height,
+                    radius,
+                    (!self.surface.transparent()).then_some(alpha),
+                    (panel, strip, start, panel_left, gap, raised),
+                    bar,
+                );
+            }
             self.last = key;
+            if !visible {
+                self.last[0] = i32::MIN;
+            }
         }
-        let mouse = shell::cursor();
-        let near = mouse.x >= x - 5
-            && mouse.x <= x + width + 5
-            && mouse.y >= p.y
-            && mouse.y < p.y + sh
-            && if dock.cfg.top {
-                mouse.y < y + height + 10
-            } else {
-                mouse.y > y - 10
-            };
-        let visible = popup
-            || picking
-            || (!shell::fullscreen(self.bounds)
-                && (!dock.cfg.autohide
-                    || near
-                    || shell::desktop_foreground(dock.cfg.style.desktop)
-                    || dock.recording.is_some()
-                    || !dock.alarm.is_empty()));
         if visible != self.visible {
             self.window.set_visible(visible);
             self.visible = visible;
@@ -287,7 +380,11 @@ impl Frame {
         set_fonts(&ctx);
         let root = View::new(el, &ctx, &graphics, 0)?;
         let mut dock = Dock::new(cfg, shell::hwnd(&root.window));
-        dock.warp = graphics.warp;
+        dock.backend = format!(
+            "{} · {}",
+            if graphics.software { "CPU" } else { "GPU" },
+            graphics.adapter
+        );
         let mut frame = Self {
             views: vec![root],
             active: 0,
@@ -381,7 +478,9 @@ impl Frame {
         let active = idx == self.active;
         let count = self.views.len();
         let view = &mut self.views[idx];
+        let started = Instant::now();
         let input = view.input.take_egui_input(&view.window);
+        self.dock.composed = view.surface.transparent();
         let out = self.ctx.run(input, |ctx| {
             if idx == 0 {
                 for child in 1..count {
@@ -400,8 +499,7 @@ impl Frame {
             .get(&viewport_id(idx))
             .map(|o| o.repaint_delay)
             .unwrap_or(Duration::MAX);
-        view.repaint =
-            Instant::now() + delay.clamp(Duration::from_millis(15), Duration::from_secs(1));
+        view.repaint = started + delay.clamp(view.frame_interval, Duration::from_secs(1));
         let (paint, platform, _) = egui_directx11::split_output(out);
         view.input.handle_platform_output(&view.window, platform);
         if let Err(e) = self
@@ -506,7 +604,7 @@ impl ApplicationHandler for Runner {
                 || f.dock.cfg.style.display == 2
                 || f.dock.page == "preview"
             {
-                100
+                if f.dock.cfg.autohide { 50 } else { 100 }
             } else {
                 200
             };
@@ -524,6 +622,15 @@ impl ApplicationHandler for Runner {
                 }
             }
             f.next = Instant::now() + Duration::from_millis(delay);
+        }
+        if let Some(t) = f
+            .views
+            .iter()
+            .filter(|v| v.sliding)
+            .map(|v| v.frame_interval)
+            .min()
+        {
+            f.next = f.next.min(Instant::now() + t);
         }
         let mut until = f.next;
         for view in &mut f.views {

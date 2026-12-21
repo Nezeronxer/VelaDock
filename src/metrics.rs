@@ -44,6 +44,8 @@ pub struct Song {
     pub title: String,
     pub artist: String,
     pub progress: f32,
+    pub source: String,
+    pub started: Option<Instant>,
     pub playing: bool,
     pub duration: u64,
     pub cover: Option<Arc<egui::ColorImage>>,
@@ -104,7 +106,16 @@ fn song(m: &GlobalSystemMediaTransportControlsSessionManager, prev: &Song) -> Re
     } else {
         cover(&props)
     };
+    let started = if !playing {
+        None
+    } else if prev.title == title && prev.artist == artist && prev.playing {
+        prev.started
+    } else {
+        Some(Instant::now())
+    };
     Ok(Song {
+        source: s.SourceAppUserModelId().unwrap_or_default().to_string(),
+        started,
         title,
         artist,
         progress,
@@ -142,6 +153,7 @@ pub struct Metrics {
     pub ram: f32,
     pub sensors: crate::display::Sensors,
     pub heat: Vec<(Instant, f32)>,
+    pub sampled: Option<Instant>,
     pub down: f32,
     pub up: f32,
     pub top_cpu: Vec<(String, f32)>,
@@ -299,6 +311,7 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
                 media = None;
                 m.song = Song::default();
             }
+            m.sampled = Some(Instant::now());
             if tx.send(m.clone()).is_err() {
                 break;
             }

@@ -14,12 +14,14 @@ pub(super) struct State {
     pub(super) stack: String,
     pub(super) bin: Option<Rect>,
     pub(super) bar: Option<Rect>,
+    pub(super) hit: Option<Rect>,
     pub(super) pending: Vec<String>,
     pub(super) external: bool,
     front: Option<(HWND, Instant)>,
+    shift: f32,
 }
 impl Dock {
-    fn icon_at(&mut self, u: &Ui, target: &str, r: Rect) -> bool {
+    pub(super) fn icon_at(&mut self, u: &Ui, target: &str, r: Rect) -> bool {
         let image = self
             .cfg
             .apps
@@ -49,35 +51,155 @@ impl Dock {
             false
         }
     }
+    fn icon_size(&self) -> f32 {
+        [24., 31., 39.][self.cfg.apps.icon_size] * (self.height() - 8.) / 52.
+    }
+    pub fn hold_icons(&self) -> bool {
+        (self.page == "preview" || (self.page == "menu" && self.context == "Apps"))
+            && self.lens.slots.len() == self.launchers.len() + usize::from(self.cfg.style.start)
+    }
+
+    pub(super) fn update_apps(&mut self, ui: &Ui, area: Rect, origin: f32) -> f32 {
+        let Some(index) = self.cfg.layout.iter().position(|id| id == "Apps") else {
+            self.lens = Default::default();
+            self.raised = [0.; 3];
+            return 0.;
+        };
+        if self.hold_icons() {
+            return self.launch.shift;
+        }
+        let x = origin
+            + self.cfg.layout[..index]
+                .iter()
+                .map(|name| self.tile_width(name) + self.cfg.style.spacing as f32)
+                .sum::<f32>();
+        let step = self.height() - 9.;
+        let count = self.launchers.len() + usize::from(self.cfg.style.start);
+        let width = self.tile_width("Apps");
+        let local = shell::client_cursor(self.hwnd, ui.ctx().pixels_per_point());
+        let inside = local.x >= x.max(area.left())
+            && local.x <= (x + width).min(area.right())
+            && (area.y_range().contains(local.y)
+                || self.launch.hit.is_some_and(|r| r.contains(local)));
+        let allowed = self.page.is_empty()
+            && self.drag.is_none()
+            && self.launch.drag.is_none()
+            && !self.launch.external
+            && self.resizing.is_none()
+            && self.cfg.apps.zoom > 0
+            && self.alarm.is_empty();
+        let icon = self.icon_size();
+        let mut gain = f32::from(self.cfg.apps.zoom) * 0.01;
+        if !self.composed {
+            gain = gain.min(((self.height() - 13.) / icon - 1.).max(0.));
+        }
+        let speed = if self.animate && allowed {
+            [1.7, 1., 0.55][self.cfg.apps.speed]
+        } else {
+            0.
+        };
+        let busy = self.lens.update(
+            ui.input(|i| i.time),
+            (allowed && inside).then_some(local.x - x - 4.),
+            (count, step),
+            (icon, gain),
+            speed,
+        );
+        if busy {
+            ui.ctx().request_repaint();
+        }
+        let length = width + self.lens.extra;
+        let shift = if length <= area.width() {
+            (0.5 * self.lens.extra)
+                .max((x + length - area.right()).min(self.lens.extra))
+                .min((x - area.left()).max(0.))
+        } else {
+            self.lens.extra * 0.5
+        };
+        self.raised = if self.composed && allowed && (busy || self.lens.extra > 0.) {
+            let start = (x - shift).max(area.left()) - self.geometry[0];
+            let end = (x - shift + length).min(area.right()) - self.geometry[0];
+            [
+                start,
+                end,
+                (icon * (1. + gain) - self.height() + 17.).ceil().max(1.),
+            ]
+        } else {
+            [0.; 3]
+        };
+        self.launch.shift = shift;
+        shift
+    }
     pub(super) fn paint_apps(&mut self, u: &Ui, r: Rect, fg: Color32, hover: bool) {
         let s = r.height() / 52.;
         let step = self.height() - 9.;
         let p = u.painter();
         let start = usize::from(self.cfg.style.start);
-        let cursor = u
-            .input(|i| i.pointer.hover_pos())
-            .filter(|c| hover && r.contains(*c));
+        let live = self.launch.bar == Some(r);
+        let pressed = u.input(|i| {
+            i.pointer
+                .press_origin()
+                .filter(|_| i.pointer.primary_down())
+        });
+        let cursor = u.input(|i| i.pointer.hover_pos()).filter(|_| hover);
         let count = self.launchers.len() + start;
         if count == 0 {
             text(u, r.center(), "+", 22. * s, fg);
         }
         for i in 0..count {
-            let pt = pos2(r.left() + 4. + (i as f32 + 0.5) * step, r.center().y);
-            let cell = Rect::from_center_size(pt, vec2(step, r.height()));
+            let (middle, scale) = if live {
+                self.lens.slots.get(i).copied()
+            } else {
+                None
+            }
+            .unwrap_or(((i as f32 + 0.5) * step, 1.));
+            let pt = pos2(r.left() + 4. + middle, r.center().y);
+            let cell = Rect::from_center_size(
+                pt,
+                vec2(step + (scale - 1.) * self.icon_size(), r.height()),
+            );
             if !u.is_rect_visible(cell) {
                 continue;
             }
-            let hot = cursor.is_some_and(|c| cell.contains(c));
-            let t = u.ctx().animate_bool_with_time(
-                u.id().with(("icon", i)),
-                hot,
-                [0.34, 0.17, 0.07][self.cfg.apps.speed],
+            let key = u.id().with(("icon", i));
+            let down = pressed.is_some_and(|p| cell.contains(p)) && self.launch.drag.is_none();
+            let press = effects::tween(
+                u,
+                key.with("press"),
+                f32::from(down),
+                if down { 0. } else { 0.3 },
+                veladock::motion::PRESS,
             );
-            let pixels = ([24., 31., 39.][self.cfg.apps.icon_size]
-                * (1. + t * f32::from(self.cfg.apps.zoom) * 0.01))
-                .min(44_f32)
-                * s;
-            let icon = Rect::from_center_size(pt - vec2(0., t * 1.8 * s), Vec2::splat(pixels));
+            let target = self.launch.over.as_ref().is_some_and(|(k, at)| {
+                at.elapsed().as_millis() > 550
+                    && i >= start
+                    && self.launchers[i - start].key() == *k
+            });
+            let group = effects::tween(
+                u,
+                key.with("group"),
+                f32::from(target),
+                0.20,
+                veladock::motion::RISE,
+            );
+            let base = self.icon_size();
+            let pixels = base * scale * (1. - 0.08 * press + 0.12 * group);
+            let dy = (scale - 1.) * base * 0.5 * if self.cfg.top { 1. } else { -1. };
+            let icon = Rect::from_center_size(pt + vec2(0., dy), Vec2::splat(pixels));
+            let hot = effects::tween(
+                u,
+                key.with("hover"),
+                f32::from(cursor.is_some_and(|c| cell.contains(c))),
+                0.20,
+                veladock::motion::OUT,
+            );
+            if hot > 0. {
+                p.rect_filled(
+                    icon.expand(4. * s),
+                    self.cfg_radius(10. * s),
+                    fg.gamma_multiply(0.09 * hot),
+                );
+            }
             if i < start {
                 if !self.icon_at(u, "", icon) {
                     p.rect_filled(icon, self.cfg_radius(8. * s), fg);
@@ -592,7 +714,7 @@ impl Dock {
         });
         u.horizontal_wrapped(|u| {
             u.add(
-                Slider::new(&mut self.cfg.apps.zoom, 0..=50)
+                Slider::new(&mut self.cfg.apps.zoom, 0..=200)
                     .suffix("%")
                     .text("Увеличение"),
             );
@@ -630,7 +752,7 @@ impl Dock {
         let app = self
             .launch
             .bar
-            .filter(|r| r.contains(p))
+            .filter(|_| self.launch.hit.is_some_and(|r| r.contains(p)))
             .and_then(|r| self.launcher_window(self.app_position(p.x - r.left())))
             .map(|a| a.handle);
         if let Some(h) = app {
@@ -663,7 +785,7 @@ impl Dock {
         let idx = self
             .launch
             .bar
-            .filter(|r| r.contains(p))
+            .filter(|_| self.launch.hit.is_some_and(|r| r.contains(p)))
             .and_then(|r| self.app_position(p.x - r.left()).checked_sub(1));
         self.pin(path.clone());
         self.regroup();

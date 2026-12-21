@@ -3,6 +3,7 @@ use windows::Win32::{
     Graphics::{
         Direct3D::*,
         Direct3D11::*,
+        DirectComposition::*,
         Dxgi::{Common::*, *},
     },
 };
@@ -13,11 +14,19 @@ pub struct Graphics {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     painter: egui_directx11::Renderer,
-    pub warp: bool,
+    pub adapter: String,
+    pub software: bool,
 }
 pub struct Surface {
     swap: IDXGISwapChain1,
     size: (u32, u32),
+    composition: Option<(IDCompositionDevice, IDCompositionTarget)>,
+}
+
+impl Surface {
+    pub fn transparent(&self) -> bool {
+        self.composition.is_some()
+    }
 }
 
 impl Graphics {
@@ -31,7 +40,7 @@ impl Graphics {
                     None,
                     driver,
                     HMODULE::default(),
-                    D3D11_CREATE_DEVICE_FLAG(0),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                     None,
                     D3D11_SDK_VERSION,
                     Some(&mut device),
@@ -44,11 +53,23 @@ impl Graphics {
             }
             let device = device.unwrap();
             let painter = egui_directx11::Renderer::new(&device)?;
+            let adapter = unsafe {
+                device
+                    .cast::<IDXGIDevice>()?
+                    .GetAdapter()?
+                    .cast::<IDXGIAdapter1>()?
+                    .GetDesc1()?
+            };
+            let software = driver == D3D_DRIVER_TYPE_WARP
+                || adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+                || (adapter.VendorId == 0x1414 && adapter.DeviceId == 0x8c);
+            let name = String::from_utf16_lossy(&adapter.Description);
             return Ok(Self {
                 device,
                 context: context.unwrap(),
                 painter,
-                warp: driver == D3D_DRIVER_TYPE_WARP,
+                software,
+                adapter: name.trim_end_matches('\0').into(),
             });
         }
         Err(last)
@@ -71,8 +92,40 @@ impl Graphics {
                 .cast::<IDXGIDevice>()?
                 .GetAdapter()?
                 .GetParent()?;
+            // A premultiplied flip chain lets moving cards overlap the desktop without a CPU readback.
+            let compose = || -> Result<Surface> {
+                let dxgi: IDXGIDevice = self.device.cast()?;
+                let dc: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+                let flip = DXGI_SWAP_CHAIN_DESC1 {
+                    Width: 1,
+                    Height: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                    AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                    Scaling: DXGI_SCALING_STRETCH,
+                    ..desc
+                };
+                let swap = factory.CreateSwapChainForComposition(&self.device, &flip, None)?;
+                let target = dc.CreateTargetForHwnd(hwnd, true)?;
+                let visual = dc.CreateVisual()?;
+                visual.SetContent(&swap)?;
+                target.SetRoot(&visual)?;
+                dc.Commit()?;
+                Ok(Surface {
+                    swap,
+                    size: (1, 1),
+                    composition: Some((dc, target)),
+                })
+            };
+            if let Ok(surface) = compose() {
+                return Ok(surface);
+            }
             let swap = factory.CreateSwapChainForHwnd(&self.device, hwnd, &desc, None, None)?;
-            Ok(Surface { swap, size: (0, 0) })
+            Ok(Surface {
+                swap,
+                size: (0, 0),
+                composition: None,
+            })
         }
     }
     pub fn draw(
@@ -103,8 +156,7 @@ impl Graphics {
             self.device
                 .CreateRenderTargetView(&frame, None, Some(&mut target))?;
             let target = target.unwrap();
-            self.context
-                .ClearRenderTargetView(&target, &[0.055, 0.07, 0.095, 1.]);
+            self.context.ClearRenderTargetView(&target, &[0.; 4]);
             self.painter
                 .render(&self.context, &target, ctx, out, ctx.pixels_per_point())?;
             surface.swap.Present(1, DXGI_PRESENT(0)).ok()

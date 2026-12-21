@@ -186,17 +186,38 @@ pub fn cursor() -> POINT {
     }
     p
 }
+pub fn client_cursor(hwnd: HWND, scale: f32) -> egui::Pos2 {
+    let mut point = cursor();
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut point);
+    }
+    egui::pos2(point.x as f32 / scale, point.y as f32 / scale)
+}
+
+pub fn animations() -> bool {
+    let mut enabled = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::addr_of_mut!(enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    enabled.as_bool()
+}
+
 pub fn round(
     h: HWND,
     width: i32,
     height: i32,
     r: i32,
-    alpha: u8,
-    (panel, strip, start, left, gap): (i32, i32, i32, i32, i32),
+    alpha: Option<u8>,
+    (panel, strip, start, left, gap, raised): (i32, i32, i32, i32, i32, [i32; 3]),
     bar: i32,
 ) {
     unsafe {
-        let region = if panel > 0 {
+        let region = if panel > 0 || raised[2] > 0 {
             let edge = bar.abs();
             let (first, last, top, bottom) = if bar > 0 {
                 (0, edge, edge + gap, height)
@@ -204,9 +225,21 @@ pub fn round(
                 (height - edge, height, 0, height - edge - gap)
             };
             let region = CreateRoundRectRgn(start, first, start + strip + 1, last + 1, r, r);
-            let dialog = CreateRoundRectRgn(left, top, left + panel + 1, bottom + 1, r, r);
-            CombineRgn(Some(region), Some(region), Some(dialog), RGN_OR);
-            let _ = DeleteObject(dialog.into());
+            if panel > 0 {
+                let dialog = CreateRoundRectRgn(left, top, left + panel + 1, bottom + 1, r, r);
+                CombineRgn(Some(region), Some(region), Some(dialog), RGN_OR);
+                let _ = DeleteObject(dialog.into());
+            }
+            if raised[2] > 0 {
+                let icons = CreateRectRgn(
+                    start + raised[0],
+                    if bar > 0 { last - 1 } else { first - raised[2] },
+                    start + raised[1],
+                    if bar > 0 { last + raised[2] } else { first + 1 },
+                );
+                CombineRgn(Some(region), Some(region), Some(icons), RGN_OR);
+                let _ = DeleteObject(icons.into());
+            }
             region
         } else {
             CreateRoundRectRgn(0, 0, width + 1, height + 1, r, r)
@@ -215,12 +248,16 @@ pub fn round(
             let _ = DeleteObject(region.into());
         }
         let flags = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        SetWindowLongW(
-            h,
-            GWL_EXSTYLE,
-            ((flags | WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0) & !WS_EX_APPWINDOW.0) as i32,
-        );
-        let _ = SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA);
+        let mut next = (flags | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        if alpha.is_some() {
+            next = (next | WS_EX_LAYERED.0) & !WS_EX_NOREDIRECTIONBITMAP.0;
+        }
+        if next != flags {
+            SetWindowLongW(h, GWL_EXSTYLE, next as i32);
+        }
+        if let Some(a) = alpha {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), a, LWA_ALPHA);
+        }
     }
 }
 fn appbar(message: u32, state: u32) -> u32 {

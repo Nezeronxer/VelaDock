@@ -7,7 +7,13 @@ pub(super) fn battery(ui: &Ui, r: Rect, id: &str, fg: Color32, n: u8, ac: bool) 
     let c = r.center();
     let h = r.height();
     let s = h / 52.;
-    let level = n as f32 / 100.;
+    let level = effects::tween(
+        ui,
+        ui.id().with(("battery", id)),
+        n as f32 / 100.,
+        1.2,
+        veladock::motion::Curve(0.22, 1., 0.36, 1.),
+    );
     let tint = fg.gamma_multiply(0.15);
     let color = if n <= 15 {
         RED
@@ -126,13 +132,13 @@ pub(super) fn battery(ui: &Ui, r: Rect, id: &str, fg: Color32, n: u8, ac: bool) 
         "Battery Ring" => {
             arc(ui, c, h * 0.39, 1., tint);
             arc(ui, c, h * 0.39, level, color);
-            if ac && n < 100 {
+            if ac && n < 100 && effects::enabled(ui) {
                 let k = ui.input(|i| i.time.rem_euclid(3.) as f32 / 3.);
                 let pt = c + Vec2::angled(TAU * (k - 0.25)) * h * 0.39;
                 p.circle_filled(pt, 4. * s, color.gamma_multiply(0.45));
                 p.circle_filled(pt, 2. * s, Color32::WHITE);
                 ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(125));
+                    .request_repaint_after(std::time::Duration::from_millis(33));
             }
             number(c, fg);
         }
@@ -282,7 +288,35 @@ pub(super) fn traffic(ui: &Ui, plot: Rect, m: &Metrics) {
         .chain(&m.outgoing)
         .copied()
         .fold(1., f32::max);
+    let t = if effects::enabled(ui) && peak > 1. {
+        m.sampled
+            .map_or(1., |at| at.elapsed().as_secs_f32().min(1.))
+    } else {
+        1.
+    };
+    if t < 1. {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    let p = ui
+        .painter()
+        .with_clip_rect(ui.clip_rect().intersect(plot.expand(1.)));
+    let dx = plot.width() / 58.;
     for (data, color) in [(&m.incoming, BLUE), (&m.outgoing, rgb(130, 97, 229))] {
-        plot_series(ui, plot, data, color.gamma_multiply(0.8), 0., peak);
+        let pts = data
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, n)| {
+                pos2(
+                    plot.right() + (1. - t - i as f32) * dx,
+                    plot.bottom() - plot.height() * n / peak,
+                )
+            })
+            .collect();
+        p.add(Shape::line(
+            pts,
+            Stroke::new(1.5_f32, color.gamma_multiply(0.8)),
+        ));
     }
 }

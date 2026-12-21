@@ -1,5 +1,18 @@
 use super::*;
 
+fn meter(ui: &Ui, center: Pos2, side: f32, elapsed: f32, ink: Color32) {
+    for i in 0..5 {
+        let x = (i as f32 - 2.) * 0.2 * side;
+        let height = veladock::motion::equalizer(elapsed, i) * 0.5 * side;
+        ui.painter().rect_filled(
+            Rect::from_center_size(center + vec2(x, 0.), vec2(side * 0.11667, height)),
+            2,
+            ink,
+        );
+    }
+    ui.ctx().request_repaint();
+}
+
 fn play(p: &Painter, pt: Pos2, h: f32, playing: bool, fg: Color32) {
     if playing {
         for sign in [-1., 1.] {
@@ -159,17 +172,36 @@ impl Dock {
         }
     }
 
-    pub(super) fn media_tile(&self, ui: &Ui, r: Rect, id: &str, fg: Color32) {
+    pub(super) fn media_tile(&mut self, ui: &Ui, r: Rect, id: &str, fg: Color32) {
         let p = ui.painter();
-        let song = &self.m.song;
+        let song = self.m.song.clone();
+        let elapsed = song
+            .started
+            .map_or(0., |start| start.elapsed().as_secs_f32());
+        let running = song.playing && effects::enabled(ui);
+        let progress = if running && song.duration > 0 {
+            (song.progress
+                + self
+                    .m
+                    .sampled
+                    .map_or(0., |at| at.elapsed().as_secs_f32().min(1.1))
+                    / song.duration as f32)
+                .min(1.)
+        } else {
+            song.progress
+        };
         let c = r.center();
         let h = r.height();
         let s = h / 52.;
         let tint = fg.gamma_multiply(0.1);
         if id == "Now Playing Mini" {
             arc(ui, c, h * 0.36, 1., tint);
-            arc(ui, c, h * 0.36, song.progress, fg);
-            play(p, c, 12. * s, song.playing, fg);
+            arc(ui, c, h * 0.36, progress, fg);
+            if running && !ui.rect_contains_pointer(r) {
+                meter(ui, c, 18. * s, elapsed, fg);
+            } else {
+                play(p, c, 12. * s, song.playing, fg);
+            }
             return;
         }
         let compact = id.ends_with("(compact)");
@@ -182,7 +214,23 @@ impl Dock {
             ));
         } else {
             p.rect_filled(cover, 7, tint);
-            text(ui, cover.center(), "♪", 22. * s, fg);
+            let source = Path::new(&song.source)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let path = self
+                .apps
+                .iter()
+                .find(|app| !source.is_empty() && stem(&app.path).eq_ignore_ascii_case(source))
+                .map(|app| app.path.clone());
+            if !path.is_some_and(|path| self.icon_at(ui, &path, cover.shrink(3. * s))) {
+                text(ui, cover.center(), "♪", 22. * s, fg);
+            }
+        }
+        if running {
+            let center = cover.right_bottom() - vec2(7., 7.) * s;
+            p.circle_filled(center, 9.5 * s, Color32::from_black_alpha(172));
+            meter(ui, center, 11. * s, elapsed, Color32::WHITE);
         }
         let x = cover.right() + 7. * s;
         let right = r.right() - 21. * s;
@@ -208,15 +256,27 @@ impl Dock {
         let end = buttons - 15. * s;
         let info = Rect::from_min_max(pos2(x, r.top()), pos2(end, r.bottom()));
         let p = p.with_clip_rect(p.clip_rect().intersect(info));
-        let n = ((end - x) / (6.6 * s)).max(1.) as usize;
-        p.text(
-            pos2(x, c.y - 8. * s),
-            Align2::LEFT_CENTER,
-            if song.title.is_empty() {
-                "Нет трека".to_string()
+        let line = |value: &str, y: f32, font: FontId, color: Color32| {
+            let text = p.layout_no_wrap(value.to_owned(), font, color);
+            let at = pos2(x, y - text.size().y * 0.5);
+            let width = text.size().x;
+            let loop_width = width + 32. * s;
+            let distance = elapsed * 26. * s;
+            if running && width > info.width() && distance < loop_width * 3. {
+                let pos = at - vec2(distance % loop_width, 0.);
+                p.galley(pos, text.clone(), color);
+                p.galley(pos + vec2(loop_width, 0.), text, color);
             } else {
-                short(&song.title, n)
+                p.galley(at, text, color);
+            }
+        };
+        line(
+            if song.title.is_empty() {
+                "Нет трека"
+            } else {
+                &song.title
             },
+            c.y - 8. * s,
             strong(12. * s),
             fg,
         );
@@ -224,15 +284,14 @@ impl Dock {
             let base = Rect::from_min_max(pos2(x, c.y + 8. * s), pos2(end, c.y + 12. * s));
             p.rect_filled(base, 2, tint);
             p.rect_filled(
-                Rect::from_min_size(base.min, vec2(base.width() * song.progress, base.height())),
+                Rect::from_min_size(base.min, vec2(base.width() * progress, base.height())),
                 2,
                 fg,
             );
         } else {
-            p.text(
-                pos2(x, c.y + 9. * s),
-                Align2::LEFT_CENTER,
-                short(&song.artist, n + 1),
+            line(
+                &song.artist,
+                c.y + 9. * s,
                 FontId::proportional(10.5 * s),
                 fg.gamma_multiply(0.7),
             );

@@ -33,7 +33,7 @@ impl Default for Options {
             cards: true,
             icon_size: 1,
             indicator: 0,
-            zoom: 22,
+            zoom: 75,
             speed: 1,
             order: vec![],
             groups: vec![],

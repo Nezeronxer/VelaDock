@@ -3,6 +3,7 @@ pub mod agenda;
 pub mod feeds;
 pub mod launcher;
 pub mod layout;
+pub mod motion;
 pub mod oauth;
 #[cfg(any(windows, test))]
 pub mod opencode;
@@ -429,7 +430,7 @@ impl Settings {
         s.apps.icon_size = s.apps.icon_size.min(2);
         s.apps.speed = s.apps.speed.min(2);
         s.apps.keys = s.apps.keys.min(2);
-        s.apps.zoom = s.apps.zoom.min(50);
+        s.apps.zoom = s.apps.zoom.min(200);
         s.apps.indicator = s.apps.indicator.min(2);
         s.apps.groups.retain(|g| g.paths.len() > 1);
         Ok(s)

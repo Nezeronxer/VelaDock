@@ -13,6 +13,9 @@ use veladock::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
 pub struct Dock {
+    popup: effects::Popup,
+    pub composed: bool,
+    pub animate: bool,
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
     shots: Vec<String>,
@@ -32,7 +35,7 @@ pub struct Dock {
     confirm_remove: bool,
     resizing: Option<(i32, f32)>,
     pub bounds: [i32; 4],
-    pub warp: bool,
+    pub backend: String,
     pub page: String,
     pub quit: bool,
     rx: Receiver<Metrics>,
@@ -46,6 +49,8 @@ pub struct Dock {
     resolved: HashMap<String, String>,
     launchers: Vec<veladock::launcher::Item>,
     launch: apps::State,
+    pub lens: veladock::motion::Magnifier,
+    pub raised: [f32; 3],
     app_menu: Option<(String, Option<HWND>, bool)>,
     recent_window: HWND,
     icons: HashMap<String, Option<TextureHandle>>,
@@ -103,6 +108,9 @@ impl Dock {
             false,
         )));
         let mut d = Self {
+            popup: Default::default(),
+            composed: false,
+            animate: shell::animations(),
             capture: None,
             picker: None,
             shots: vec![],
@@ -115,7 +123,7 @@ impl Dock {
             taskbar: shell::Taskbar::new(),
             monitors: 1,
             bounds: [0; 4],
-            warp: false,
+            backend: String::new(),
             page: String::new(),
             quit: false,
             rx: metrics::sample(demand.clone()),
@@ -129,6 +137,8 @@ impl Dock {
             resolved: HashMap::new(),
             launchers: vec![],
             launch: Default::default(),
+            lens: Default::default(),
+            raised: [0.; 3],
             app_menu: None,
             recent_window: HWND::default(),
             icons: HashMap::new(),
@@ -417,6 +427,7 @@ impl Dock {
             return elapsed;
         }
         self.now = now;
+        self.animate = shell::animations();
         self.poll_login();
         if matches!(self.page.as_str(), "Audio Output" | "Microphone") {
             self.refresh_mixer();
@@ -531,7 +542,10 @@ impl Dock {
         rgb(r, g, b)
     }
     fn app_position(&self, x: f32) -> usize {
-        ((x - 4.) / (self.height() - 9.)) as usize + usize::from(!self.cfg.style.start)
+        self.lens
+            .nearest(x - 4.)
+            .unwrap_or(((x - 4.) / (self.height() - 9.)) as usize)
+            + usize::from(!self.cfg.style.start)
     }
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
@@ -657,7 +671,11 @@ impl Dock {
     fn background(&self) -> Color32 {
         [
             rgb(26, 38, 52),
-            rgb(60, 75, 98),
+            if self.composed {
+                rgb(60, 75, 98).gamma_multiply(self.cfg.opacity as f32 / 100.)
+            } else {
+                rgb(60, 75, 98)
+            },
             rgb(13, 14, 16),
             rgb(248, 248, 252),
             rgb(18, 19, 44),
@@ -770,42 +788,55 @@ impl Dock {
             self.alarm.clear();
         }
         self.apply_taskbar();
-        let bg = self.background();
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(bg))
-            .show(ctx, |ui| {
-                let r = ui.max_rect();
-                glass.render(
-                    ui,
-                    self.hwnd,
-                    r,
-                    self.cfg.theme == 0 && self.page.is_empty(),
-                    self.cfg.opacity,
-                );
-                let h = self.height().min(r.height());
-                let bar = Rect::from_min_size(
-                    pos2(
-                        r.left(),
-                        if self.cfg.top {
-                            r.top()
-                        } else {
-                            r.bottom() - h
-                        },
-                    ),
-                    vec2(r.width(), h),
-                );
-                let [start, strip, panel_left, panel_width] = self.geometry;
-                let bar = Rect::from_min_size(bar.min + vec2(start, 0.), vec2(strip, h));
-                let bounds = Rect::from_min_size(
-                    r.min + vec2(panel_left, 0.),
-                    vec2(panel_width, r.height()),
-                );
-                let panel = if self.cfg.top {
-                    Rect::from_min_max(pos2(bounds.left(), bar.bottom() + 8.), bounds.max)
+        if self.page.is_empty() {
+            self.popup.closed();
+        }
+        let time = if self.animate { 0.15 } else { 0. };
+        if ctx.style().animation_time != time {
+            ctx.style_mut(|s| s.animation_time = time);
+        }
+        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            let r = ui.max_rect();
+            let h = self.height().min(r.height());
+            let bar = Rect::from_min_size(
+                pos2(
+                    r.left(),
+                    if self.cfg.top {
+                        r.top()
+                    } else {
+                        r.bottom() - h
+                    },
+                ),
+                vec2(r.width(), h),
+            );
+            let [start, strip, panel_left, panel_width] = self.geometry;
+            let bar = Rect::from_min_size(bar.min + vec2(start, 0.), vec2(strip, h));
+            ui.painter()
+                .rect_filled(bar, self.cfg.style.radius, self.background());
+            glass.render(
+                ui,
+                self.hwnd,
+                bar,
+                self.cfg.theme == 0 && self.page.is_empty(),
+                self.cfg.opacity,
+            );
+            let bounds =
+                Rect::from_min_size(r.min + vec2(panel_left, 0.), vec2(panel_width, r.height()));
+            let gap = 8.
+                + if self.hold_icons() {
+                    self.raised[2]
                 } else {
-                    Rect::from_min_max(bounds.min, pos2(bounds.right(), bar.top() - 8.))
+                    0.
                 };
-                if panel.width() > 32. && panel.height() > 32. && !self.page.is_empty() {
+            let panel = if self.cfg.top {
+                Rect::from_min_max(pos2(bounds.left(), bar.bottom() + gap), bounds.max)
+            } else {
+                Rect::from_min_max(bounds.min, pos2(bounds.right(), bar.top() - gap))
+            };
+            if panel.width() > 32. && panel.height() > 32. && !self.page.is_empty() {
+                let (transform, opacity) = self.popup.enter(ui, &self.page, panel, self.cfg.top);
+                ui.with_visual_transform(transform, |ui| {
+                    ui.set_opacity(opacity);
                     ui.painter().rect_filled(
                         panel,
                         self.cfg.style.radius,
@@ -865,25 +896,26 @@ impl Dock {
                             }
                         });
                     }
+                });
+            }
+            if self.alarm.is_empty() {
+                self.bar(ui, bar);
+            } else {
+                let a = Rect::from_min_size(bar.min + vec2(4., 3.), vec2(207., h - 6.));
+                self.bar(ui, Rect::from_min_max(bar.min + vec2(215., 0.), bar.max));
+                ui.painter().rect_filled(a, 12, rgb(31, 111, 230));
+                text(
+                    ui,
+                    a.center(),
+                    &format!("{}   ×", short(&self.alarm, 23)),
+                    14.,
+                    Color32::WHITE,
+                );
+                if ui.interact(a, Id::new("alert"), Sense::click()).clicked() {
+                    self.alarm.clear()
                 }
-                if self.alarm.is_empty() {
-                    self.bar(ui, bar);
-                } else {
-                    let a = Rect::from_min_size(bar.min + vec2(4., 3.), vec2(207., h - 6.));
-                    self.bar(ui, Rect::from_min_max(bar.min + vec2(215., 0.), bar.max));
-                    ui.painter().rect_filled(a, 12, rgb(31, 111, 230));
-                    text(
-                        ui,
-                        a.center(),
-                        &format!("{}   ×", short(&self.alarm, 23)),
-                        14.,
-                        Color32::WHITE,
-                    );
-                    if ui.interact(a, Id::new("alert"), Sense::click()).clicked() {
-                        self.alarm.clear()
-                    }
-                }
-            });
+            }
+        });
     }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let h = r.height();
@@ -920,12 +952,15 @@ impl Dock {
         }
         self.offset = self.offset.clamp(0., overflow);
         let mut x = area.left() - self.offset + self.cfg.style.offset(r.width() - content);
+        let pin = self.update_apps(ui, area, x);
+        x -= pin;
         self.launch.bar = None;
+        self.launch.hit = None;
         self.launch.bin = None;
         let mut dest = self.cfg.layout.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         for (index, id) in self.cfg.layout.clone().iter().enumerate() {
-            let w = self.tile_width(id);
+            let w = self.tile_width(id) + if id == "Apps" { self.lens.extra } else { 0. };
             let rect = Rect::from_min_size(pos2(x, r.top() + 4.), vec2(w, h - 8.));
             x += w + f32::from(self.cfg.style.spacing);
             if pointer.is_some_and(|p| p.x < rect.center().x) {
@@ -934,9 +969,25 @@ impl Dock {
             if !area.intersects(rect) {
                 continue;
             }
-            let resp = ui.interact(rect, Id::new(("tile", id)), Sense::click_and_drag());
+            let hit = if id == "Apps" && self.raised[2] > 0. {
+                let mut hit = rect;
+                if self.cfg.top {
+                    hit.max.y += self.raised[2];
+                } else {
+                    hit.min.y -= self.raised[2];
+                }
+                ui.set_clip_rect(Rect::from_min_max(
+                    pos2(area.min.x, ui.max_rect().min.y.min(hit.min.y)),
+                    pos2(area.max.x, ui.max_rect().max.y.max(hit.max.y)),
+                ));
+                hit
+            } else {
+                rect
+            };
+            let resp = ui.interact(hit, Id::new(("tile", id)), Sense::click_and_drag());
             if id == "Apps" {
                 self.launch.bar = Some(rect);
+                self.launch.hit = Some(hit.intersect(ui.clip_rect()));
                 if self.page != "widgets" {
                     self.app_input(ui, rect, &resp);
                 }
@@ -946,6 +997,26 @@ impl Dock {
             }
             let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
             self.paint(ui, rect, id, resp.hovered(), inline);
+            if id == "Apps" {
+                ui.set_clip_rect(area);
+            }
+            if id != "Apps" && !inline {
+                let down = resp.is_pointer_button_down_on();
+                let darkness = effects::tween(
+                    ui,
+                    resp.id.with("press"),
+                    f32::from(down),
+                    if down { 0. } else { 0.3 },
+                    veladock::motion::PRESS,
+                );
+                if darkness > 0. {
+                    ui.painter().rect_filled(
+                        rect,
+                        self.cfg.style.radius,
+                        Color32::from_black_alpha((41. * darkness) as u8),
+                    );
+                }
+            }
             if id == "Currency" && self.page != "widgets" {
                 self.fx_inline(ui, rect);
             }
@@ -970,8 +1041,11 @@ impl Dock {
                             self.anchor = Some(
                                 rect.left() - self.geometry[0]
                                     + 4.
-                                    + (i as f32 - f32::from(self.cfg.style.start) + 0.5)
-                                        * (self.height() - 9.),
+                                    + self
+                                        .lens
+                                        .slots
+                                        .get(i - usize::from(!self.cfg.style.start))
+                                        .map_or(0., |v| v.0),
                             );
                             self.page = "preview".into();
                             self.preview_time = Instant::now();
@@ -1407,9 +1481,14 @@ impl Dock {
             }
         });
         ui.small(format!(
-            "VelaDock {}   •   Direct3D 11   •   {}",
+            "VelaDock {}   •   Direct3D 11   •   {}   •   {}",
             env!("CARGO_PKG_VERSION"),
-            if self.warp { "WARP" } else { "DXGI" }
+            self.backend,
+            if self.composed {
+                "DirectComposition"
+            } else {
+                "HWND"
+            }
         ));
         if ui.button("Завершить работу").clicked() {
             self.quit = true;
@@ -1617,7 +1696,11 @@ impl Dock {
             return;
         }
         let mut child = ui.new_child(UiBuilder::new().max_rect(r));
-        child.set_clip_rect(ui.clip_rect().intersect(r));
+        child.set_clip_rect(if id == "Apps" && self.launch.bar == Some(r) {
+            ui.clip_rect()
+        } else {
+            ui.clip_rect().intersect(r)
+        });
         let ui = &child;
         let p = ui.painter();
         let c = r.center();
@@ -2653,6 +2736,7 @@ impl Drop for Dock {
 }
 mod apps;
 mod clocks;
+mod effects;
 mod files;
 mod layout;
 mod media;
