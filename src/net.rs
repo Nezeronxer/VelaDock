@@ -103,7 +103,18 @@ fn request(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<
     serde_json::from_slice(&bytes).map_err(|_| "Некорректный ответ".into())
 }
 fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<Vec<u8>> {
-    let fail = |e: windows::core::Error| e.to_string();
+    let fail = |e: windows::core::Error| match e.code().0 as u32 & 0xffff {
+        ERROR_WINHTTP_NAME_NOT_RESOLVED => "Не найден сервер. Проверьте подключение к сети".into(),
+        ERROR_WINHTTP_TIMEOUT => "Сервер не ответил вовремя".into(),
+        ERROR_WINHTTP_CANNOT_CONNECT | ERROR_WINHTTP_CONNECTION_ERROR => {
+            "Нет соединения с сервером".into()
+        }
+        ERROR_WINHTTP_SECURE_FAILURE | ERROR_WINHTTP_SECURE_CERT_DATE_INVALID => {
+            "Windows не смогла проверить защищённое соединение".into()
+        }
+        ERROR_WINHTTP_INVALID_SERVER_RESPONSE => "Не удалось прочитать ответ сервера".into(),
+        _ => e.to_string(),
+    };
     unsafe {
         let session = handle(WinHttpOpen(
             &HSTRING::from("VelaDock/0.1"),
@@ -339,29 +350,42 @@ fn local_file(path: &str, limit: usize) -> Result<Vec<u8>> {
     }
     Ok(data)
 }
-pub const CALENDARS: [&str; 2] = ["Google Calendar", "Outlook Calendar"];
+pub const ICLOUD: &str = "iCloud";
+pub const CALENDARS: [&str; 3] = ["Google Calendar", "Outlook Calendar", ICLOUD];
 fn calendar(cfg: &Settings) -> Card {
     use veladock::agenda;
     let mut c = Card::new("Calendar", "");
-    if !cfg.ics.trim().is_empty() {
-        let imported = local_file(cfg.ics.trim(), 4 << 20).and_then(|bytes| {
+    let mut import = |label: &str, data: Result<Vec<u8>>| {
+        let imported = data.and_then(|bytes| {
             agenda::ics(
                 &mut c.events,
                 std::str::from_utf8(&bytes).map_err(|_| "Нужен ICS в UTF-8")?,
             )
         });
-        match imported {
-            Ok(0) => c.rows.push("iCalendar • события загружены".into()),
-            Ok(n) => c.rows.push(format!("iCalendar • пропущено {n}")),
-            Err(e) => c.rows.push(format!("iCalendar • {e}")),
-        }
+        let info = match imported {
+            Ok(0) => "события загружены".into(),
+            Ok(n) => format!("пропущено {n}"),
+            Err(e) => e,
+        };
+        c.rows.push(format!("{label} • {info}"));
+    };
+    if !cfg.ics.trim().is_empty() {
+        import("iCalendar", local_file(cfg.ics.trim(), 4 << 20));
+    }
+    if cfg.calendars[2] {
+        let data = stored(ICLOUD).and_then(|link| {
+            let (host, path) =
+                agenda::icloud_link(&link).ok_or("Нужна опубликованная ссылка iCloud")?;
+            download(host, path, "Accept: text/calendar\r\n", None)
+        });
+        import(ICLOUD, data);
     }
     let start = chrono::Utc::now();
     let end = start + chrono::Duration::days(90);
     let timestamp =
         |v: chrono::DateTime<chrono::Utc>| enc(&v.format("%Y-%m-%dT%H:%M:%SZ").to_string());
     let (from, to) = (timestamp(start), timestamp(end));
-    for (i, name) in CALENDARS.iter().enumerate() {
+    for (i, name) in CALENDARS[..2].iter().enumerate() {
         if !cfg.calendars[i] {
             continue;
         }
@@ -723,6 +747,9 @@ pub struct Feeds {
     pending: HashMap<String, Receiver<Result<Card>>>,
 }
 impl Feeds {
+    pub fn syncing(&self) -> bool {
+        self.pending.contains_key("Calendar")
+    }
     pub fn refresh(&mut self, id: &str) {
         if is_weather(id) {
             self.next.retain(|k, _| !is_weather(k));
@@ -744,15 +771,23 @@ impl Feeds {
     }
     pub fn tick(&mut self, cfg: &Settings) {
         let now = Instant::now();
-        self.values.retain(|id, _| cfg.layout.contains(id));
-        self.next.retain(|id, _| cfg.layout.contains(id));
+        let sync = cfg.sync_calendar();
+        let keep = |id: &String| {
+            if id == "Calendar" {
+                sync
+            } else {
+                cfg.layout.contains(id)
+            }
+        };
+        self.values.retain(|id, _| keep(id));
+        self.next.retain(|id, _| keep(id));
         let shared_weather = |id: &str| {
             id != "UV & Air"
                 && is_weather(id)
                 && !source(cfg, id).to_ascii_lowercase().ends_with(".json")
         };
         self.pending.retain(|id, rx| {
-            if !cfg.layout.contains(id) {
+            if !keep(id) {
                 return false;
             }
             let value = match rx.try_recv() {
@@ -786,11 +821,17 @@ impl Feeds {
             }
             false
         });
-        for id in &cfg.layout {
+        for id in cfg
+            .layout
+            .iter()
+            .map(String::as_str)
+            .filter(|id| *id != "Calendar")
+            .chain(sync.then_some("Calendar"))
+        {
             if !(is_weather(id)
-                || id == "Calendar" && (cfg.calendars.contains(&true) || !cfg.ics.is_empty())
-                || matches!(id.as_str(), "Currency" | "WhatsApp")
-                || GROUPS[6..].iter().any(|g| g.1.contains(&id.as_str())))
+                || id == "Calendar"
+                || matches!(id, "Currency" | "WhatsApp")
+                || GROUPS[6..].iter().any(|g| g.1.contains(&id)))
                 || id == "Wallpaper Gallery"
             {
                 continue;
@@ -803,13 +844,13 @@ impl Feeds {
                 continue;
             }
             let (tx, rx) = mpsc::channel();
-            let name = id.clone();
+            let name = id.to_owned();
             self.next.insert(
                 name.clone(),
                 now + Duration::from_secs(if id == "WhatsApp" {
                     5
                 } else if id == "AI Limits" && !cfg.ai.iter().any(|x| x == "GLM Usage")
-                    || (veladock::usage::SOURCES.contains(&id.as_str()) && id != "GLM Usage")
+                    || (veladock::usage::SOURCES.contains(&id) && id != "GLM Usage")
                     || cfg.source.get(id).is_some_and(|s| s.ends_with(".json"))
                 {
                     15

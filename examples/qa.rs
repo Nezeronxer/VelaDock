@@ -416,6 +416,18 @@ mod vm {
         if preset == "large" {
             cfg.size = 2;
         }
+        if matches!(preset, "providers" | "organizer" | "clocks") {
+            let recurring = folder.join("weekly.ics");
+            let past = (now - chrono::Duration::weeks(8)).format("%Y%m%d");
+            fs::write(
+                &recurring,
+                format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:qa\r\nDTSTART:{past}T113000\r\nRRULE:FREQ=WEEKLY;COUNT=14\r\nSUMMARY:Планёрка\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+                ),
+            )?;
+            cfg.ics = recurring.to_string_lossy().into_owned();
+            cfg.use12 = preset == "organizer";
+        }
         if preset == "organizer" {
             let meeting = now + chrono::Duration::minutes(26);
             veladock::agenda::add(

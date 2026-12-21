@@ -21,6 +21,31 @@ pub fn add(events: &mut Events, date: NaiveDate, time: Option<NaiveTime>, title:
         cell.push_str(&line)
     }
 }
+pub fn remove(events: &mut Events, date: NaiveDate, row: usize) {
+    let key = date.to_string();
+    if let Some(value) = events.get_mut(&key) {
+        let mut lines: Vec<_> = value.lines().collect();
+        if row < lines.len() {
+            lines.remove(row);
+            *value = lines.join("\n");
+            if value.trim().is_empty() {
+                events.remove(&key);
+            }
+        }
+    }
+}
+
+pub fn grid(selected: NaiveDate) -> [NaiveDate; 42] {
+    use chrono::Datelike;
+    let first = selected.with_day(1).unwrap();
+    let offset = first.weekday().num_days_from_monday();
+    std::array::from_fn(|i| first + chrono::Duration::days(i as i64 - i64::from(offset)))
+}
+
+pub fn period_hour(hour: u32, pm: bool) -> u32 {
+    hour % 12 + 12 * u32::from(pm)
+}
+
 pub fn next<'a>(
     local: &'a Events,
     external: Option<&'a Events>,
@@ -134,76 +159,220 @@ pub fn api(events: &mut Events, google: bool, doc: &Value) -> Result<usize, Stri
     Ok(skipped)
 }
 
+pub fn icloud_link(link: &str) -> Option<(&str, &str)> {
+    let raw = link
+        .strip_prefix("webcal://")
+        .or_else(|| link.strip_prefix("https://"))?;
+    let (host, rest) = raw.split_once('/')?;
+    let shard = host.strip_prefix('p')?.strip_suffix("-caldav.icloud.com")?;
+    let (version, token) = rest.strip_prefix("published/")?.split_once('/')?;
+    let digits = |s: &str| (1..=4).contains(&s.len()) && s.bytes().all(|n| n.is_ascii_digit());
+    (digits(shard)
+        && digits(version)
+        && (12..=2000).contains(&token.len())
+        && token
+            .bytes()
+            .all(|n| n.is_ascii_alphanumeric() || matches!(n, b'-' | b'_' | b'=')))
+    .then_some((host, &raw[host.len()..]))
+}
+
+type Start = (NaiveDate, Option<NaiveTime>);
+
+fn ical_time(line: &str) -> Option<Start> {
+    let (key, value) = line.split_once(':')?;
+    let tz = key
+        .split(';')
+        .find_map(|s| s.strip_prefix("TZID="))
+        .unwrap_or("")
+        .trim_matches('"');
+    if value.len() == 8 {
+        NaiveDate::parse_from_str(value, "%Y%m%d")
+            .ok()
+            .map(|d| (d, None))
+    } else {
+        local_time(value, tz).map(|t| (t.date(), Some(t.time())))
+    }
+}
+
+#[derive(Default)]
+struct Entry<'a> {
+    id: &'a str,
+    title: &'a str,
+    start: &'a str,
+    repeat: Vec<&'a str>,
+    original: Option<Start>,
+    cancelled: bool,
+}
+
+fn expand(event: &Entry<'_>, today: NaiveDate, all_day: bool) -> Option<Vec<Start>> {
+    use rrule::{RRuleSet, Tz};
+    // Bound recurrence work, including calendars imported from a shared URL.
+    if event.start.len() > 256 || event.repeat.len() > 128 {
+        return None;
+    }
+    let mut spec = event.start.to_owned();
+    let mut rule = false;
+    for line in &event.repeat {
+        if line.len() > 2048 {
+            return None;
+        }
+        if let Some(value) = line.strip_prefix("RRULE:") {
+            if rule
+                || !value.split(';').any(|v| {
+                    matches!(
+                        v,
+                        "FREQ=DAILY" | "FREQ=WEEKLY" | "FREQ=MONTHLY" | "FREQ=YEARLY"
+                    )
+                })
+                || value.split(';').any(|s| {
+                    s.strip_prefix("INTERVAL=")
+                        .is_some_and(|n| !n.parse::<u16>().is_ok_and(|i| (1..=366).contains(&i)))
+                        || (s.starts_with("BYHOUR=")
+                            || s.starts_with("BYMINUTE=")
+                            || s.starts_with("BYSECOND="))
+                            && s.contains(',')
+                })
+            {
+                return None;
+            }
+            rule = true;
+        }
+        spec.push('\n');
+        spec.push_str(line);
+    }
+    if !rule {
+        spec.push_str("\nRRULE:FREQ=DAILY;COUNT=1");
+    }
+    let midnight = |d: NaiveDate| {
+        Tz::LOCAL
+            .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+            .earliest()
+    };
+    let set = spec.replace('"', "").parse::<RRuleSet>().ok()?;
+    let result = set
+        .after(midnight(today - chrono::Duration::days(31))?)
+        .before(midnight(today + chrono::Duration::days(367))?)
+        .all(512);
+    if result.limited {
+        return None;
+    }
+    Some(
+        result
+            .dates
+            .into_iter()
+            .map(|v| {
+                let d = v.with_timezone(&Local);
+                (d.date_naive(), (!all_day).then_some(d.time()))
+            })
+            .collect(),
+    )
+}
+
 pub fn ics(events: &mut Events, text: &str) -> Result<usize, String> {
-    if !text.contains("BEGIN:VCALENDAR") {
+    ics_at(events, text, Local::now().date_naive())
+}
+
+fn ics_at(events: &mut Events, text: &str, today: NaiveDate) -> Result<usize, String> {
+    if !text.contains("BEGIN:VCALENDAR") || !text.contains("END:VCALENDAR") {
         return Err("Не календарь iCalendar".into());
     }
-    let mut date = None;
-    let mut title = String::new();
-    let mut skipped = 0;
-    let mut active = false;
-    let mut cancelled = false;
     let expanded = text
         .replace("\r\n", "\n")
         .replace("\n ", "")
         .replace("\n\t", "");
+    let mut entries = Vec::new();
+    let mut overrides = std::collections::BTreeSet::new();
+    let mut active: Option<Entry<'_>> = None;
+    let mut inside_alarm = false;
     for line in expanded.lines() {
         if line == "BEGIN:VEVENT" {
-            active = true;
-            date = None;
-            title.clear();
-            cancelled = false;
-            continue;
+            active = Some(Entry::default());
+            inside_alarm = false;
         }
-        if !active {
+        let Some(event) = active.as_mut() else {
             continue;
-        }
+        };
         if line == "END:VEVENT" {
-            active = false;
-            if !cancelled {
-                if let Some((d, t)) = date {
-                    add(
-                        events,
-                        d,
-                        t,
-                        if title.is_empty() {
-                            "Занято"
-                        } else {
-                            &title
-                        },
-                    );
-                } else {
-                    skipped += 1
-                }
+            if entries.len() >= 8192 {
+                return Err("В календаре больше 8192 событий".into());
             }
+            if !event.id.is_empty()
+                && let Some(t) = event.original
+            {
+                overrides.insert((event.id, t));
+            }
+            entries.push(active.take().unwrap());
+            continue;
+        }
+        if line == "BEGIN:VALARM" {
+            inside_alarm = true;
+        }
+        if line == "END:VALARM" {
+            inside_alarm = false;
+        }
+        if inside_alarm {
             continue;
         }
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
         match key.split(';').next().unwrap_or("") {
-            "STATUS" => cancelled = value == "CANCELLED",
-            "DTSTART" => {
-                let tz = key
-                    .split(';')
-                    .find_map(|s| s.strip_prefix("TZID="))
-                    .unwrap_or("")
-                    .trim_matches('"');
-                date = if value.len() == 8 {
-                    NaiveDate::parse_from_str(value, "%Y%m%d")
-                        .ok()
-                        .map(|d| (d, None))
-                } else {
-                    local_time(value, tz).map(|t| (t.date(), Some(t.time())))
-                };
-            }
-            "SUMMARY" => {
-                title = value
-                    .replace("\\,", ",")
-                    .replace("\\;", ";")
-                    .replace("\\n", " ")
-            }
+            "UID" => event.id = value,
+            "STATUS" => event.cancelled = value == "CANCELLED",
+            "DTSTART" => event.start = line,
+            "SUMMARY" => event.title = value,
+            "RECURRENCE-ID" => event.original = ical_time(line),
+            "RRULE" | "RDATE" | "EXDATE" => event.repeat.push(line),
             _ => {}
+        }
+    }
+    let mut skipped = usize::from(active.is_some());
+    let mut remaining = 8192usize;
+    let mut series = 0;
+    let mut counts = BTreeMap::new();
+    for event in entries.into_iter().filter(|e| !e.cancelled) {
+        let Some(start) = ical_time(event.start) else {
+            skipped += 1;
+            continue;
+        };
+        let mut dates = if event.repeat.is_empty() {
+            vec![start]
+        } else {
+            series += 1;
+            if series > 512 {
+                skipped += 1;
+                continue;
+            }
+            let Some(v) = expand(&event, today, start.1.is_none()) else {
+                skipped += 1;
+                continue;
+            };
+            v
+        };
+        if event.original.is_none() && !event.id.is_empty() {
+            dates.retain(|t| !overrides.contains(&(event.id, *t)));
+        }
+        let title = if event.title.is_empty() {
+            "Занято".into()
+        } else {
+            event
+                .title
+                .chars()
+                .take(512)
+                .collect::<String>()
+                .replace("\\,", ",")
+                .replace("\\;", ";")
+                .replace("\\n", " ")
+        };
+        for (date, time) in dates {
+            let n = counts.entry(date).or_insert(0);
+            if *n >= 128 || remaining == 0 {
+                skipped += 1;
+                break;
+            }
+            *n += 1;
+            remaining -= 1;
+            add(events, date, time, &title);
         }
     }
     Ok(skipped)
@@ -213,6 +382,23 @@ pub fn ics(events: &mut Events, text: &str) -> Result<usize, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn six_weeks_and_removing_one_event() {
+        let day = "2026-10-01".parse().unwrap();
+        let weeks = grid(day);
+        assert_eq!(weeks[0].to_string(), "2026-09-28");
+        assert_eq!(weeks[41].to_string(), "2026-11-08");
+        let mut events = Events::new();
+        add(&mut events, day, None, "Встреча");
+        add(&mut events, day, None, "Обед");
+        remove(&mut events, day, 0);
+        assert_eq!(events[&day.to_string()], "Обед");
+        remove(&mut events, day, 0);
+        assert!(events.is_empty());
+        assert_eq!(period_hour(12, false), 0);
+        assert_eq!(period_hour(12, true), 12);
+        assert_eq!(period_hour(3, true), 15);
+    }
     #[test]
     fn upcoming() {
         let now = NaiveDate::from_ymd_opt(2026, 2, 3)
@@ -231,6 +417,76 @@ mod tests {
             Some(("Через 7 мин".into(), "Звонок"))
         );
         assert!(next(&a, None, now + chrono::Duration::days(1)).is_none());
+    }
+    #[test]
+    fn subscriptions_require_an_apple_published_calendar() {
+        let host = "p42-caldav.icloud.com";
+        let path = "/published/2/Private_fake-12345";
+        for scheme in ["webcal", "https"] {
+            assert_eq!(
+                icloud_link(&format!("{scheme}://{host}{path}")),
+                Some((host, path))
+            );
+        }
+        for wrong in [
+            "http://p42-caldav.icloud.com",
+            "https://p42-caldav.icloud.com.attacker.test",
+            "https://someone@p42-caldav.icloud.com",
+            "https://localhost",
+            "https://p12-caldav.icloud.com:8443",
+        ] {
+            assert_eq!(icloud_link(&format!("{wrong}{path}")), None);
+        }
+        for bad in ["?redirect=x", "/..", "#bad", "\r\n"] {
+            assert!(icloud_link(&format!("https://{host}{path}{bad}")).is_none());
+        }
+    }
+    #[test]
+    fn recurring_appointments_handle_exceptions_and_moves() {
+        let data = "BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:series
+DTSTART:20261102T103000
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6
+EXDATE:20261104T103000
+SUMMARY:Прогулка
+BEGIN:VALARM
+SUMMARY:Напоминание
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:series
+RECURRENCE-ID:20261109T103000
+DTSTART:20261110T144500
+SUMMARY:Перенос
+END:VEVENT
+BEGIN:VEVENT
+UID:series
+RECURRENCE-ID:20261111T103000
+STATUS:CANCELLED
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20251020
+RRULE:FREQ=MONTHLY;INTERVAL=2;UNTIL=20261231
+SUMMARY:Отчёт
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20261103T000000
+RRULE:FREQ=SECONDLY
+END:VEVENT
+END:VCALENDAR";
+        let mut events = Events::new();
+        assert_eq!(
+            ics_at(&mut events, data, "2026-11-01".parse().unwrap()),
+            Ok(1)
+        );
+        assert_eq!(events["2026-11-10"], "14:45 Перенос");
+        assert_eq!(events["2026-11-16"], "10:30 Прогулка");
+        for day in ["2026-11-04", "2026-11-09", "2026-11-11"] {
+            assert!(!events.contains_key(day));
+        }
+        assert_eq!(events["2026-12-20"], "Отчёт");
+        assert_eq!(events.len(), 6);
     }
     #[test]
     fn calendars() {

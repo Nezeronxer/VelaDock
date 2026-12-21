@@ -85,6 +85,7 @@ pub struct Dock {
     weekly: bool,
     event_time: [u32; 2],
     calendar_service: usize,
+    calendar_options: bool,
     err: String,
     brightness: crate::display::Backlight,
     storage: Option<(u64, u64)>,
@@ -190,6 +191,7 @@ impl Dock {
             weekly: false,
             event_time: [12, 0],
             calendar_service: 0,
+            calendar_options: false,
             err: String::new(),
             brightness: Default::default(),
             storage: None,
@@ -620,6 +622,9 @@ impl Dock {
         self.app_at(self.app_slot(x))
     }
     pub fn popup_width(&self) -> f32 {
+        if calendar::opens(&self.page) {
+            return if self.calendar_options { 780. } else { 360. };
+        }
         match self.page.as_str() {
             "widgets" => 1152.,
             "Wallpaper Gallery" => 1060.,
@@ -633,6 +638,9 @@ impl Dock {
         }
     }
     pub fn popup_height(&self) -> f32 {
+        if calendar::opens(&self.page) {
+            return 556.;
+        }
         match self.page.as_str() {
             "widgets" | "Wallpaper Gallery" => 640.,
             "from" | "to" => 416.,
@@ -656,8 +664,7 @@ impl Dock {
             }
             "settings" => 400.,
             "options" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
-            "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
-            | "Todos" | "Notes" | "Gmail" => 500.,
+            "Screen Time" | "Day Timeline" | "Todos" | "Notes" | "Gmail" => 500.,
             "preview" => {
                 if self.preview_apps().count() > 3 {
                     212.
@@ -728,10 +735,8 @@ impl Dock {
         if id == "Commands" {
             self.programs = files::installed()
         }
-        if matches!(
-            id,
-            "Calendar" | "Date" | "7 Days" | "Day Number" | "Day Timeline" | "Screen Time"
-        ) {
+        if calendar::opens(id) || matches!(id, "Day Timeline" | "Screen Time") {
+            self.calendar_options = false;
             self.selected = Local::now().date_naive();
             self.event_time = [(Local::now().hour() + 1) % 24, 0];
         }
@@ -966,6 +971,8 @@ impl Dock {
                     u.spacing_mut().item_spacing = vec2(8., 7.);
                     if self.page == "widgets" {
                         self.gallery(&mut u)
+                    } else if calendar::opens(&self.page) {
+                        self.calendar(&mut u);
                     } else if self.page == "settings" {
                         ScrollArea::vertical()
                             .id_salt("compact")
@@ -2820,10 +2827,8 @@ impl Dock {
                     self.click(id, ui.max_rect(), ui.max_rect().center())
                 }
             }
-            "Timer" | "Stopwatch" | "Pomodoro" | "Notes" | "Todos" | "Calendar"
-            | "Day Timeline" | "Screen Time" | "Day Progress" | "Year Progress"
-            | "Month Progress" => self.productivity(ui, id),
-            _ if GROUPS[0].1.contains(&id) && !matches!(id, "Today" | "Clock & Weather") => {
+            "Timer" | "Stopwatch" | "Pomodoro" | "Notes" | "Todos" | "Day Timeline"
+            | "Screen Time" | "Day Progress" | "Year Progress" | "Month Progress" => {
                 self.productivity(ui, id)
             }
             _ => self.online(ui, id),
@@ -2836,6 +2841,7 @@ impl Drop for Dock {
     }
 }
 mod apps;
+mod calendar;
 mod clocks;
 mod effects;
 mod files;

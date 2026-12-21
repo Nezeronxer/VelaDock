@@ -232,6 +232,15 @@ impl Day {
         *n = n.saturating_add(seconds);
     }
 }
+fn calendar_flags<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; 3], D::Error> {
+    let values = Vec::<bool>::deserialize(d)?;
+    match values.as_slice() {
+        [google, outlook] => Ok([*google, *outlook, false]),
+        [google, outlook, icloud] => Ok([*google, *outlook, *icloud]),
+        _ => Err(serde::de::Error::custom("Неверная настройка календарей")),
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -265,7 +274,8 @@ pub struct Settings {
     pub event_lead: u16,
     pub quiet_hours: Option<[u8; 2]>,
     pub events: BTreeMap<String, String>,
-    pub calendars: [bool; 2],
+    #[serde(deserialize_with = "calendar_flags")]
+    pub calendars: [bool; 3],
     pub ai: [String; 2],
     pub stores: Vec<String>,
     pub revenue_goal: String,
@@ -342,7 +352,7 @@ impl Default for Settings {
             event_lead: 0,
             quiet_hours: None,
             events: BTreeMap::new(),
-            calendars: [false; 2],
+            calendars: [false; 3],
             ai: ["ChatGPT Usage".into(), "Claude Usage".into()],
             stores: vec![],
             revenue_goal: String::new(),
@@ -378,6 +388,13 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn sync_calendar(&self) -> bool {
+        (self.calendars.contains(&true) || !self.ics.trim().is_empty())
+            && self.layout.iter().any(|id| {
+                GROUPS[0].1.contains(&id.as_str())
+                    || matches!(id.as_str(), "Calendar" | "Day Timeline")
+            })
+    }
     pub fn week(&self, date: NaiveDate) -> ([u64; 7], BTreeMap<&str, u64>, u64) {
         let monday =
             date - chrono::Duration::days(i64::from(date.weekday().num_days_from_monday()));
@@ -582,11 +599,13 @@ mod tests {
         assert_eq!(s.layout, ["RAM"]);
         fs::write(
             &p,
-            br#"{"cities":["Asia/Tokyo","",""],"zones":[0,180,540],"clock_count":12}"#,
+            br#"{"cities":["Asia/Tokyo","",""],"zones":[0,180,540],"clock_count":12,"calendars":[true,false],"layout":["Clock"]}"#,
         )
         .unwrap();
         let old = Settings::load(&p).unwrap();
         assert_eq!(old.clock_count, 6);
+        assert_eq!(old.calendars, [true, false, false]);
+        assert!(old.sync_calendar());
         assert_eq!(old.cities[0], "Asia/Tokyo");
         assert_eq!(old.cities.len(), 6);
         assert_eq!(old.zones, [0, 180, 540, 0, 0, 0]);
