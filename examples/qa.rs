@@ -225,7 +225,9 @@ mod vm {
                 "Screenshot Capture",
                 "Audio Output",
             ],
-            "launch" | "zoomed" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
+            "glass" | "launch" | "zoomed" => {
+                &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"]
+            }
             "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
             "switches" => &[
                 "Clock",
@@ -466,6 +468,11 @@ mod vm {
                 cfg.recent
                     .push((path.into(), now.timestamp() - i as i64 * 180));
             }
+        }
+        if preset == "glass" {
+            cfg.theme = 0;
+            cfg.opacity = 45;
+            cfg.style.recordings = false;
         }
         if preset == "small" {
             cfg.size = 0;

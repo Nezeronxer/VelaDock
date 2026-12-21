@@ -21,6 +21,7 @@ struct View {
     glass: crate::screen::Glass,
     bounds: [i32; 4],
     last: [i32; 15],
+    deferred: bool,
     visible: bool,
     repaint: Instant,
     frame_interval: Duration,
@@ -150,6 +151,7 @@ impl View {
             glass: Default::default(),
             bounds: [0; 4],
             last: [-1; 15],
+            deferred: false,
             visible: false,
             repaint: Instant::now(),
             frame_interval: Duration::from_secs_f64(1. / 60.),
@@ -365,41 +367,21 @@ impl View {
         if key != self.last {
             let resize = key[2..4] != self.last[2..4];
             let moving = visible && key[..2] != self.last[..2];
-            if resize || moving {
-                use windows::Win32::{Graphics::Dwm::DwmFlush, UI::WindowsAndMessaging::*};
-                let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
-                if !moving {
-                    flags |= SWP_NOMOVE;
-                }
-                if !resize {
-                    flags |= SWP_NOSIZE;
-                }
-                unsafe {
-                    // Start the popup resize on a compositor boundary. Move both edges together.
-                    if self.visible
-                        && self.surface.transparent()
-                        && (panel == 0) != (self.last[5] == 0)
-                    {
-                        let _ = DwmFlush();
-                    }
-                    if SetWindowPos(hwnd, None, x, y, width, height, flags).is_err() {
-                        self.last[0] = i32::MIN;
-                        return;
-                    }
-                }
-            }
-            if key[2..] != self.last[2..] {
-                shell::round(
-                    hwnd,
-                    width,
-                    height,
-                    radius,
-                    (!self.surface.transparent()).then_some(alpha),
-                    (panel, strip, start, panel_left, gap, raised),
-                    bar,
-                );
-            }
+            let region = key[2..] != self.last[2..];
+            // Keep the previous frame visible until the new popup or icon row is ready.
+            self.deferred = self.visible
+                && visible
+                && self.surface.transparent()
+                && !picking
+                && self.last[6] != 0
+                && (self.deferred
+                    || resize && (panel != self.last[5] || (raised[2] > 0) != (self.last[14] > 0)));
             self.last = key;
+            if self.deferred {
+                self.window.request_redraw();
+            } else {
+                self.position(resize, moving, region);
+            }
             if !visible {
                 self.last[0] = i32::MIN;
             }
@@ -414,6 +396,51 @@ impl View {
             if visible {
                 self.window.request_redraw();
             }
+        }
+    }
+    fn position(&mut self, resize: bool, moving: bool, region: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let [
+            x,
+            y,
+            width,
+            height,
+            alpha,
+            panel,
+            bar,
+            strip,
+            start,
+            panel_left,
+            gap,
+            radius,
+            a,
+            b,
+            c,
+        ] = self.last;
+        let hwnd = shell::hwnd(&self.window);
+        if resize || moving {
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            if !moving {
+                flags |= SWP_NOMOVE;
+            }
+            if !resize {
+                flags |= SWP_NOSIZE;
+            }
+            if unsafe { SetWindowPos(hwnd, None, x, y, width, height, flags) }.is_err() {
+                self.last = [-1; 15];
+                return;
+            }
+        }
+        if region {
+            shell::round(
+                hwnd,
+                width,
+                height,
+                radius,
+                (!self.surface.transparent()).then_some(alpha as u8),
+                (panel, strip, start, panel_left, gap, [a, b, c]),
+                bar,
+            );
         }
     }
     fn pointer(&self) -> egui::Pos2 {
@@ -536,8 +563,29 @@ impl Frame {
         let active = idx == self.active;
         let count = self.views.len();
         let view = &mut self.views[idx];
-        let input = view.input.take_egui_input(&view.window);
+        let mut input = view.input.take_egui_input(&view.window);
+        let [x, y, w, h, ..] = view.last;
+        view.glass.origin = view.deferred.then_some([x, y]);
+        if view.deferred {
+            let scale = view.window.scale_factor() as f32;
+            input.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w as f32, h as f32) / scale,
+            ));
+            let p = shell::cursor();
+            input.events.push(egui::Event::PointerMoved(egui::pos2(
+                (p.x - x) as f32 / scale,
+                (p.y - y) as f32 / scale,
+            )));
+        }
         self.dock.composed = view.surface.transparent();
+        view.glass.prepare(
+            &self.graphics.device,
+            self.dock.composed && self.dock.live_glass() && (!active || self.dock.picker.is_none()),
+        );
+        if active {
+            self.dock.glass_mode = view.glass.mode;
+        }
         self.ctx.run(input, |ctx| {
             if idx == 0 {
                 for child in 1..count {
@@ -577,13 +625,25 @@ impl Frame {
         view.repaint = started + delay.clamp(view.frame_interval, Duration::from_secs(1));
         let (paint, platform, _) = egui_directx11::split_output(out);
         view.input.handle_platform_output(&view.window, platform);
-        if let Err(e) = self
-            .graphics
-            .draw(&mut view.surface, &view.window, &self.ctx, paint)
-        {
+        let size = if view.deferred {
+            winit::dpi::PhysicalSize::new(view.last[2] as u32, view.last[3] as u32)
+        } else {
+            view.window.inner_size()
+        };
+        if let Err(e) = self.graphics.draw(
+            &mut view.surface,
+            size,
+            view.deferred,
+            &self.ctx,
+            paint,
+            &mut view.glass,
+        ) {
             let _ = self.dock.taskbar.apply(0);
             shell::show_error(&e.to_string());
             el.exit();
+        } else if view.deferred {
+            view.deferred = false;
+            view.position(true, true, true);
         }
     }
 }
@@ -629,7 +689,9 @@ impl ApplicationHandler for Runner {
         let response = view.input.on_window_event(&view.window, &event);
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::Moved(p) if p.x != view.last[0] || p.y != view.last[1] => {
+            WindowEvent::Moved(p)
+                if !view.deferred && (p.x != view.last[0] || p.y != view.last[1]) =>
+            {
                 view.last[0] = i32::MIN;
                 f.next = Instant::now();
             }
@@ -681,9 +743,8 @@ impl ApplicationHandler for Runner {
                 if !view.visible {
                     continue;
                 }
-                let glass = f.dock.live_glass()
-                    && (idx != f.active || (f.dock.page.is_empty() && f.dock.picker.is_none()));
-                if glass {
+                let glass = f.dock.live_glass() && (idx != f.active || f.dock.picker.is_none());
+                if glass && (idx != f.active || f.dock.page.is_empty()) {
                     delay = delay.min(view.glass.interval(f.dock.saver));
                 }
                 if changed || glass || (idx == f.active && (busy || f.dock.page == "preview")) {

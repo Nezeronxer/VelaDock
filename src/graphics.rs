@@ -8,10 +8,11 @@ use windows::Win32::{
     },
 };
 use windows::core::{Interface, Result};
-use winit::window::Window;
+use winit::dpi::PhysicalSize;
 
+pub mod glass;
 pub struct Graphics {
-    device: ID3D11Device,
+    pub(crate) device: ID3D11Device,
     context: ID3D11DeviceContext,
     painter: egui_directx11::Renderer,
     pub adapter: String,
@@ -20,7 +21,12 @@ pub struct Graphics {
 pub struct Surface {
     swap: IDXGISwapChain1,
     size: (u32, u32),
-    composition: Option<(IDCompositionDevice, IDCompositionTarget)>,
+    composition: Option<(
+        IDCompositionDevice,
+        IDCompositionTarget,
+        IDCompositionVisual,
+    )>,
+    spare: Option<IDXGISwapChain1>,
 }
 
 impl Surface {
@@ -115,7 +121,8 @@ impl Graphics {
                 Ok(Surface {
                     swap,
                     size: (1, 1),
-                    composition: Some((dc, target)),
+                    composition: Some((dc, target, visual)),
+                    spare: None,
                 })
             };
             if let Ok(surface) = compose() {
@@ -126,21 +133,41 @@ impl Graphics {
                 swap,
                 size: (0, 0),
                 composition: None,
+                spare: None,
             })
         }
     }
     pub fn draw(
         &mut self,
         surface: &mut Surface,
-        window: &Window,
+        size: PhysicalSize<u32>,
+        stage: bool,
         ctx: &egui::Context,
         out: egui_directx11::RendererOutput,
+        glass: &mut crate::screen::Glass,
     ) -> Result<()> {
-        let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
         unsafe {
+            if stage {
+                let next = if let Some(spare) = surface.spare.take() {
+                    spare
+                } else {
+                    let factory: IDXGIFactory2 = self
+                        .device
+                        .cast::<IDXGIDevice>()?
+                        .GetAdapter()?
+                        .GetParent()?;
+                    let mut desc = surface.swap.GetDesc1()?;
+                    desc.Width = size.width;
+                    desc.Height = size.height;
+                    factory.CreateSwapChainForComposition(&self.device, &desc, None)?
+                };
+                let desc = next.GetDesc1()?;
+                surface.size = (desc.Width, desc.Height);
+                surface.spare = Some(std::mem::replace(&mut surface.swap, next));
+            }
             let resize = surface.size != (size.width, size.height);
             if resize {
                 self.context.ClearState();
@@ -159,12 +186,19 @@ impl Graphics {
                 .CreateRenderTargetView(&frame, None, Some(&mut target))?;
             let target = target.unwrap();
             self.context.ClearRenderTargetView(&target, &[0.; 4]);
+            glass.paint(&frame);
             self.painter
                 .render(&self.context, &target, ctx, out, ctx.pixels_per_point())?;
             surface
                 .swap
-                .Present(u32::from(!resize), DXGI_PRESENT(0))
-                .ok()
+                .Present(u32::from(!resize && !stage), DXGI_PRESENT(0))
+                .ok()?;
+            if stage && let Some((dc, _, visual)) = &surface.composition {
+                visual.SetContent(&surface.swap)?;
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                dc.Commit()?;
+            }
+            Ok(())
         }
     }
 }

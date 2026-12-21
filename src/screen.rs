@@ -1,7 +1,8 @@
 use egui::{
     Color32, ColorImage, Context, Mesh, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
-use std::{mem::size_of, path::PathBuf, ptr, time::Instant};
+use std::{mem::size_of, path::PathBuf, ptr, sync::Arc, time::Instant};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -311,22 +312,63 @@ pub fn ocr(file: String) -> std::sync::mpsc::Receiver<Result<String, String>> {
 
 #[derive(Default)]
 pub struct Glass {
+    pub origin: Option<[i32; 2]>,
     image: Option<TextureHandle>,
     last: Option<Instant>,
     previous: Vec<u8>,
     excluded: bool,
     stable: u8,
+    direct: Option<crate::graphics::glass::Effect>,
+    pub mode: Option<i32>,
+    prepared: bool,
+    mesh: Option<(Rect, Arc<Mesh>)>,
 }
 impl Glass {
+    pub fn prepare(&mut self, device: &ID3D11Device, active: bool) {
+        self.prepared = false;
+        if !active {
+            self.direct = None;
+        } else if self.direct.is_none() && self.mode.unwrap_or(0) == 0 {
+            match crate::graphics::glass::Effect::new(device) {
+                Ok(effect) => self.direct = Some(effect),
+                Err(e) => self.mode = Some(e.code().0),
+            }
+        }
+    }
+    pub fn paint(&mut self, frame: &ID3D11Texture2D) {
+        if self.prepared
+            && let Some(fx) = &self.direct
+        {
+            if let Err(e) = fx.paint(frame) {
+                self.mode = Some(e.code().0);
+                self.direct = None;
+                self.last = None;
+            } else {
+                self.mode = Some(0);
+            }
+        }
+    }
     pub fn interval(&self, saver: bool) -> u64 {
         if saver {
             return 350;
         }
+        if self.direct.is_some() {
+            return 66;
+        }
         if self.stable > 8 { 220 } else { 50 }
     }
-    pub fn render(&mut self, ui: &Ui, h: HWND, r: Rect, active: bool, tint: u8, saver: bool) {
+    pub fn render(
+        &mut self,
+        ui: &Ui,
+        h: HWND,
+        r: Rect,
+        active: bool,
+        radius: u8,
+        saver: bool,
+    ) -> bool {
+        self.prepared = false;
         if crate::shell::windows_build() < 19041 {
-            return;
+            return false;
         }
         if active != self.excluded {
             let affinity = if active {
@@ -335,37 +377,61 @@ impl Glass {
                 WDA_NONE
             };
             if unsafe { SetWindowDisplayAffinity(h, affinity) }.is_err() {
-                return;
+                return false;
             }
             self.excluded = active;
             self.last = None;
             self.image = None;
+            self.mesh = None;
             self.previous.clear();
             self.stable = 0;
-            return;
+            if active {
+                let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+            }
         }
         if !active {
-            return;
+            return false;
         }
-        if self
+        let refresh = self
             .last
-            .is_none_or(|t| t.elapsed().as_millis() >= self.interval(saver) as u128)
-        {
-            self.last = Some(Instant::now());
+            .is_none_or(|t| t.elapsed().as_millis() >= self.interval(saver) as u128);
+        let scale = ui.ctx().pixels_per_point();
+        let offset = [
+            (r.left() * scale).round() as i32,
+            (r.top() * scale).round() as i32,
+        ];
+        let w = (r.width() * scale).round() as u32;
+        let height = (r.height() * scale).round() as u32;
+        let [left, top] = if let Some(origin) = self.origin {
+            origin
+        } else {
             let mut bounds = RECT::default();
             if unsafe { GetWindowRect(h, &mut bounds) }.is_err() {
-                return;
+                return false;
             }
-            let scale = ui.ctx().pixels_per_point();
-            let x = bounds.left + (r.left() * scale).round() as i32;
-            let y = bounds.top + (r.top() * scale).round() as i32;
-            let Some(img) = pixels([
-                x,
-                y,
-                x + (r.width() * scale).round() as i32,
-                y + (r.height() * scale).round() as i32,
-            ]) else {
-                return;
+            [bounds.left, bounds.top]
+        };
+        let x = left + offset[0];
+        let y = top + offset[1];
+        if refresh {
+            self.last = Some(Instant::now());
+        }
+        if let Some(fx) = &mut self.direct {
+            let size = [w, height, (f32::from(radius) * scale).round() as u32];
+            match fx.grab([x, y], offset, size, refresh) {
+                Ok(()) => {
+                    self.prepared = true;
+                    return true;
+                }
+                Err(e) => {
+                    self.mode = Some(e.code().0);
+                    self.direct = None;
+                }
+            }
+        }
+        if refresh || self.image.is_none() {
+            let Some(img) = pixels([x, y, x + w as i32, y + height as i32]) else {
+                return false;
             };
             if img.as_raw() != &self.previous {
                 self.stable = 0;
@@ -385,35 +451,41 @@ impl Glass {
                 self.stable = self.stable.saturating_add(1);
             }
         }
-        let Some(texture) = &self.image else { return };
-        let mut mesh = Mesh::with_texture(texture.id());
-        let cols = (r.width() / 10.).ceil().max(4.) as u32;
-        for y in 0..=12 {
-            for x in 0..=cols {
-                let (u, v) = (x as f32 / cols as f32, y as f32 / 12.);
-                let pt = r.min + vec2(u * r.width(), v * r.height());
-                let bend = |n: f32| {
-                    let z = 2. * n - 1.;
-                    z * (1. - z.abs()).powi(2)
-                };
-                let uv = pos2(u + bend(u) * 0.15, v + bend(v) * 0.65);
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: pt,
-                    uv,
-                    color: Color32::WHITE,
-                });
-                if x > 0 && y > 0 {
-                    let i = y * (cols + 1) + x;
-                    mesh.add_triangle(i - cols - 2, i - 1, i);
-                    mesh.add_triangle(i - cols - 2, i, i - cols - 1);
-                }
+        let Some(texture) = &self.image else {
+            return false;
+        };
+        if self.mesh.as_ref().is_none_or(|(area, _)| *area != r) {
+            self.mesh = Some((r, Arc::new(mesh(r, texture.id()))));
+        }
+        if let Some((_, mesh)) = &self.mesh {
+            ui.painter().add(mesh.clone());
+        }
+        true
+    }
+}
+fn mesh(r: Rect, id: egui::TextureId) -> Mesh {
+    let mut mesh = Mesh::with_texture(id);
+    let cols = (r.width() / 10.).ceil().max(4.) as u32;
+    for y in 0..=12 {
+        for x in 0..=cols {
+            let (u, v) = (x as f32 / cols as f32, y as f32 / 12.);
+            let pt = r.min + vec2(u * r.width(), v * r.height());
+            let bend = |n: f32| {
+                let z = 2. * n - 1.;
+                z * (1. - z.abs()).powi(2)
+            };
+            let uv = pos2(u + bend(u) * 0.15, v + bend(v) * 0.65);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: pt,
+                uv,
+                color: Color32::WHITE,
+            });
+            if x > 0 && y > 0 {
+                let i = y * (cols + 1) + x;
+                mesh.add_triangle(i - cols - 2, i - 1, i);
+                mesh.add_triangle(i - cols - 2, i, i - cols - 1);
             }
         }
-        ui.painter().add(mesh);
-        ui.painter().rect_filled(
-            r,
-            0,
-            Color32::from_rgba_unmultiplied(18, 28, 38, tint.saturating_mul(2)),
-        );
     }
+    mesh
 }

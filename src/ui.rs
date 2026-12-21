@@ -51,6 +51,7 @@ pub struct Dock {
     resizing: Option<(i32, f32)>,
     pub bounds: [i32; 4],
     pub backend: String,
+    pub glass_mode: Option<i32>,
     pub page: String,
     pub quit: bool,
     rx: Receiver<Metrics>,
@@ -153,6 +154,7 @@ impl Dock {
             monitors: 1,
             bounds: [0; 4],
             backend: String::new(),
+            glass_mode: None,
             page: String::new(),
             quit: false,
             rx: metrics::sample(demand.clone()),
@@ -894,61 +896,75 @@ impl Dock {
             rgb(18, 19, 44),
         ][self.cfg.theme]
     }
+    fn backdrop(&self, ui: &Ui, glass: &mut crate::screen::Glass, hwnd: HWND, r: Rect) {
+        let radius = self.cfg.style.radius;
+        if !glass.render(ui, hwnd, r, self.live_glass(), radius, self.saver) {
+            ui.painter().rect_filled(r, radius, self.background());
+            return;
+        }
+        let tint = self.cfg.opacity.saturating_mul(2);
+        ui.painter()
+            .rect_filled(r, radius, Color32::from_rgba_unmultiplied(18, 28, 38, tint));
+        ui.painter().rect_stroke(
+            r,
+            radius,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(66)),
+            StrokeKind::Inside,
+        );
+    }
     // A single dock owns the timers, shortcuts, connections and editable state on all screens.
     pub fn mirror(&mut self, ctx: &Context, glass: &mut crate::screen::Glass, hwnd: HWND) {
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(self.background()))
-            .show(ctx, |ui| {
-                let mut r = ui.max_rect();
-                glass.render(ui, hwnd, r, self.live_glass(), self.cfg.opacity, self.saver);
-                if self.collapsed && self.alarm.is_empty() {
-                    text(ui, r.center(), "•••", 16., ui.visuals().text_color());
-                    return;
-                }
-                let margin = 37. + self.profile_width();
+        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+            let mut r = ui.max_rect();
+            self.backdrop(ui, glass, hwnd, r);
+            if self.collapsed && self.alarm.is_empty() {
+                text(ui, r.center(), "•••", 16., ui.visuals().text_color());
+                return;
+            }
+            let margin = 37. + self.profile_width();
+            text(
+                ui,
+                r.right_center() - vec2(22., 0.),
+                "•••",
+                15.,
+                ui.visuals().text_color(),
+            );
+            if self.cfg.profiles.len() > 1 {
+                let p = r.right_center() - vec2(53., 0.);
+                ui.painter().circle_filled(p, 12., self.accent());
                 text(
                     ui,
-                    r.right_center() - vec2(22., 0.),
-                    "•••",
-                    15.,
-                    ui.visuals().text_color(),
+                    p,
+                    &(self.cfg.active + 1).to_string(),
+                    13.,
+                    Color32::WHITE,
                 );
-                if self.cfg.profiles.len() > 1 {
-                    let p = r.right_center() - vec2(53., 0.);
-                    ui.painter().circle_filled(p, 12., self.accent());
-                    text(
-                        ui,
-                        p,
-                        &(self.cfg.active + 1).to_string(),
-                        13.,
-                        Color32::WHITE,
-                    );
-                }
-                if !self.alarm.is_empty() {
-                    let a = Rect::from_min_size(r.min + vec2(4., 3.), vec2(207., r.height() - 6.));
-                    ui.painter().rect_filled(a, 12, self.accent());
-                    text(ui, a.center(), &short(&self.alarm, 23), 14., Color32::WHITE);
-                    r.min.x += 215.;
-                }
-                let content = self.content_width();
-                let mut x = r.left() + 5. + self.cfg.style.offset(r.width() - content)
-                    - self.offset.min((content - r.width()).max(0.));
-                ui.set_clip_rect(Rect::from_min_max(
-                    r.min + vec2(5., 0.),
-                    r.max - vec2(margin, 0.),
-                ));
-                for id in self.cfg.layout.clone() {
-                    let width = self.tile_width(&id);
-                    self.paint(
-                        ui,
-                        Rect::from_min_size(pos2(x, r.top() + 4.), vec2(width, r.height() - 8.)),
-                        &id,
-                        false,
-                        Face::Standard,
-                    );
-                    x += width + f32::from(self.cfg.style.spacing);
-                }
-            });
+            }
+            if !self.alarm.is_empty() {
+                let a = Rect::from_min_size(r.min + vec2(4., 3.), vec2(207., r.height() - 6.));
+                ui.painter().rect_filled(a, 12, self.accent());
+                text(ui, a.center(), &short(&self.alarm, 23), 14., Color32::WHITE);
+                r.min.x += 215.;
+            }
+            let content = self.content_width();
+            let mut x = r.left() + 5. + self.cfg.style.offset(r.width() - content)
+                - self.offset.min((content - r.width()).max(0.));
+            ui.set_clip_rect(Rect::from_min_max(
+                r.min + vec2(5., 0.),
+                r.max - vec2(margin, 0.),
+            ));
+            for id in self.cfg.layout.clone() {
+                let width = self.tile_width(&id);
+                self.paint(
+                    ui,
+                    Rect::from_min_size(pos2(x, r.top() + 4.), vec2(width, r.height() - 8.)),
+                    &id,
+                    false,
+                    Face::Standard,
+                );
+                x += width + f32::from(self.cfg.style.spacing);
+            }
+        });
     }
     pub fn ui(&mut self, ctx: &Context, glass: &mut crate::screen::Glass) {
         if self.cover.is_none()
@@ -1038,16 +1054,7 @@ impl Dock {
             );
             let [start, strip, panel_left, panel_width] = self.geometry;
             let bar = Rect::from_min_size(bar.min + vec2(start, 0.), vec2(strip, h));
-            ui.painter()
-                .rect_filled(bar, self.cfg.style.radius, self.background());
-            glass.render(
-                ui,
-                self.hwnd,
-                bar,
-                self.live_glass() && self.page.is_empty(),
-                self.cfg.opacity,
-                self.saver,
-            );
+            self.backdrop(ui, glass, self.hwnd, bar);
             let bounds =
                 Rect::from_min_size(r.min + vec2(panel_left, 0.), vec2(panel_width, r.height()));
             let gap = 8.
@@ -1235,7 +1242,9 @@ impl Dock {
         if response.drag_stopped() {
             self.save()
         }
-        response.on_hover_text("Меню • потяните к верхнему или нижнему краю");
+        if self.page.is_empty() {
+            response.on_hover_text("Меню • потяните к верхнему или нижнему краю");
+        }
         self.resize_bar(ui, r);
         let right = self.profile_button(ui, more);
         let area = Rect::from_min_max(r.min + vec2(5., 0.), pos2(right, r.bottom()));
@@ -1967,6 +1976,15 @@ impl Dock {
                 "HWND"
             }
         ));
+        if self.live_glass()
+            && let Some(code) = self.glass_mode
+        {
+            if code == 0 {
+                ui.small("Стекло • Direct2D");
+            } else {
+                ui.small(format!("Стекло • сетка Direct3D 11 (0x{code:08X})"));
+            }
+        }
         if ui.button("Завершить работу").clicked() {
             self.quit = true;
         }

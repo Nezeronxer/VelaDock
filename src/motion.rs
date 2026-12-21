@@ -276,8 +276,51 @@ impl Row {
     }
 }
 
+// An inward normal field for Direct2D. Neutral red/green at the centre keeps text behind the dock level.
+pub fn glass_map(width: u32, height: u32, radius: u32) -> Option<Vec<u8>> {
+    let count = width.checked_mul(height)?.checked_mul(4)?;
+    if count == 0 || count > 32 * 1024 * 1024 {
+        return None;
+    }
+    let (w, h) = (width as f32 * 0.5, height as f32 * 0.5);
+    let edge = w.min(h);
+    let radius = (radius as f32).min(edge);
+    let mut out = vec![255u8; count as usize];
+    for (j, row) in out.chunks_exact_mut(width as usize * 4).enumerate() {
+        let y = j as f32 + 0.5 - h;
+        for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = i as f32 + 0.5 - w;
+            let (dx, dy) = (x.abs() - w + radius, y.abs() - h + radius);
+            let (nx, ny, depth) = if dx > 0. && dy > 0. {
+                let l = (dx * dx + dy * dy).sqrt();
+                (dx / l, dy / l, radius - l)
+            } else if dx > dy {
+                (1., 0., radius - dx)
+            } else {
+                (0., 1., radius - dy)
+            };
+            let strength = 126. * (1. - depth / (edge * 0.64)).clamp(0., 1.).powi(2);
+            pixel[0] = (127.5 - x.signum() * nx * strength).round() as u8;
+            pixel[1] = (127.5 - y.signum() * ny * strength).round() as u8;
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn glass_bends_edges_and_rounds_corners_only() {
+        let pixels = super::glass_map(120, 60, 18).unwrap();
+        let at = |x: usize, y: usize| &pixels[(y * 120 + x) * 4..][..2];
+        assert_eq!(at(60, 30), [128, 128]);
+        assert!(at(0, 30)[0] > 230 && at(119, 30)[0] < 25);
+        assert!(at(60, 0)[1] > 230 && at(60, 59)[1] < 25);
+        assert!(at(5, 5).iter().all(|&v| v > 180));
+        assert_eq!(super::glass_map(2, 2, 50).unwrap().len(), 16);
+        assert!(super::glass_map(0, 23, 12).is_none());
+        assert!(super::glass_map(u32::MAX, 100, 12).is_none());
+    }
     use super::*;
     #[test]
     fn curve_solves_time_and_preserves_endpoints() {
