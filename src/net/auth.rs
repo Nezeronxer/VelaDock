@@ -63,6 +63,11 @@ impl Login {
         if !crate::shell::open(url.as_str()) {
             return Err("Нет браузера по умолчанию".into());
         }
+        let service = if service == oauth::GMAIL_READ {
+            "Gmail"
+        } else {
+            service
+        };
         let (cancel, rx) = mpsc::channel();
         let (tx, result) = mpsc::channel();
         let login = Self {

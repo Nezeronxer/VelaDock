@@ -193,6 +193,44 @@ fn bearer(host: &str, path: &str, id: &str) -> Result<Value> {
         None,
     )
 }
+pub struct Inbox {
+    pub result: Receiver<Result<veladock::mail::Page>>,
+    _cancel: mpsc::Sender<()>,
+}
+pub fn inbox(folder: veladock::mail::Folder, query: String, cursor: Option<String>) -> Inbox {
+    let (cancel, stop) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = key("Gmail").and_then(|key| {
+            let auth = format!("Authorization: Bearer {key}\r\n");
+            veladock::mail::page(folder, &query, cursor.as_deref(), |path| {
+                if stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
+                    return Err("Запрос отменён".into());
+                }
+                request(
+                    "gmail.googleapis.com",
+                    &format!("/gmail/v1/users/me/{path}"),
+                    &auth,
+                    None,
+                )
+                .map_err(|e| {
+                    if e == "HTTP 403" {
+                        "Проверьте доступ к Gmail API и войдите с разрешением на чтение писем"
+                            .into()
+                    } else {
+                        e
+                    }
+                })
+            })
+        });
+        let _ = tx.send(result);
+    });
+    Inbox {
+        result: rx,
+        _cancel: cancel,
+    }
+}
+
 pub fn wallpapers(collection: usize, page: u16) -> Result<Vec<veladock::wallpaper::Item>> {
     let path = veladock::wallpaper::query(collection, page).ok_or("Нет такой подборки")?;
     let auth = stored("Wallhaven")
@@ -611,7 +649,10 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 "/gmail/v1/users/me/labels/INBOX",
                 id,
             )?;
-            card.value = format!("{} новых", v["messagesUnread"].as_u64().ok_or(invalid)?);
+            let unread = v["messagesUnread"].as_u64().ok_or(invalid)?;
+            card.value = format!("Входящие   {}", veladock::mail::count(unread));
+            card.rows
+                .push(format!("Непрочитанных во входящих — {unread}"));
         }
         "YouTube" => {
             let v = json(

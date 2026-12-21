@@ -106,6 +106,7 @@ pub struct Dock {
     client: String,
     client_secret: String,
     login: Option<net::auth::Login>,
+    mail: online::Mailbox,
     context: String,
     drag: Option<String>,
     grab_x: f32,
@@ -209,6 +210,7 @@ impl Dock {
             token: String::new(),
             client: String::new(),
             client_secret: String::new(),
+            mail: Default::default(),
             login: None,
             context: String::new(),
             drag: None,
@@ -655,7 +657,7 @@ impl Dock {
             "settings" => 400.,
             "options" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
             "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
-            | "Todos" | "Notes" => 500.,
+            | "Todos" | "Notes" | "Gmail" => 500.,
             "preview" => {
                 if self.preview_apps().count() > 3 {
                     212.
@@ -678,6 +680,7 @@ impl Dock {
         self.token.clear();
         self.client.clear();
         self.client_secret.clear();
+        self.mail = Default::default();
         self.hover = None;
         self.drag = None;
         if !self.page.is_empty() {
@@ -696,6 +699,7 @@ impl Dock {
         self.token.clear();
         self.client.clear();
         self.client_secret.clear();
+        self.mail = Default::default();
         self.edit.clear();
         self.err.clear();
         if self.page != "Screenshot Capture" && self.page != "menu" {

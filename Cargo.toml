@@ -13,6 +13,7 @@ url = "2"
 chrono-tz = "0.10"
 csv = "1.3"
 httparse = "1.10"
+mailparse = "0.19"
 
 [target.'cfg(windows)'.dependencies]
 qrcodegen = "1.8"

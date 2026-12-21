@@ -3,6 +3,7 @@ pub mod agenda;
 pub mod feeds;
 pub mod launcher;
 pub mod layout;
+pub mod mail;
 pub mod motion;
 pub mod oauth;
 #[cfg(any(windows, test))]

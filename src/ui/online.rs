@@ -1,4 +1,134 @@
 use super::*;
+use veladock::mail::{Folder, Page};
+
+#[derive(Default)]
+pub(super) struct Mailbox {
+    read: bool,
+    query: String,
+    folder: Folder,
+    cursors: Vec<String>,
+    page: Option<Page>,
+    error: String,
+    pending: Option<net::Inbox>,
+}
+
+impl Mailbox {
+    fn load(&mut self) {
+        self.error.clear();
+        self.page = None;
+        self.pending = Some(net::inbox(
+            self.folder,
+            self.query.clone(),
+            self.cursors.last().cloned(),
+        ));
+    }
+
+    fn show(&mut self, u: &mut Ui) {
+        if let Some(job) = &self.pending {
+            use std::sync::mpsc::TryRecvError;
+            match job.result.try_recv() {
+                Ok(Ok(page)) => self.page = Some(page),
+                Ok(Err(e)) => self.error = e,
+                Err(TryRecvError::Disconnected) => self.error = "Нет ответа Gmail".into(),
+                Err(TryRecvError::Empty) => {
+                    u.horizontal(|u| {
+                        u.spinner();
+                        u.label("Загрузка заголовков…");
+                        if u.button("Отмена").clicked() {
+                            self.pending = None;
+                        }
+                    });
+                    u.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                }
+            }
+            self.pending = None;
+        }
+        u.horizontal_wrapped(|u| {
+            for (f, title) in [
+                (Folder::Inbox, "Входящие"),
+                (Folder::Unread, "Непрочитанные"),
+                (Folder::Starred, "Помеченные"),
+            ] {
+                if u.selectable_label(f == self.folder, title).clicked() {
+                    self.folder = f;
+                    self.cursors.clear();
+                    self.load();
+                }
+            }
+        });
+        u.horizontal(|u| {
+            let input = u.add(
+                TextEdit::singleline(&mut self.query)
+                    .char_limit(320)
+                    .desired_width((u.available_width() - 85.).max(100.))
+                    .hint_text("Поиск в Gmail"),
+            );
+            if input.changed() {
+                self.cursors.clear();
+                self.page = None;
+                self.error.clear();
+            }
+            if u.button("Найти").clicked()
+                || input.lost_focus() && u.input(|i| i.key_pressed(Key::Enter))
+            {
+                self.cursors.clear();
+                self.load();
+            }
+        });
+        if !self.error.is_empty() {
+            u.label(&self.error);
+        }
+        if let Some(page) = &self.page {
+            let mut go = false;
+            if page.items.is_empty() {
+                u.weak("Писем нет");
+            }
+            for row in &page.items {
+                u.separator();
+                u.horizontal(|u| {
+                    u.weak(&row.when);
+                    let sender = short(&row.sender, 38);
+                    if row.unread {
+                        u.strong(sender);
+                    } else {
+                        u.label(sender);
+                    }
+                });
+                let star = if row.starred { "★ " } else { "" };
+                let title = if row.title.is_empty() {
+                    "(без темы)"
+                } else {
+                    &row.title
+                };
+                if u.link(format!("{star}{}", short(title, 68)))
+                    .on_hover_text(title)
+                    .clicked()
+                {
+                    shell::open(&format!("https://mail.google.com/mail/#all/{}", row.id));
+                }
+            }
+            u.horizontal(|u| {
+                if !self.cursors.is_empty() && u.button("Назад").clicked() {
+                    self.cursors.pop();
+                    go = true;
+                }
+                if let Some(next) = &page.next
+                    && u.button("Далее").clicked()
+                {
+                    self.cursors.push(next.clone());
+                    go = true;
+                }
+            });
+            if go {
+                self.load();
+            }
+        }
+        u.weak("Список и поиск требуют доступа на чтение. Письмо откроется в Gmail в браузере.");
+        u.separator();
+    }
+}
 pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::usage::Meter]) {
     let p = ui.painter();
     let s = r.height() / 52.;
@@ -90,6 +220,9 @@ impl Dock {
                 } else {
                     &name
                 };
+                if id == "Gmail" {
+                    self.mail = Mailbox::default();
+                }
                 self.feeds.refresh(id);
                 self.err.clear();
                 self.save();
@@ -111,22 +244,39 @@ impl Dock {
             return;
         }
         let microsoft = service == veladock::oauth::OUTLOOK;
-        u.push_id(("auth",service),|u|u.collapsing(if microsoft{"Войти через Microsoft"}else{"Войти через Google"},|u|{
-            u.label(if microsoft{"Укажите ID настольного приложения с адресом возврата http://localhost/ и разрешением Calendars.Read."}
-                else if service=="Gmail"{"Приложение Google для компьютера. Запрашивается доступ к ярлыкам Gmail. VelaDock читает счётчик папки «Входящие»."}
-                else{"Укажите данные настольного приложения в Google Cloud. Запрашивается доступ для чтения."});
-            u.add(TextEdit::singleline(&mut self.client).hint_text("Client ID"));
-            if !microsoft{
-                u.add(TextEdit::singleline(&mut self.client_secret).password(true).hint_text("Client secret"));
-            }
-            u.weak("Параметры входа хранятся в диспетчере учётных данных Windows. Отключение удаляет локальные данные входа.");
-            if u.add_enabled(!self.client.trim().is_empty(),Button::new("Открыть браузер")).clicked(){
-                match net::auth::Login::start(service,self.client.trim(),self.client_secret.trim()){
-                    Ok(login)=>{self.login=Some(login);self.client_secret.clear();self.err.clear();}
-                    Err(e)=>self.err=e,
+        u.push_id(("auth", service), |u| {
+            u.collapsing(if microsoft { "Войти через Microsoft" } else { "Войти через Google" }, |u| {
+                u.label(if microsoft {
+                    "Укажите ID настольного приложения с адресом возврата http://localhost/ и разрешением Calendars.Read."
+                } else {
+                    "Укажите данные настольного приложения в Google Cloud."
+                });
+                if service == "Gmail" {
+                    u.switch(&mut self.mail.read, "Список и поиск писем");
+                    u.label(if self.mail.read {
+                        "Google разрешит чтение всей почты. VelaDock запрашивает только счётчик, ярлыки и заголовки. Поиск выполняет Gmail."
+                    } else {
+                        "Доступ к ярлыкам Gmail для счётчика входящих. Список писем недоступен."
+                    });
                 }
-            }
-        }));
+                u.add(TextEdit::singleline(&mut self.client).hint_text("Client ID"));
+                if !microsoft {
+                    u.add(TextEdit::singleline(&mut self.client_secret).password(true).hint_text("Client secret"));
+                }
+                u.weak("Подключение сохраняется в диспетчере учётных данных Windows. Кнопка «Отключить» удаляет локальные данные входа.");
+                if u.add_enabled(!self.client.trim().is_empty(), Button::new("Открыть браузер")).clicked() {
+                    let scope = if service == "Gmail" && self.mail.read { veladock::oauth::GMAIL_READ } else { service };
+                    match net::auth::Login::start(scope, self.client.trim(), self.client_secret.trim()) {
+                        Ok(login) => {
+                            self.login = Some(login);
+                            self.client_secret.clear();
+                            self.err.clear();
+                        }
+                        Err(e) => self.err = e,
+                    }
+                }
+            })
+        });
     }
     pub(super) fn fx_inline(&mut self, ui: &mut Ui, r: Rect) {
         let Some(c) = self.feeds.values.get("Currency") else {
@@ -259,6 +409,7 @@ impl Dock {
             u.text_edit_singleline(&mut self.cfg.city);
         }
         match id {
+            "Gmail" => self.mail.show(u),
             "Total Revenue" => {
                 u.label("Выберите подключённые магазины. Для каждого сервиса сохраните ключ или файл операций в его карточке.");
                 u.horizontal_wrapped(|u| {
@@ -511,6 +662,7 @@ impl Dock {
                     self.err = e.to_string();
                     return;
                 }
+                self.mail = Default::default();
                 self.token.clear();
                 self.feeds.refresh(id)
             }
@@ -526,6 +678,7 @@ impl Dock {
             if !self.token.is_empty() && self.login.as_ref().is_some_and(|l| l.service == id) {
                 self.login = None;
             }
+            self.mail = Default::default();
             self.token.clear();
             self.err.clear();
             self.save();

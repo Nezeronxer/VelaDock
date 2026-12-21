@@ -14,9 +14,11 @@ pub struct Account {
     pub refresh_token: String,
 }
 
+pub const GMAIL_READ: &str = "Gmail + поиск";
 pub fn scope(service: &str) -> Option<&'static str> {
     Some(match service {
         "Gmail" => "https://www.googleapis.com/auth/gmail.labels",
+        GMAIL_READ => "https://www.googleapis.com/auth/gmail.readonly",
         "Search Console" => "https://www.googleapis.com/auth/webmasters.readonly",
         "Google Calendar" => "https://www.googleapis.com/auth/calendar.events.readonly",
         "Outlook Calendar" => "offline_access https://graph.microsoft.com/Calendars.Read",
@@ -221,6 +223,16 @@ mod tests {
         .unwrap();
         assert!(url.as_str().contains("code_challenge_method=S256"));
         assert!(!url.as_str().contains("secret"));
+        assert!(url.as_str().contains("gmail.labels") && !url.as_str().contains("gmail.readonly"));
+        let url = login_url(
+            GMAIL_READ,
+            "client",
+            "http://127.0.0.1:12345/",
+            "example",
+            "test",
+        )
+        .unwrap();
+        assert!(url.as_str().contains("gmail.readonly") && !url.as_str().contains("gmail.labels"));
     }
     #[test]
     fn loopback_exchange() {
