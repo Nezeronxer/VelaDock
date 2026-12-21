@@ -593,7 +593,12 @@ pub fn language(h: HWND) -> String {
     unsafe {
         let lang = GetKeyboardLayout(GetWindowThreadProcessId(h, None)).0 as usize as u32 & 65535;
         let mut b = [0; 16];
-        let n = GetLocaleInfoW(lang, LOCALE_SISO639LANGNAME, Some(&mut b)).max(1) as usize;
+        let n = GetLocaleInfoW(lang, LOCALE_SISO639LANGNAME2, Some(&mut b));
+        let n = if n > 1 {
+            n
+        } else {
+            GetLocaleInfoW(lang, LOCALE_SISO639LANGNAME, Some(&mut b)).max(1)
+        } as usize;
         String::from_utf16_lossy(&b[..n - 1]).to_uppercase()
     }
 }
@@ -647,24 +652,33 @@ pub fn autorun(on: bool) -> std::io::Result<()> {
         key.delete_value("VelaDock")
     }
 }
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+pub fn light_theme() -> bool {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(PERSONALIZE)
+        .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+        .unwrap_or(1)
+        != 0
+}
 pub fn theme() -> std::io::Result<()> {
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")?;
-    let v = u32::from(key.get_value::<u32, _>("AppsUseLightTheme").unwrap_or(1) == 0);
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(PERSONALIZE)?;
+    let v = u32::from(!light_theme());
     for name in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
         key.set_value(name, &v)?;
     }
-    unsafe {
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(w!("ImmersiveColorSet").as_ptr() as _),
-            SMTO_ABORTIFHUNG,
-            100,
-            None,
-        );
-    }
+    std::thread::Builder::new()
+        .name("system-theme".into())
+        .spawn(|| unsafe {
+            let _ = SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(w!("ImmersiveColorSet").as_ptr() as _),
+                SMTO_ABORTIFHUNG,
+                100,
+                None,
+            );
+        })?;
     Ok(())
 }
 pub fn windows_build() -> u32 {

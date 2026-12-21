@@ -74,19 +74,26 @@ fn set_fonts(ctx: &egui::Context) {
             }
         }
     }
-    let mut strong = fonts.families[&egui::FontFamily::Proportional].clone();
-    let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
-        .join("Fonts")
-        .join("seguisb.ttf");
-    if let Ok(bytes) = std::fs::read(path) {
+    let folder =
+        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
+    for (name, choices) in [
+        ("semibold", &["seguisb.ttf"][..]),
+        ("icons", &["SegoeIcons.ttf", "segmdl2.ttf"][..]),
+    ] {
+        let mut chain = fonts.families[&egui::FontFamily::Proportional].clone();
+        if let Some(bytes) = choices
+            .iter()
+            .find_map(|s| std::fs::read(folder.join(s)).ok())
+        {
+            fonts
+                .font_data
+                .insert(name.into(), egui::FontData::from_owned(bytes).into());
+            chain.insert(0, name.into());
+        }
         fonts
-            .font_data
-            .insert("semibold".into(), egui::FontData::from_owned(bytes).into());
-        strong.insert(0, "semibold".into());
+            .families
+            .insert(egui::FontFamily::Name(name.into()), chain);
     }
-    fonts
-        .families
-        .insert(egui::FontFamily::Name("semibold".into()), strong);
     ctx.set_fonts(fonts);
 }
 fn viewport_id(index: usize) -> egui::ViewportId {

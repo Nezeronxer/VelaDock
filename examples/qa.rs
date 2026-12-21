@@ -210,6 +210,31 @@ mod vm {
             ],
             "launch" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
             "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
+            "controls" | "small" | "large" => &[
+                "Theme Toggle",
+                "Language",
+                "Microphone",
+                "Audio Output",
+                "Brightness",
+                "Quick Toggles",
+                "Show Desktop",
+                "Keyboard",
+                "Do Not Disturb",
+                "Notifications",
+                "Tray",
+                "Recycle Bin",
+                "CPU",
+                "RAM",
+            ],
+            "organizer" => &[
+                "Notes",
+                "Calendar",
+                "Screen Time",
+                "Storage",
+                "Top CPU",
+                "Top RAM",
+                "Pomodoro",
+            ],
             "world" => &["World Clocks", "World Time", "Clock", "Flip Clock"],
             "clocks" => &[
                 "Clock",
@@ -357,6 +382,26 @@ mod vm {
         };
         let now = Local::now();
         cfg.set_done(2, true, now.date_naive());
+        if preset == "small" {
+            cfg.size = 0;
+            cfg.theme = 1;
+        }
+        if preset == "large" {
+            cfg.size = 2;
+        }
+        if preset == "organizer" {
+            let meeting = now + chrono::Duration::minutes(26);
+            veladock::agenda::add(
+                &mut cfg.events,
+                meeting.date_naive(),
+                Some(meeting.time()),
+                "Проверка сборки",
+            );
+            cfg.days
+                .entry(now.date_naive().to_string())
+                .or_default()
+                .hours[10] = 1320;
+        }
         if matches!(preset, "multi" | "follow" | "single") {
             cfg.style.display = match preset {
                 "multi" => 1,

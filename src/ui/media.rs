@@ -13,7 +13,7 @@ fn meter(ui: &Ui, center: Pos2, side: f32, elapsed: f32, ink: Color32) {
     ui.ctx().request_repaint();
 }
 
-fn play(p: &Painter, pt: Pos2, h: f32, playing: bool, fg: Color32) {
+pub(super) fn play(p: &Painter, pt: Pos2, h: f32, playing: bool, fg: Color32) {
     if playing {
         for sign in [-1., 1.] {
             p.rect_filled(

@@ -16,6 +16,7 @@ pub struct Dock {
     popup: effects::Popup,
     pub composed: bool,
     pub animate: bool,
+    light_theme: bool,
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
     shots: Vec<String>,
@@ -113,6 +114,7 @@ impl Dock {
             popup: Default::default(),
             composed: false,
             animate: shell::animations(),
+            light_theme: shell::light_theme(),
             capture: None,
             picker: None,
             shots: vec![],
@@ -432,6 +434,9 @@ impl Dock {
         }
         self.now = now;
         self.animate = shell::animations();
+        if self.layout_has("Theme Toggle") || self.page == "widgets" {
+            self.light_theme = shell::light_theme();
+        }
         self.poll_login();
         if matches!(self.page.as_str(), "Audio Output" | "Microphone") {
             self.refresh_mixer();
@@ -1371,8 +1376,9 @@ impl Dock {
             "Do Not Disturb" => self.control(Control::Quiet),
             "Theme Toggle" => {
                 if let Err(e) = shell::theme() {
-                    self.alert(&e.to_string())
+                    self.alert(&e.to_string());
                 }
+                self.light_theme = shell::light_theme();
             }
             "Screenshot Capture" => {
                 use crate::screen::Capture;
@@ -1395,7 +1401,7 @@ impl Dock {
                 }
             }
             "Quick Toggles" => {
-                let tab = (portion * 4.).min(3.) as usize;
+                let tab = [0.3, 0.6, 0.8].partition_point(|&edge| portion >= edge);
                 if tab != self.radio_tab && self.page == id {
                     self.page.clear();
                 }
@@ -1782,13 +1788,14 @@ impl Dock {
         let p = ui.painter();
         let c = r.center();
         let h = r.height();
-        let fg = if self.cfg.theme == 3 {
+        let focus = id == "Pomodoro";
+        let fg = if self.cfg.theme == 3 && !focus {
             rgb(20, 22, 29)
         } else {
             Color32::WHITE
         };
         let sub = fg.gamma_multiply(0.72);
-        let tint = if self.cfg.theme == 3 {
+        let tint = if self.cfg.theme == 3 && !focus {
             Color32::from_black_alpha(14)
         } else {
             Color32::from_white_alpha(18)
@@ -1800,7 +1807,9 @@ impl Dock {
             _ => self.accent(),
         };
         let radius = self.cfg.style.radius.min((h / 2.) as u8);
-        if (!self.cfg.style.clean && (id != "Apps" || self.cfg.apps.cards))
+        if focus {
+            p.rect_filled(r, radius, rgb(31, 31, 34));
+        } else if (!self.cfg.style.clean && (id != "Apps" || self.cfg.apps.cards))
             || (hover && id != "Apps")
         {
             p.rect_filled(r, radius, tint);
@@ -1814,7 +1823,6 @@ impl Dock {
             );
         }
         let now = Local::now();
-        let date = now.format("%d.%m.%Y").to_string();
         let day = self.cfg.days.get(&now.format("%F").to_string());
         let m = &self.m;
         let s = h / 52.;
@@ -1837,40 +1845,12 @@ impl Dock {
             );
         };
         let symbol = |a: &str| text(ui, c, a, 19. * s, fg);
-        let ring = |v: f32, title: &str| {
-            arc(ui, c, h * 0.41, 1., sub.gamma_multiply(0.25));
-            arc(ui, c, h * 0.41, v / 100., accent);
-            text(ui, c - vec2(0., 4. * s), &format!("{v:.0}"), 14. * s, fg);
-            text(ui, c + vec2(0., 9. * s), title, 8. * s, sub);
-        };
+
         match id {
             "Apps" => self.paint_apps(&mut child, r, fg, hover),
-            "CPU" => ring(m.cpu, "CPU"),
-            "RAM" => ring(m.ram, "RAM"),
-            "Top CPU" | "Top RAM" => {
-                let v = if id == "Top CPU" {
-                    &m.top_cpu
-                } else {
-                    &m.top_ram
-                };
-                for (i, (name, n)) in v.iter().enumerate() {
-                    let y = r.top() + (10. + 16. * i as f32) * s;
-                    p.text(
-                        pos2(r.left() + 6., y),
-                        Align2::LEFT_CENTER,
-                        short(name, 13),
-                        FontId::proportional(10. * s),
-                        fg,
-                    );
-                    p.text(
-                        pos2(r.right() - 6., y),
-                        Align2::RIGHT_CENTER,
-                        format!("{n:.0}{}", if id == "Top CPU" { "%" } else { "M" }),
-                        FontId::proportional(10. * s),
-                        fg,
-                    );
-                }
-            }
+            "CPU" => tiles::meter(ui, r, false, m.cpu, fg, accent),
+            "RAM" => tiles::meter(ui, r, true, m.ram, fg, accent),
+            "Top CPU" | "Top RAM" => self.process_tile(ui, r, fg, id == "Top CPU"),
             "Device Batteries" => {
                 let pc = m.power.map(|(v, _)| ("ПК", v));
                 let levels = pc
@@ -1972,7 +1952,14 @@ impl Dock {
                 };
                 let top = c.y - h * 0.22;
                 if id == "Brightness" {
-                    text(ui, pos2(r.left() + 17. * s, top), "☀", 16. * s, sub);
+                    tiles::glyph(
+                        ui,
+                        pos2(r.left() + 17. * s, top),
+                        '\u{e706}',
+                        "☀",
+                        14. * s,
+                        sub,
+                    );
                 } else {
                     media::speaker(p, pos2(r.left() + 17. * s, top), s, sub, m.muted);
                 }
@@ -1995,25 +1982,25 @@ impl Dock {
                     sub,
                 );
                 let bar =
-                    Rect::from_center_size(c + vec2(0., h * 0.19), vec2(r.width() - 20., h * 0.25));
-                p.rect_filled(bar, 10, tint);
-                let end = bar.left() + v * bar.width();
-                p.rect_filled(
-                    Rect::from_min_max(bar.min, pos2(end, bar.bottom())),
-                    10,
-                    accent,
-                );
-                p.circle_filled(pos2(end, bar.center().y), h * 0.115, Color32::WHITE);
-            }
-            "Microphone" => symbol(&format!(
-                "{}     {}",
-                if m.mic_muted == Some(true) {
-                    "Mic ×"
+                    Rect::from_center_size(c + vec2(0., h * 0.20), vec2(r.width() - 20., h * 0.30));
+                let fill = if id == "Brightness" {
+                    fg
+                } else if m.muted {
+                    sub
                 } else {
-                    "Mic"
-                },
-                if m.muted { "×" } else { "♪" }
-            )),
+                    accent
+                };
+                let dragging = hover && ui.input(|i| i.pointer.primary_down());
+                let v = effects::tween(
+                    ui,
+                    ui.id().with(("value", id)),
+                    v,
+                    if dragging { 0. } else { 0.14 },
+                    veladock::motion::OUT,
+                );
+                tiles::level(ui, bar, v, fg.gamma_multiply(0.115), fill);
+            }
+            "Microphone" => tiles::sound(ui, r, fg, m),
             id if id.starts_with("Now Playing") => self.media_tile(ui, r, id, fg),
             "Timer" | "Stopwatch" | "Pomodoro" => {
                 let ms = self.millis();
@@ -2070,7 +2057,7 @@ impl Dock {
                     pos2(x, c.y + 8. * s),
                     Align2::LEFT_CENTER,
                     reading,
-                    FontId::proportional(size * s),
+                    strong(size * s),
                     fg,
                 );
                 let a = pos2(r.right() - 0.42 * h, c.y);
@@ -2089,14 +2076,21 @@ impl Dock {
                         fg,
                     );
                 }
-                p.circle_filled(a, 0.32 * h, accent);
-                text(
+                let held = ui.input(|i| {
+                    i.pointer.primary_down()
+                        && i.pointer
+                            .press_origin()
+                            .is_some_and(|p| p.distance(a) < 0.38 * h)
+                });
+                let scale = effects::tween(
                     ui,
-                    a,
-                    if timer.running() { "II" } else { "▶" },
-                    13. * s,
-                    Color32::WHITE,
+                    ui.id().with(("run", id)),
+                    if held { 0.92 } else { 1. },
+                    0.15,
+                    veladock::motion::PRESS,
                 );
+                p.circle_filled(a, 0.32 * h * scale, accent);
+                media::play(p, a, 10. * s * scale, timer.running(), Color32::WHITE);
             }
             "Todos" => {
                 let left = self.cfg.todos.iter().filter(|t| !t.done).count();
@@ -2159,25 +2153,16 @@ impl Dock {
                     );
                 }
             }
-            "Notes" => label(
-                "Заметки",
-                self.cfg
-                    .notebook
-                    .first()
-                    .unwrap_or(&self.cfg.notes)
-                    .lines()
-                    .next()
-                    .unwrap_or("+ Новая"),
+            "Notes" => tiles::note(
+                ui,
+                r,
+                self.cfg.notebook.first().unwrap_or(&self.cfg.notes),
+                fg,
             ),
             "Calendar" => {
                 let remote = self.feeds.values.get("Calendar").map(|c| &c.events);
-                if let Some((when, title)) =
-                    veladock::agenda::next(&self.cfg.events, remote, now.naive_local())
-                {
-                    label(&when, title)
-                } else {
-                    label(&date, "Нет событий")
-                }
+                let next = veladock::agenda::next(&self.cfg.events, remote, now.naive_local());
+                tiles::calendar(ui, r, now.date_naive(), next, fg);
             }
             "Day Timeline" => {
                 let n = day.map_or(0, |d| d.total());
@@ -2206,32 +2191,40 @@ impl Dock {
                     now.date_naive(),
                 );
             }
-            "Screen Time" => {
-                let total = day.map_or(0, |d| d.total());
-                label(
-                    "Экранное время",
-                    &format!("{} ч {} м", total / 3600, total / 60 % 60),
-                );
-                if let Some(d) = day {
-                    let a =
-                        Rect::from_min_max(pos2(r.right() - 48. * s, c.y), r.max - vec2(6., 6.));
-                    productivity::bars(ui, a, &d.hours.map(u64::from), self.accent());
-                }
-            }
+            "Screen Time" => tiles::screen_time(ui, r, day, fg, accent),
             name if GROUPS[0].1.contains(&name) => self.clock_tile(ui, r, name, fg, now),
             "Storage" => {
-                if let Some((a, b)) = self.storage {
-                    label("Свободно", &format!("{:.1} ГБ", a as f64 / 1073741824.));
-                    p.hline(
-                        r.left()..=r.left() + r.width() * (1. - a as f32 / b as f32),
-                        r.bottom() - 3.,
-                        Stroke::new(3_f32, RED),
-                    );
+                if let Some((free, total)) = self.storage {
+                    tiles::storage(ui, r, free, total, fg)
                 } else {
                     symbol("—")
                 }
             }
-            "Recycle Bin" => symbol(&self.bin.map_or("♲".into(), |(n, _)| format!("♲ {n}"))),
+            "Recycle Bin" => {
+                let count = self.bin.map_or(0, |(n, _)| n);
+                tiles::glyph(
+                    ui,
+                    c,
+                    '\u{e74d}',
+                    "♲",
+                    20. * s,
+                    if count > 0 { fg } else { sub },
+                );
+                if count > 0 {
+                    let at = c + vec2(11., -10.) * s;
+                    let badge = if count > 99 {
+                        "99+".into()
+                    } else {
+                        count.to_string()
+                    };
+                    p.rect_filled(
+                        Rect::from_center_size(at, vec2(10. + 5. * badge.len() as f32, 15.) * s),
+                        8. * s,
+                        accent,
+                    );
+                    text(ui, at, &badge, 10. * s, Color32::WHITE);
+                }
+            }
             "Recently Opened" => {
                 text(ui, pos2(r.left() + 16. * s, c.y), "↶", 20. * s, sub);
                 for (i, (path, _)) in self.cfg.recent.iter().take(4).enumerate() {
@@ -2293,11 +2286,11 @@ impl Dock {
             "Commands" => label("Команды", ">_   Запуск"),
             "Screenshot Capture" => {
                 let w = r.width() / if self.shots.is_empty() { 4. } else { 7. };
-                for (i, (glyph, tone, title)) in [
-                    ("▣", self.accent(), "Экран"),
-                    ("▤", GREEN, "Окно"),
-                    ("✛", rgb(140, 90, 247), "Зона"),
-                    ("…", sub, "Папка"),
+                for (i, (code, alt, tone, title)) in [
+                    ('\u{e7fb}', "▣", self.accent(), "Экран"),
+                    ('\u{e8f9}', "▤", GREEN, "Окно"),
+                    ('\u{e7a8}', "✛", rgb(140, 90, 247), "Зона"),
+                    ('\u{e8b7}', "…", sub, "Папка"),
                 ]
                 .iter()
                 .enumerate()
@@ -2317,7 +2310,7 @@ impl Dock {
                         0.33 * w,
                         tone.gamma_multiply(if focused { 0.30 } else { 0.13 }),
                     );
-                    text(ui, at - vec2(0., 6. * s), glyph, 17. * s, *tone);
+                    tiles::glyph(ui, at - vec2(0., 6. * s), *code, alt, 14. * s, *tone);
                     text(ui, at + vec2(0., 15. * s), title, 9. * s, fg);
                 }
                 for (i, name) in self.shots.iter().enumerate() {
@@ -2336,27 +2329,34 @@ impl Dock {
                     }
                 }
             }
-            "Tray" => symbol("⌃"),
-            "Language" => symbol(&shell::language(self.last)),
-            "Theme Toggle" => symbol("◐"),
-            "Show Desktop" => symbol("▭"),
-            "Keyboard" => symbol("⌨"),
-            "Do Not Disturb" => symbol("☾"),
-            "Notifications" => symbol("☷"),
-            "Quick Toggles" => {
-                for (i, title) in ["Wi-Fi", "BT", "◎", "✈"].iter().enumerate() {
-                    let at = pos2(r.left() + (i as f32 + 0.5) * r.width() / 4., c.y);
-                    let active = self.page == id && self.radio_tab == i;
-                    p.circle_filled(at, h * 0.33, if active { self.accent() } else { tint });
-                    text(
-                        ui,
-                        at,
-                        title,
-                        if i < 2 { 11. * s } else { 17. * s },
-                        if active { Color32::WHITE } else { fg },
-                    );
-                }
+            "Tray" => tiles::glyph(
+                ui,
+                c,
+                if self.cfg.top { '\u{e70d}' } else { '\u{e70e}' },
+                "⌃",
+                13. * s,
+                sub,
+            ),
+            "Language" => tiles::language(ui, c, &shell::language(self.last), s, fg),
+            "Theme Toggle" => tiles::theme(ui, c, self.light_theme, s, fg),
+            "Show Desktop" | "Keyboard" | "Do Not Disturb" | "Notifications" => {
+                let (icon, alt) = match id {
+                    "Show Desktop" => ('\u{e7fb}', "▭"),
+                    "Keyboard" => ('\u{e765}', "⌨"),
+                    "Do Not Disturb" => ('\u{e708}', "☾"),
+                    _ => ('\u{ea8f}', "☷"),
+                };
+                p.circle_filled(c, h * 0.37, fg.gamma_multiply(0.065));
+                tiles::glyph(ui, c, icon, alt, 17. * s, fg);
             }
+            "Quick Toggles" => tiles::controls(
+                ui,
+                r,
+                fg,
+                (self.page == id).then_some(self.radio_tab),
+                self.updating.is_some(),
+                accent,
+            ),
             "Wallpaper Gallery" => label("Обои", "Галерея"),
             _ => {
                 if let Some(data) = self.feeds.values.get(id) {
@@ -2823,6 +2823,7 @@ mod productivity;
 mod reminders;
 mod search;
 mod system;
+mod tiles;
 mod weather;
 const BLUE: Color32 = rgb(10, 132, 255);
 const GREEN: Color32 = rgb(33, 194, 102);
