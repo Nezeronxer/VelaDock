@@ -6,7 +6,7 @@ use std::{
 use veladock::Settings;
 use winit::{
     application::ApplicationHandler,
-    dpi::{PhysicalPosition, PhysicalSize},
+    dpi::PhysicalSize,
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     platform::windows::{IconExtWindows, WindowAttributesExtWindows},
@@ -363,13 +363,30 @@ impl View {
             raised[2],
         ];
         if key != self.last {
-            if key[2..4] != self.last[2..4] {
-                let _ = self
-                    .window
-                    .request_inner_size(PhysicalSize::new(width as u32, height as u32));
-            }
-            if key[..2] != self.last[..2] && visible {
-                self.window.set_outer_position(PhysicalPosition::new(x, y));
+            let resize = key[2..4] != self.last[2..4];
+            let moving = visible && key[..2] != self.last[..2];
+            if resize || moving {
+                use windows::Win32::{Graphics::Dwm::DwmFlush, UI::WindowsAndMessaging::*};
+                let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+                if !moving {
+                    flags |= SWP_NOMOVE;
+                }
+                if !resize {
+                    flags |= SWP_NOSIZE;
+                }
+                unsafe {
+                    // Start the popup resize on a compositor boundary. Move both edges together.
+                    if self.visible
+                        && self.surface.transparent()
+                        && (panel == 0) != (self.last[5] == 0)
+                    {
+                        let _ = DwmFlush();
+                    }
+                    if SetWindowPos(hwnd, None, x, y, width, height, flags).is_err() {
+                        self.last[0] = i32::MIN;
+                        return;
+                    }
+                }
             }
             if key[2..] != self.last[2..] {
                 shell::round(

@@ -267,11 +267,16 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             grow.len(),
             shrink.len()
         ));
+        let hover = Instant::now();
         unsafe {
             SetCursorPos(base.left + 137 * dpi / 96, middle)?;
         }
         let preview = || rect(h).is_ok_and(|r| r.bottom - r.top > 150 * dpi / 96);
         wait("preview after zoom", preview)?;
+        let opened = hover.elapsed().as_millis();
+        if opened < 360 {
+            return Err(format!("Preview appeared too early ({opened} ms)").into());
+        }
         sleep(Duration::from_millis(850));
         if !preview() {
             return Err("Preview closed under stationary pointer".into());
@@ -282,7 +287,9 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         wait("preview dismissed", || {
             !preview() && widths(h) == Some(width)
         })?;
-        report.push_str("  live window preview opened / stayed / closed   OK\n");
+        report.push_str(&format!(
+            "  live preview in {opened} ms / stayed / closed   OK\n"
+        ));
         flash(
             sample,
             POINT {

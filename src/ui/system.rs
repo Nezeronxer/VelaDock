@@ -190,7 +190,7 @@ pub(super) fn sensors(ui: &mut Ui, m: &Metrics, fahrenheit: &mut bool) {
         ui.label(format!("{label}    {:.1}°", degrees(*t, *fahrenheit)));
     }
     if ui.button("Диспетчер задач").clicked() {
-        shell::open("taskmgr.exe");
+        shell::shortcut(&[VK_CONTROL, VK_SHIFT, VK_ESCAPE]);
     }
 }
 pub(super) fn temperature(ui: &Ui, r: Rect, fg: Color32, m: &Metrics, fahrenheit: bool) {

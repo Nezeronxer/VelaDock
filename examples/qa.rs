@@ -44,6 +44,7 @@ fn main() {
     }
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
+        Some("--gallery-test") => vm::gallery::check(&mut report),
         Some("--msi") => vm::install(&mut report),
         Some("--talk-test") => vm::talk_test(&mut report),
         Some("--record-test") => vm::record_test(&mut report),
@@ -57,7 +58,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --gallery-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -72,7 +73,12 @@ fn main() {
         w!("VelaDock - FAIL")
     };
     unsafe {
-        MessageBoxW(None, &HSTRING::from(report), title, MB_OK | MB_TOPMOST);
+        MessageBoxW(
+            None,
+            &HSTRING::from(report),
+            title,
+            MB_OK | MB_TOPMOST | MB_SETFOREGROUND,
+        );
     }
     if result.is_err() {
         std::process::exit(1)
@@ -84,6 +90,7 @@ fn main() {
 mod vm {
     pub mod capture;
     pub mod displays;
+    pub mod gallery;
     pub mod mixer;
     pub mod motion;
     use std::{
@@ -756,8 +763,13 @@ mod vm {
             };
             SetCursorPos(pt.x, pt.y)?;
             sleep(Duration::from_millis(150));
-            if WindowFromPoint(pt) != h {
-                return Err(io::Error::other("Test target obscured"));
+            wait("test target unobscured", || {
+                WindowFromPoint(pt) == h || !IsWindow(Some(h)).as_bool()
+            })?;
+            let mut current = POINT::default();
+            GetCursorPos(&mut current)?;
+            if current.x != pt.x || current.y != pt.y || WindowFromPoint(current) != h {
+                return Err(io::Error::other("Test target moved or obscured"));
             }
             let events = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
                 r#type: INPUT_MOUSE,

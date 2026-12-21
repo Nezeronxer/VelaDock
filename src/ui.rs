@@ -46,6 +46,7 @@ pub struct Dock {
     selected_tile: Option<usize>,
     profile_selection: usize,
     confirm_remove: bool,
+    collapsed: bool,
     resizing: Option<(i32, f32)>,
     pub bounds: [i32; 4],
     pub backend: String,
@@ -190,6 +191,7 @@ impl Dock {
             selected_tile: None,
             profile_selection: 0,
             confirm_remove: false,
+            collapsed: false,
             resizing: None,
             group: 0,
             filter: String::new(),
@@ -641,6 +643,9 @@ impl Dock {
             + self.profile_width()
     }
     pub fn width_for(&self, screen: f32) -> f32 {
+        if self.collapsed && self.alarm.is_empty() {
+            return self.height().min(screen);
+        }
         let alert = if self.alarm.is_empty() { 0. } else { 215. };
         (self.cfg.style.strip_width(self.content_width(), screen) + alert).min(screen)
     }
@@ -682,6 +687,7 @@ impl Dock {
             "Wallpaper Gallery" => 1060.,
             "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
             "from" | "to" => 400.,
+            "menu" if self.context.is_empty() => 226.,
             "menu" => 310.,
             "profiles" => 320.,
             "settings" => 340.,
@@ -712,7 +718,7 @@ impl Dock {
                 {
                     316.
                 } else if self.context.is_empty() {
-                    198.
+                    if self.cfg.style.locked { 158. } else { 186. }
                 } else {
                     271.
                 };
@@ -756,6 +762,9 @@ impl Dock {
         }
     }
     fn go(&mut self, id: &str) {
+        if id != "menu" {
+            self.collapsed = false;
+        }
         self.launch.pending.clear();
         self.stop_previews();
         self.page = if self.page == id {
@@ -861,6 +870,10 @@ impl Dock {
             .show(ctx, |ui| {
                 let mut r = ui.max_rect();
                 glass.render(ui, hwnd, r, self.live_glass(), self.cfg.opacity, self.saver);
+                if self.collapsed && self.alarm.is_empty() {
+                    text(ui, r.center(), "•••", 16., ui.visuals().text_color());
+                    return;
+                }
                 let margin = 37. + self.profile_width();
                 text(
                     ui,
@@ -1030,12 +1043,22 @@ impl Dock {
                     );
                     let mut u = ui.new_child(
                         UiBuilder::new()
-                            .max_rect(panel.shrink(12.))
+                            .max_rect(panel.shrink(if self.page == "menu" { 6. } else { 12. }))
                             .layout(Layout::top_down(Align::Min)),
                     );
                     u.set_clip_rect(panel);
                     u.spacing_mut().item_spacing = vec2(8., 7.);
-                    if self.page == "widgets" {
+                    if self.page == "menu" {
+                        u.spacing_mut().item_spacing.y = 1.;
+                        ScrollArea::vertical()
+                            .id_salt(("menu", &self.context))
+                            .show(&mut u, |ui| {
+                                if !self.err.is_empty() {
+                                    ui.colored_label(RED, &self.err);
+                                }
+                                self.menu(ui);
+                            });
+                    } else if self.page == "widgets" {
                         self.gallery(&mut u)
                     } else if matches!(
                         self.page.as_str(),
@@ -1066,7 +1089,6 @@ impl Dock {
                                 "stack" => stem(&self.launch.stack),
                                 "group" => "Группа приложений",
                                 "recycle" => "Корзина",
-                                "menu" => "VelaDock",
                                 "from" => "Конвертировать из",
                                 "to" => "Конвертировать в",
                                 s => veladock::catalog::title(s),
@@ -1090,7 +1112,6 @@ impl Dock {
                                 ui.colored_label(Color32::LIGHT_RED, &self.err);
                             }
                             match page.as_str() {
-                                "menu" => self.menu(ui),
                                 "from" | "to" => self.fx_picker(ui, page == "to"),
                                 "options" => self.settings(ui),
                                 "profiles" => self.choose_profile(ui),
@@ -1130,6 +1151,34 @@ impl Dock {
             && r.contains(p)
         {
             self.anchor = Some(p.x - self.geometry[0]);
+        }
+        if self.collapsed && self.alarm.is_empty() {
+            let response = ui
+                .interact(r, Id::new("restore"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Развернуть панель");
+            response
+                .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Развернуть панель"));
+            text(
+                ui,
+                r.center(),
+                "•••",
+                16.,
+                if response.hovered() {
+                    self.accent()
+                } else {
+                    ui.visuals().text_color()
+                },
+            );
+            if response.clicked() {
+                self.collapsed = false;
+                self.dismiss();
+            }
+            if response.secondary_clicked() {
+                self.context.clear();
+                self.go("menu");
+            }
+            return;
         }
         let more = Rect::from_min_size(pos2(r.right() - 37., r.top()), vec2(31., h));
         let response = ui.interact(more, Id::new("menu"), Sense::click_and_drag());
@@ -1304,10 +1353,15 @@ impl Dock {
             {
                 let i = self.app_position(pos.x - rect.left());
                 if let Some(app) = self.launcher_window(i) {
+                    let delay = std::time::Duration::from_millis(420);
                     if let Some((h, since)) = self.hover
                         && h == app.handle
                     {
-                        if since.elapsed().as_millis() > 420 && !resp.dragged() && !resp.clicked() {
+                        let remaining = delay.saturating_sub(since.elapsed());
+                        if !remaining.is_zero() {
+                            // An intermediate zoom frame supersedes the previous repaint request.
+                            ui.ctx().request_repaint_after(remaining);
+                        } else if !resp.dragged() && !resp.clicked() {
                             self.anchor = Some(
                                 rect.left() - self.geometry[0]
                                     + 4.
@@ -1323,8 +1377,7 @@ impl Dock {
                     } else {
                         self.hover = Some((app.handle, Instant::now()));
                         self.preview_page = 0;
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(430));
+                        ui.ctx().request_repaint_after(delay);
                     }
                 } else {
                     self.hover = None;
@@ -1574,7 +1627,7 @@ impl Dock {
                 }
             }
             "CPU" | "RAM" | "System Stats" | "Top CPU" | "Top RAM" => {
-                shell::open("taskmgr.exe");
+                shell::shortcut(&[VK_CONTROL, VK_SHIFT, VK_ESCAPE]);
             }
             "Talk" if self.page != "widgets" => self.talk(false),
             "Recorder" if self.page != "widgets" => {
@@ -1663,6 +1716,40 @@ impl Dock {
     }
     fn menu(&mut self, ui: &mut Ui) {
         ui.spacing_mut().button_padding = vec2(8., 3.);
+        let item = |ui: &mut Ui, label: &str, danger: bool| {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+            let hot = resp.hovered() || resp.has_focus();
+            let fg = if hot {
+                ui.painter().rect_filled(
+                    r,
+                    8,
+                    if danger {
+                        rgb(211, 45, 51)
+                    } else {
+                        rgb(0, 116, 239)
+                    },
+                );
+                Color32::WHITE
+            } else if danger {
+                if ui.visuals().dark_mode {
+                    rgb(255, 108, 109)
+                } else {
+                    rgb(188, 28, 39)
+                }
+            } else {
+                ui.visuals().text_color()
+            };
+            tiles::line(
+                ui.painter(),
+                r.left_center() + vec2(12., 0.),
+                r.width() - 18.,
+                label,
+                FontId::proportional(13.5),
+                fg,
+            );
+            resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+        };
         let id = self.context.clone();
         if id == "Apps"
             && let Some((path, h, pinned)) = self.app_menu.clone()
@@ -1712,44 +1799,66 @@ impl Dock {
         if matches!(id.as_str(), "Screenshot Capture" | "Recent Screenshots") {
             self.shot_menu(ui);
         }
+        if item(ui, "Виджеты…", false) {
+            self.go("widgets");
+        }
+        if item(ui, "Настройки…", false) {
+            self.go("settings");
+        }
         if !id.is_empty() {
-            if ui
-                .button(format!("Открыть   {}", veladock::catalog::title(&id)))
-                .clicked()
-            {
-                self.go(&id)
+            if item(
+                ui,
+                &format!("Открыть · {}", veladock::catalog::title(&id)),
+                false,
+            ) {
+                self.go(&id);
             }
-            if ui.button("Убрать с панели").clicked() {
+            if item(ui, "Убрать с панели", false) {
                 self.cfg.layout.retain(|w| w != &id);
-                self.page.clear();
-                self.save();
+                self.dismiss();
             }
-            ui.separator();
-        }
-        if ui.button("+   Виджеты…").clicked() {
-            self.go("widgets")
-        }
-        if ui.button("⚙   Настройки…").clicked() {
-            self.go("settings")
         }
         if self.cfg.profiles.len() > 1 {
             self.profile_list(ui, false);
         }
+        ui.separator();
+        if item(
+            ui,
+            if self.collapsed {
+                "Развернуть"
+            } else {
+                "Свернуть"
+            },
+            false,
+        ) {
+            self.collapsed = !self.collapsed;
+            self.raised = [0.; 3];
+            self.lens = Default::default();
+            self.launch.bar = None;
+            self.launch.hit = None;
+            self.launch.bin = None;
+            self.dismiss();
+        }
         if !self.cfg.style.locked
-            && ui
-                .button(if self.cfg.top {
+            && item(
+                ui,
+                if self.cfg.top {
                     "Перенести вниз"
                 } else {
                     "Перенести вверх"
-                })
-                .clicked()
+                },
+                false,
+            )
         {
             self.cfg.top = !self.cfg.top;
-            self.page.clear();
-            self.save();
+            self.dismiss();
         }
-        if ui.button("Выйти из VelaDock").clicked() {
-            self.quit = true
+        if item(ui, "Диспетчер задач", false) {
+            self.dismiss();
+            shell::shortcut(&[VK_CONTROL, VK_SHIFT, VK_ESCAPE]);
+        }
+        if item(ui, "Выйти из VelaDock", true) {
+            self.quit = true;
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
