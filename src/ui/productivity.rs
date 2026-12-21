@@ -372,7 +372,12 @@ impl Dock {
                     self.cfg.todos.retain(|t| !t.0)
                 }
             }
-            "Calendar" | "7 Days" | "Date" | "Day Number" => self.calendar(ui),
+            "7 Days" => {
+                self.calendar(ui);
+                ui.separator();
+                self.online(ui, id);
+            }
+            "Calendar" | "Date" | "Day Number" => self.calendar(ui),
             "Day Timeline" | "Screen Time" => self.activity(ui, id),
             _ => {
                 ui.checkbox(&mut self.cfg.use12, "12-часовой формат");

@@ -135,7 +135,7 @@ pub fn weather(city: &str, id: &str, v: &Value) -> Option<Card> {
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        "Today" | "Clock & Weather" => {
+        "Today" | "Clock & Weather" | "7 Days" => {
             c.value = format!("{temp:.0}°");
         }
         _ => {}

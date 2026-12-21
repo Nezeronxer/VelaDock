@@ -73,6 +73,19 @@ impl Frame {
                 }
             }
         }
+        let mut strong = fonts.families[&egui::FontFamily::Proportional].clone();
+        let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
+            .join("Fonts")
+            .join("seguisb.ttf");
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("semibold".into(), egui::FontData::from_owned(bytes).into());
+            strong.insert(0, "semibold".into());
+        }
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("semibold".into()), strong);
         ctx.set_fonts(fonts);
         let input = egui_winit::State::new(
             ctx.clone(),

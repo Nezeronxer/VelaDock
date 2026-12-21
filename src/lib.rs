@@ -419,6 +419,11 @@ pub fn full_screen(bounds: [i32; 4], window: [i32; 4]) -> bool {
         && window[2] >= bounds[2]
         && window[3] >= bounds[3]
 }
+pub fn clock_digits(hour: u32, minute: u32, use12: bool) -> [usize; 4] {
+    let h = if use12 { (hour + 11) % 12 + 1 } else { hour };
+    [h / 10, h % 10, minute / 10, minute % 10].map(|n| n as usize)
+}
+pub const SEGMENTS: [u8; 10] = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
 pub fn clock(use12: bool, seconds: bool) -> &'static str {
     match (use12, seconds) {
         (true, true) => "%I:%M:%S %p",
@@ -438,6 +443,20 @@ mod tests {
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(all.len(), 109);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
+    }
+    #[test]
+    fn digits() {
+        assert_eq!(clock_digits(0, 7, true), [1, 2, 0, 7]);
+        assert_eq!(clock_digits(12, 0, true), [1, 2, 0, 0]);
+        assert_eq!(clock_digits(23, 59, false), [2, 3, 5, 9]);
+        assert_eq!(SEGMENTS.map(u8::count_ones), [6, 2, 5, 5, 4, 5, 6, 3, 7, 6]);
+        assert_eq!(
+            SEGMENTS
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            10
+        );
     }
     #[test]
     fn date_progress() {

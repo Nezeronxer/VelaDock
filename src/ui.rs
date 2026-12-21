@@ -397,9 +397,13 @@ impl Dock {
             }
             "Now Playing" | "7 Days" | "Hourly" | "Today & Forecast" => 4.2,
             "Day Timeline" => 5.2,
-            "Clock" if self.cfg.seconds || self.cfg.use12 => 2.55,
+            "Clock" if self.cfg.seconds && self.cfg.use12 => 2.8,
+            "Clock" if self.cfg.seconds || self.cfg.use12 => 2.4,
+            "Clock & Weather" => 1.2,
+            "Flip Clock" | "Date" => 2.45,
+            "World Time" => 3.2,
             "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
-            "Clock" | "Date" | "Flip Clock" | "World Time" | "Weather" | "Microphone" => 1.95,
+            "Clock" | "Weather" | "Microphone" => 1.95,
             _ => 2.8,
         };
         ratio * h
@@ -1303,9 +1307,6 @@ impl Dock {
             );
         }
         let now = Local::now();
-        let time = now
-            .format(veladock::clock(self.cfg.use12, self.cfg.seconds))
-            .to_string();
         let date = now.format("%d.%m.%Y").to_string();
         let day = self.cfg.days.get(&now.format("%F").to_string());
         let m = &self.m;
@@ -1790,88 +1791,7 @@ impl Dock {
                     productivity::bars(ui, a, &d.hours.map(u64::from), BLUE);
                 }
             }
-            "Clock" => label(&date, &time),
-            "Date" => label(&now.format("%a").to_string(), &date),
-            "Flip Clock" => {
-                for (i, v) in [now.hour(), now.minute()].iter().enumerate() {
-                    let b = Rect::from_center_size(
-                        pos2(r.left() + (0.25 + 0.5 * i as f32) * r.width(), c.y),
-                        vec2(r.width() / 2. - 5., h - 6.),
-                    );
-                    p.rect_filled(b, 8, rgb(30, 32, 36));
-                    text(ui, b.center(), &format!("{v:02}"), 25. * s, Color32::WHITE);
-                    p.hline(b.x_range(), c.y, Stroke::new(1_f32, Color32::BLACK));
-                }
-            }
-            "Segment Clock" => {
-                p.text(
-                    c,
-                    Align2::CENTER_CENTER,
-                    now.format("%H:%M:%S").to_string(),
-                    FontId::monospace(23. * s),
-                    fg,
-                );
-            }
-            "Day Number" => {
-                text(
-                    ui,
-                    c - vec2(0., 14. * s),
-                    &now.format("%a").to_string(),
-                    11. * s,
-                    RED,
-                );
-                text(
-                    ui,
-                    c + vec2(0., 6. * s),
-                    &now.day().to_string(),
-                    23. * s,
-                    fg,
-                );
-            }
-            "Analog Minimal" => analog(ui, c, h * 0.43, now.hour(), now.minute(), fg),
-            "World Time" => {
-                let (place, local) = self.zone(0);
-                label(
-                    &place,
-                    &local
-                        .format(veladock::clock(self.cfg.use12, false))
-                        .to_string(),
-                );
-            }
-            "World Clocks" => {
-                for i in 0..3 {
-                    let (_, t) = self.zone(i);
-                    analog(
-                        ui,
-                        pos2(r.left() + r.width() * (i as f32 + 0.5) / 3., c.y),
-                        h * 0.39,
-                        t.hour(),
-                        t.minute(),
-                        fg,
-                    )
-                }
-            }
-            "7 Days" => {
-                for i in 0..7 {
-                    let d = now.date_naive()
-                        + chrono::Duration::days(i - now.weekday().num_days_from_monday() as i64);
-                    let pt = pos2(r.left() + (i as f32 + 0.5) * r.width() / 7., c.y);
-                    text(
-                        ui,
-                        pt - vec2(0., 10. * s),
-                        &d.format("%a").to_string(),
-                        10. * s,
-                        sub,
-                    );
-                    text(
-                        ui,
-                        pt + vec2(0., 8. * s),
-                        &d.day().to_string(),
-                        15. * s,
-                        if d == now.date_naive() { RED } else { fg },
-                    );
-                }
-            }
+            name if GROUPS[0].1.contains(&name) => self.clock_tile(ui, r, name, fg, now),
             "Storage" => {
                 if let Some((a, b)) = self.storage {
                     label("Свободно", &format!("{:.1} ГБ", a as f64 / 1073741824.));
@@ -1989,11 +1909,7 @@ impl Dock {
                     if !data.points.is_empty() {
                         chart(ui, r.shrink(7.), &data.points, GREEN.gamma_multiply(0.55));
                     }
-                    if matches!(id, "Clock & Weather" | "Today") {
-                        label(&format!("{date}   {}", data.value), &time);
-                    } else {
-                        label(&data.title, &data.value);
-                    }
+                    label(&data.title, &data.value);
                 } else {
                     label(id, "Подключить")
                 }
@@ -2242,6 +2158,7 @@ impl Drop for Dock {
         self.save();
     }
 }
+mod clocks;
 mod files;
 mod online;
 mod productivity;
@@ -2265,6 +2182,9 @@ fn short(v: &str, n: usize) -> String {
         s.push('…');
     }
     s
+}
+fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
 }
 fn text(ui: &Ui, at: Pos2, s: &str, size: f32, color: Color32) {
     ui.painter().text(
@@ -2333,8 +2253,14 @@ fn dots(ui: &Ui, r: Rect, v: f32, n: usize, fg: Color32, sub: Color32, label: &s
 fn analog(ui: &Ui, c: Pos2, r: f32, h: u32, m: u32, color: Color32) {
     let tick = |f: f32| Vec2::angled((f - 0.25) * std::f32::consts::TAU) * r;
     for i in 0..12 {
-        ui.painter()
-            .circle_filled(c + tick(i as f32 / 12.), 1., color);
+        let t = tick(i as f32 / 12.);
+        ui.painter().line_segment(
+            [c + t * if i % 3 == 0 { 0.77 } else { 0.87 }, c + t],
+            Stroke::new(
+                if i % 3 == 0 { 1.65_f32 } else { 1_f32 },
+                color.gamma_multiply(0.8),
+            ),
+        );
     }
     for (f, l) in [
         ((h as f32 + m as f32 / 60.) / 12., 0.55),

@@ -164,7 +164,7 @@ fn enc(v: &str) -> String {
     url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
 }
 pub fn is_weather(id: &str) -> bool {
-    GROUPS[5].1.contains(&id) || matches!(id, "Today" | "Clock & Weather")
+    GROUPS[5].1.contains(&id) || matches!(id, "Today" | "Clock & Weather" | "7 Days")
 }
 pub fn needs_key(id: &str) -> bool {
     matches!(

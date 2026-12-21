@@ -164,6 +164,8 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
     let old = shell::foreground();
     shell::shortcut(&[VK_LWIN, key]);
     let mut expanded = None;
+    // A warm Action Center can acquire focus before its controls finish sliding onscreen.
+    thread::sleep(Duration::from_millis(380));
     for attempt in 0..24 {
         thread::sleep(Duration::from_millis(100));
         let h = shell::foreground();
@@ -174,7 +176,9 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
             continue;
         }
         unsafe {
-            let root = client.ElementFromHandle(h)?;
+            let Ok(root) = client.ElementFromHandle(h) else {
+                continue;
+            };
             let Ok(button) = root.FindFirst(TreeScope_Descendants, &condition) else {
                 if !modern && attempt > 3 && expanded.is_none() {
                     let id = client.CreatePropertyCondition(
@@ -200,10 +204,12 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
                 }
                 continue;
             };
-            if button.CurrentIsOffscreen()?.as_bool()
-                || !button.CurrentIsEnabled()?.as_bool()
-                || shell::foreground() != h
+            if !button.CurrentIsOffscreen().is_ok_and(|b| !b.as_bool())
+                || !button.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
             {
+                continue;
+            }
+            if shell::foreground() != h {
                 break;
             }
             let message = if let Ok(pattern) =

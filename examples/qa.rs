@@ -14,16 +14,17 @@ fn main() {
         vm::sample(&std::env::args().nth(2).unwrap_or_default()).unwrap();
         return;
     }
-    let msi = std::env::args().nth(1).as_deref() == Some("--msi");
-    if !msi && std::env::args().nth(1).as_deref() != Some("--vm-test") {
-        eprintln!("Run qa.exe --vm-test in a disposable Windows VM with Explorer running.");
-        std::process::exit(2);
-    }
     let mut report = String::new();
-    let result = if msi {
-        vm::install(&mut report)
-    } else {
-        vm::run(&mut report)
+    let result = match std::env::args().nth(1).as_deref() {
+        Some("--msi") => vm::install(&mut report),
+        Some("--vm-test") => vm::run(&mut report),
+        Some("--catalog") => vm::catalog(&mut report),
+        _ => {
+            eprintln!(
+                "Use --vm-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
+            );
+            std::process::exit(2);
+        }
     };
     if let Err(ref e) = result {
         report.push_str(&format!("\nFAIL  {e}"));
@@ -296,6 +297,104 @@ mod vm {
             .status()?;
         if !status.success() || folder.join("VelaDock").join("failure.log").exists() {
             return Err("Sample failed".into());
+        }
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    }
+    pub fn catalog(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        use veladock::{GROUPS, THEMES};
+        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+            return Err("Close the running dock first.".into());
+        }
+        let folder = env::temp_dir().join(format!("vela-catalog-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let path = folder.join("VelaDock").join("settings.json");
+        let local = folder.join("sample.json");
+        fs::write(
+            &local,
+            r#"{"title":"QA","value":"15%","points":[1,2,3,1,5,7],"rows":["Sample"]}"#,
+        )?;
+        let initial = state();
+        let area = work_area()?;
+        let all = GROUPS
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect::<Vec<_>>();
+        if all.len() != 109 {
+            return Err("Check the catalogue count.".into());
+        }
+        for binary in ["vela.exe", "vela32.exe"] {
+            let mut count = 0;
+            for (i, items) in all.chunks(3).enumerate() {
+                let mut cfg = Settings {
+                    layout: items.iter().map(|s| String::from(*s)).collect(),
+                    top: i % 2 == 0,
+                    mode: 0,
+                    theme: i % THEMES.len(),
+                    size: i % 3,
+                    track: false,
+                    ..Default::default()
+                };
+                for id in items {
+                    cfg.source
+                        .insert((*id).into(), local.to_string_lossy().into_owned());
+                }
+                cfg.save(&path)?;
+                let mut app = TestApp(
+                    Command::new(env::current_exe()?.with_file_name(binary))
+                        .env("LOCALAPPDATA", &folder)
+                        .spawn()?,
+                );
+                let pid = app.0.id();
+                wait("dock startup", || window(pid).is_some_and(visible))
+                    .map_err(|e| format!("{binary} {items:?} {e}"))?;
+                let h = window(pid).ok_or("No window")?;
+                sleep(Duration::from_millis(1250));
+                let mut rect = RECT::default();
+                unsafe {
+                    GetWindowRect(h, &mut rect)?;
+                    let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h);
+                    if dpi == 0
+                        || !visible(h)
+                        || (rect.top < GetSystemMetrics(SM_CYSCREEN) / 2) != cfg.top
+                        || (rect.bottom - rect.top - [48, 60, 74][cfg.size] * dpi as i32 / 96).abs()
+                            > 1
+                        || SendMessageTimeoutW(
+                            h,
+                            WM_NULL,
+                            WPARAM(0),
+                            LPARAM(0),
+                            SMTO_ABORTIFHUNG,
+                            3000,
+                            None,
+                        )
+                        .0 == 0
+                    {
+                        return Err(format!(
+                            "{binary} {items:?} not responsive or unexpected dimensions {rect:?}"
+                        )
+                        .into());
+                    }
+                    PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                }
+                wait("exit", || app.0.try_wait().ok().flatten().is_some())?;
+                if !app.0.wait()?.success()
+                    || path.with_file_name("failure.log").exists()
+                    || cfg.layout != Settings::load(&path)?.layout
+                {
+                    return Err(format!("{binary} {items:?} failed").into());
+                }
+                count += items.len();
+                println!("{binary}   {count}/{}   {items:?}", all.len());
+            }
+            wait("desktop restore", || {
+                state() == initial && work_area().ok() == Some(area)
+            })?;
+            report.push_str(&format!(
+                "{binary}   {count} widgets / {} layouts / {} themes / 3 sizes   OK\n",
+                all.chunks(3).len(),
+                THEMES.len()
+            ));
         }
         fs::remove_dir_all(folder)?;
         Ok(())
