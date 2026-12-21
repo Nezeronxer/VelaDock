@@ -2,6 +2,7 @@ pub mod activity;
 pub mod agenda;
 pub mod feeds;
 pub mod launcher;
+pub mod layout;
 pub mod oauth;
 #[cfg(any(windows, test))]
 pub mod opencode;
@@ -231,6 +232,9 @@ impl Day {
 #[serde(default)]
 pub struct Settings {
     pub layout: Vec<String>,
+    pub profiles: Vec<layout::Profile>,
+    pub active: usize,
+    pub style: layout::Style,
     pub top: bool,
     pub theme: usize,
     pub size: usize,
@@ -302,6 +306,9 @@ impl Default for Settings {
             ]
             .map(str::to_owned)
             .to_vec(),
+            profiles: vec![layout::Profile::default()],
+            active: 0,
+            style: Default::default(),
             top: false,
             theme: 3,
             size: 1,
@@ -416,8 +423,7 @@ impl Settings {
         for z in &mut s.zones {
             *z = (*z).clamp(-720, 840)
         }
-        let mut seen = std::collections::HashSet::new();
-        s.layout.retain(|w| known(w) && seen.insert(w.clone()));
+        s.normalize_layout();
         Ok(s)
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {

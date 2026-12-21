@@ -24,6 +24,11 @@ pub struct Dock {
     pub hwnd: HWND,
     pub taskbar: shell::Taskbar,
     pub monitors: usize,
+    pub screen_width: f32,
+    selected_tile: Option<usize>,
+    profile_selection: usize,
+    confirm_remove: bool,
+    resizing: Option<(i32, f32)>,
     pub bounds: [i32; 4],
     pub warp: bool,
     pub page: String,
@@ -136,6 +141,11 @@ impl Dock {
             timer: Timer::default(),
             pomo: Timer::default(),
             cycle: Cycle::default(),
+            screen_width: 1024.,
+            selected_tile: None,
+            profile_selection: 0,
+            confirm_remove: false,
+            resizing: None,
             group: 0,
             filter: String::new(),
             edit: String::new(),
@@ -433,13 +443,15 @@ impl Dock {
         self.alarm_until = self.now + 4;
     }
     pub fn height(&self) -> f32 {
-        [48., 60., 74.][self.cfg.size]
+        f32::from(self.cfg.height())
     }
     fn tile_width(&self, id: &str) -> f32 {
         let h = self.height();
         let ratio = match id {
             "Apps" => {
-                return (self.launchers.len() + 1) as f32 * (h - 9.) + 8.;
+                return (self.launchers.len() + usize::from(self.cfg.style.start)).max(1) as f32
+                    * (h - 9.)
+                    + 8.;
             }
             "CPU" | "RAM" | "Battery" | "Battery Dots" | "Battery Ring" | "Battery Gauge"
             | "Battery Core" | "Day Number" | "Analog Minimal" | "Now Playing Mini"
@@ -479,22 +491,37 @@ impl Dock {
         };
         ratio * h
     }
-    pub fn width(&self) -> f32 {
-        (self
-            .cfg
+    fn content_width(&self) -> f32 {
+        self.cfg
             .layout
             .iter()
-            .map(|w| self.tile_width(w) + 4.)
+            .map(|w| self.tile_width(w) + f32::from(self.cfg.style.spacing))
             .sum::<f32>()
-            + 44.)
-            .max(130.)
-            + if self.alarm.is_empty() { 0. } else { 215. }
+            + 44.
+            + self.profile_width()
+    }
+    pub fn width(&self) -> f32 {
+        let alert = if self.alarm.is_empty() { 0. } else { 215. };
+        (self
+            .cfg
+            .style
+            .strip_width(self.content_width(), self.screen_width)
+            + alert)
+            .min(self.screen_width)
+    }
+    fn accent(&self) -> Color32 {
+        let [r, g, b] = self.cfg.style.accent;
+        rgb(r, g, b)
+    }
+    fn app_position(&self, x: f32) -> usize {
+        ((x - 4.) / (self.height() - 9.)) as usize + usize::from(!self.cfg.style.start)
     }
     pub fn popup_width(&self) -> f32 {
         match self.page.as_str() {
             "widgets" => 1152.,
             "from" | "to" => 400.,
             "menu" => 310.,
+            "profiles" => 320.,
             "settings" => 650.,
             _ => 510.,
         }
@@ -503,13 +530,19 @@ impl Dock {
         match self.page.as_str() {
             "widgets" => 640.,
             "from" | "to" => 416.,
+            "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
             "menu" => {
-                if self.context == "Apps" && self.app_menu.is_some() {
+                let base = if self.context == "Apps" && self.app_menu.is_some() {
                     385.
                 } else if self.context.is_empty() {
                     198.
                 } else {
                     271.
+                };
+                if self.cfg.profiles.len() > 1 {
+                    base + 33. * self.cfg.profiles.len().div_ceil(3).min(3) as f32
+                } else {
+                    base
                 }
             }
             "settings" | "Smart Search" | "Phone" | "Talk" | "Timer" | "Pomodoro" => 505.,
@@ -565,7 +598,12 @@ impl Dock {
             self.selected = Local::now().date_naive();
             self.event_time = [(Local::now().hour() + 1) % 24, 0];
         }
+        self.confirm_remove = false;
+        if id == "profiles" {
+            self.profile_selection = self.cfg.active;
+        }
         if id == "widgets" {
+            self.selected_tile = None;
             self.filter.clear()
         }
         if self.page.is_empty() {
@@ -624,6 +662,14 @@ impl Dock {
                 Visuals::dark()
             })
         }
+        let accent = self.accent();
+        let selection = accent.gamma_multiply(if light { 0.22 } else { 0.44 });
+        if ctx.style().visuals.selection.bg_fill != selection {
+            ctx.style_mut(|s| {
+                s.visuals.selection.bg_fill = selection;
+                s.visuals.hyperlink_color = accent;
+            });
+        }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.dismiss();
             self.alarm.clear();
@@ -659,7 +705,10 @@ impl Dock {
                     ),
                     vec2(r.width(), h),
                 );
-                let bar = bar.shrink2(vec2(((r.width() - self.width()) * 0.5).max(0.), 0.));
+                let bar = Rect::from_min_size(
+                    bar.min + vec2(self.cfg.style.offset(r.width() - self.width()), 0.),
+                    vec2(self.width().min(r.width()), h),
+                );
                 let bounds = r.shrink2(vec2(((r.width() - self.popup_width()) * 0.5).max(0.), 0.));
                 let panel = if self.cfg.top {
                     Rect::from_min_max(pos2(bounds.left(), bar.bottom() + 8.), bounds.max)
@@ -669,7 +718,7 @@ impl Dock {
                 if panel.height() > 32. && !self.page.is_empty() {
                     ui.painter().rect_filled(
                         panel,
-                        16,
+                        self.cfg.style.radius,
                         if light {
                             rgb(240, 242, 248)
                         } else {
@@ -692,6 +741,7 @@ impl Dock {
                         u.horizontal(|ui| {
                             ui.heading(match page.as_str() {
                                 "settings" => "Настройки",
+                                "profiles" => "Профили",
                                 "menu" => "VelaDock",
                                 "from" => "Конвертировать из",
                                 "to" => "Конвертировать в",
@@ -712,6 +762,7 @@ impl Dock {
                                 "menu" => self.menu(ui),
                                 "from" | "to" => self.fx_picker(ui, page == "to"),
                                 "settings" => self.settings(ui),
+                                "profiles" => self.choose_profile(ui),
                                 _ => self.detail(ui, &page),
                             }
                         });
@@ -738,14 +789,14 @@ impl Dock {
     }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let h = r.height();
-        let more = Rect::from_min_size(pos2(r.right() - 37., r.top()), vec2(37., h));
+        let more = Rect::from_min_size(pos2(r.right() - 37., r.top()), vec2(31., h));
         let response = ui.interact(more, Id::new("menu"), Sense::click_and_drag());
         text(ui, more.center(), "•••", 15., ui.visuals().text_color());
         if response.clicked() || response.secondary_clicked() {
             self.context.clear();
             self.go("menu")
         }
-        if response.dragged() {
+        if response.dragged() && !self.cfg.style.locked {
             let p = shell::cursor();
             self.cfg.top = p.y < (self.bounds[1] + self.bounds[3]) / 2;
         }
@@ -753,23 +804,25 @@ impl Dock {
             self.save()
         }
         response.on_hover_text("Меню • потяните к верхнему или нижнему краю");
-        let area = Rect::from_min_max(r.min, pos2(more.left(), r.bottom()));
+        self.resize_bar(ui, r);
+        let right = self.profile_button(ui, more);
+        let area = Rect::from_min_max(r.min + vec2(5., 0.), pos2(right, r.bottom()));
         let mut sub = ui.new_child(UiBuilder::new().max_rect(area));
         sub.set_clip_rect(area);
         let ui = &mut sub;
-        let content = self.width() - if self.alarm.is_empty() { 0. } else { 215. };
+        let content = self.content_width();
         let overflow = (content - r.width()).max(0.);
         if ui.rect_contains_pointer(area) {
             self.offset -= ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x)
         }
         self.offset = self.offset.clamp(0., overflow);
-        let mut x = area.left() + 5. - self.offset + (r.width() - content).max(0.) / 2.;
+        let mut x = area.left() - self.offset + self.cfg.style.offset(r.width() - content);
         let mut dest = self.cfg.layout.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         for (index, id) in self.cfg.layout.clone().iter().enumerate() {
             let w = self.tile_width(id);
             let rect = Rect::from_min_size(pos2(x, r.top() + 4.), vec2(w, h - 8.));
-            x += w + 4.;
+            x += w + f32::from(self.cfg.style.spacing);
             if pointer.is_some_and(|p| p.x < rect.center().x) {
                 dest = dest.min(index);
             }
@@ -788,11 +841,12 @@ impl Dock {
                 self.search_field(ui, id == "Commands", Some(field));
             }
             if id == "Apps"
+                && self.cfg.style.previews
                 && (self.page.is_empty() || self.page == "preview")
                 && resp.hovered()
                 && let Some(pos) = pointer
             {
-                let i = ((pos.x - rect.left() - 4.) / (self.height() - 9.)) as usize;
+                let i = self.app_position(pos.x - rect.left());
                 if let Some(app) = self.launcher_window(i) {
                     if let Some((h, since)) = self.hover
                         && h == app.handle
@@ -816,7 +870,7 @@ impl Dock {
                 self.context = id.clone();
                 self.app_menu = if id == "Apps" {
                     resp.interact_pointer_pos().and_then(|pos| {
-                        let i = ((pos.x - rect.left() - 4.) / (self.height() - 9.)) as usize;
+                        let i = self.app_position(pos.x - rect.left());
                         let item = self.launchers.get(i.checked_sub(1)?)?;
                         Some((
                             item.path.clone(),
@@ -829,10 +883,10 @@ impl Dock {
                 };
                 self.go("menu");
             }
-            if resp.drag_started() {
+            if resp.drag_started() && (!self.cfg.style.locked || self.page == "widgets") {
                 self.drag = Some(id.clone());
             }
-            if resp.dragged() && self.page != "widgets" {
+            if resp.dragged() && self.page != "widgets" && !self.cfg.style.locked {
                 let y = shell::cursor().y;
                 if y < self.bounds[1] + 70 {
                     self.cfg.top = true
@@ -876,7 +930,8 @@ impl Dock {
                 } else {
                     rect.right()
                 };
-                ui.painter().vline(x, r.y_range(), Stroke::new(3_f32, BLUE));
+                ui.painter()
+                    .vline(x, r.y_range(), Stroke::new(3_f32, self.accent()));
             }
         }
         if let Some(id) = self.drag.clone() {
@@ -889,7 +944,7 @@ impl Dock {
                     Align2::LEFT_BOTTOM,
                     &id,
                     FontId::proportional(15.),
-                    BLUE,
+                    self.accent(),
                 );
             }
             if ui.input(|i| i.pointer.any_released()) {
@@ -938,7 +993,7 @@ impl Dock {
         let portion = (p.x - r.left()) / r.width();
         match id {
             "Apps" => {
-                let i = ((p.x - r.left() - 4.) / (self.height() - 9.)) as usize;
+                let i = self.app_position(p.x - r.left());
                 if i == 0 {
                     shell::shortcut(&[VK_LWIN])
                 } else if let Some(a) = self.launcher_window(i) {
@@ -1161,13 +1216,17 @@ impl Dock {
         if ui.button("⚙   Настройки…").clicked() {
             self.go("settings")
         }
-        if ui
-            .button(if self.cfg.top {
-                "Перенести вниз"
-            } else {
-                "Перенести вверх"
-            })
-            .clicked()
+        if self.cfg.profiles.len() > 1 {
+            self.profile_list(ui, false);
+        }
+        if !self.cfg.style.locked
+            && ui
+                .button(if self.cfg.top {
+                    "Перенести вниз"
+                } else {
+                    "Перенести вверх"
+                })
+                .clicked()
         {
             self.cfg.top = !self.cfg.top;
             self.page.clear();
@@ -1178,36 +1237,7 @@ impl Dock {
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
-        ui.strong("Оформление");
-        ui.horizontal_wrapped(|ui| {
-            for (i, t) in THEMES.iter().enumerate() {
-                ui.selectable_value(&mut self.cfg.theme, i, *t);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Размер");
-            for (i, t) in ["S", "M", "L"].into_iter().enumerate() {
-                ui.selectable_value(&mut self.cfg.size, i, t);
-            }
-        });
-        ui.add(Slider::new(&mut self.cfg.opacity, 35..=100).text("Непрозрачность стекла, %"));
-        ui.add(Slider::new(&mut self.cfg.lift, 0..=100).text("Отступ от края"));
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.cfg.top, true, "Сверху");
-            ui.selectable_value(&mut self.cfg.top, false, "Снизу");
-            ui.checkbox(&mut self.cfg.autohide, "Автоскрытие");
-            for n in 0..self.monitors {
-                ui.selectable_value(&mut self.cfg.monitor, n, format!("Экран {}", n + 1));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Панель Windows");
-            for (i, t) in ["Оставить", "Автоскрытие", "Скрыть"].iter().enumerate()
-            {
-                ui.selectable_value(&mut self.cfg.mode, i, *t);
-            }
-        });
+        self.layout_settings(ui);
         ui.checkbox(
             &mut self.cfg.track,
             "Считать экранное время на этом компьютере",
@@ -1264,11 +1294,17 @@ impl Dock {
             full.min,
             pos2(full.left() + side, full.bottom()),
         )));
-        left.add(
+        let query = left.add(
             TextEdit::singleline(&mut self.filter)
                 .hint_text("Поиск виджетов")
                 .desired_width(side - 14.),
         );
+        if query.changed() {
+            self.selected_tile = Some(0);
+        }
+        if !query.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+            query.request_focus();
+        }
         ScrollArea::vertical().id_salt("cats").show(&mut left, |u| {
             for (i, g) in std::iter::once("Все виджеты")
                 .chain(GROUPS.iter().map(|g| g.0))
@@ -1280,9 +1316,14 @@ impl Dock {
                 } else {
                     u.visuals().text_color()
                 }))
-                .fill(if selected { BLUE } else { Color32::TRANSPARENT });
+                .fill(if selected {
+                    self.accent()
+                } else {
+                    Color32::TRANSPARENT
+                });
                 if u.add_sized([side - 12., 29.], b).clicked() {
                     self.group = i;
+                    self.selected_tile = None;
                     self.filter.clear();
                 }
             }
@@ -1315,6 +1356,32 @@ impl Dock {
             .show(&mut right, |u| {
                 let cols = ((u.available_width() / 210.) as usize).clamp(1, 3);
                 let w = (u.available_width() - 12. * cols as f32) / cols as f32;
+                let editing = query.has_focus();
+                let (step, enter) = u.input_mut(|i| {
+                    let mut key = |k| i.consume_key(Modifiers::NONE, k);
+                    (
+                        if key(Key::ArrowDown) {
+                            cols as isize
+                        } else if key(Key::ArrowUp) {
+                            -(cols as isize)
+                        } else if !editing && key(Key::ArrowLeft) {
+                            -1
+                        } else if !editing && key(Key::ArrowRight) {
+                            1
+                        } else {
+                            0
+                        },
+                        key(Key::Enter),
+                    )
+                });
+                if step != 0 {
+                    self.selected_tile = Some(
+                        self.selected_tile
+                            .map_or(0, |n| n.saturating_add_signed(step)),
+                    );
+                }
+                let mut index = 0;
+                let mut selected = None;
                 for (i, (cat, names)) in GROUPS.iter().enumerate() {
                     if self.group != 0 && i + 1 != self.group {
                         continue;
@@ -1342,7 +1409,21 @@ impl Dock {
                                         vec2(self.tile_width(name).min(w - 3.), 58.),
                                     );
                                     self.paint(u, tile, name, resp.hovered(), false);
+                                    if self.selected_tile == Some(index) {
+                                        selected = Some(name);
+                                        u.painter().rect_stroke(
+                                            rect,
+                                            8,
+                                            Stroke::new(2_f32, self.accent()),
+                                            StrokeKind::Inside,
+                                        );
+                                        if step != 0 || query.changed() {
+                                            resp.scroll_to_me(None);
+                                        }
+                                    }
+                                    index += 1;
                                     if resp.clicked() {
+                                        self.selected_tile = None;
                                         self.cfg.insert(name, 0);
                                         self.offset = 0.;
                                         self.save();
@@ -1371,6 +1452,16 @@ impl Dock {
                             }
                         });
                     }
+                }
+                if index == 0 {
+                    u.label("По этому запросу виджетов нет");
+                    self.selected_tile = None;
+                } else if self.selected_tile.is_some_and(|n| n >= index) {
+                    self.selected_tile = Some(index - 1);
+                } else if enter && let Some(name) = selected {
+                    self.cfg.insert(name, 0);
+                    self.offset = 0.;
+                    self.save();
                 }
             });
     }
@@ -1418,10 +1509,12 @@ impl Dock {
             "Pomodoro" if self.cycle.resting() => GREEN,
             "Pomodoro" => RED,
             "Stopwatch" => rgb(239, 144, 19),
-            _ => BLUE,
+            _ => self.accent(),
         };
-        let radius = (h * 0.26) as u8;
-        p.rect_filled(r, radius, tint);
+        let radius = self.cfg.style.radius.min((h / 2.) as u8);
+        if !self.cfg.style.clean || hover {
+            p.rect_filled(r, radius, tint);
+        }
         if hover || matches!(id, "Pomodoro" | "Timer") {
             p.rect_stroke(
                 r,
@@ -1449,7 +1542,7 @@ impl Dock {
                 pos2(x, c.y + 8. * s),
                 Align2::LEFT_CENTER,
                 short(value, n),
-                FontId::proportional(17. * s),
+                strong(17. * s),
                 fg,
             );
         };
@@ -1464,22 +1557,24 @@ impl Dock {
             "Apps" => {
                 let step = self.height() - 9.;
                 let center = |i: usize| pos2(r.left() + 4. + (i as f32 + 0.5) * step, c.y);
-                for i in [-1., 1.] {
-                    for j in [-1., 1.] {
-                        p.rect_filled(
-                            Rect::from_center_size(
-                                center(0) + vec2(i, j) * 6.7 * s,
-                                vec2(11., 11.) * s,
-                            ),
-                            1,
-                            fg,
-                        );
+                if self.cfg.style.start {
+                    for i in [-1., 1.] {
+                        for j in [-1., 1.] {
+                            p.rect_filled(
+                                Rect::from_center_size(
+                                    center(0) + vec2(i, j) * 6.7 * s,
+                                    vec2(11., 11.) * s,
+                                ),
+                                1,
+                                fg,
+                            );
+                        }
                     }
                 }
                 for (i, item) in self.launchers.iter().enumerate() {
                     let path = item.path.as_str();
                     let app = item.windows.first().and_then(|n| self.apps.get(*n));
-                    let pt = center(i + 1);
+                    let pt = center(i + usize::from(self.cfg.style.start));
                     let rect = Rect::from_center_size(pt, Vec2::splat(31. * s));
                     if !ui.is_rect_visible(rect) {
                         continue;
@@ -1514,7 +1609,7 @@ impl Dock {
                         p.rect_filled(
                             Rect::from_center_size(pos2(pt.x, r.bottom() - 4.), vec2(width, 3.)),
                             2,
-                            BLUE,
+                            self.accent(),
                         );
                     }
                 }
@@ -1768,7 +1863,11 @@ impl Dock {
                 let left = self.cfg.todos.iter().filter(|t| !t.done).count();
                 let total = self.cfg.todos.len();
                 let a = pos2(r.left() + h * 0.46, c.y);
-                let color = if total > 0 && left == 0 { GREEN } else { BLUE };
+                let color = if total > 0 && left == 0 {
+                    GREEN
+                } else {
+                    self.accent()
+                };
                 arc(ui, a, h * 0.3, 1., sub.gamma_multiply(0.20));
                 if total != 0 {
                     arc(ui, a, h * 0.3, (total - left) as f32 / total as f32, color);
@@ -1877,7 +1976,7 @@ impl Dock {
                 if let Some(d) = day {
                     let a =
                         Rect::from_min_max(pos2(r.right() - 48. * s, c.y), r.max - vec2(6., 6.));
-                    productivity::bars(ui, a, &d.hours.map(u64::from), BLUE);
+                    productivity::bars(ui, a, &d.hours.map(u64::from), self.accent());
                 }
             }
             name if GROUPS[0].1.contains(&name) => self.clock_tile(ui, r, name, fg, now),
@@ -1942,7 +2041,7 @@ impl Dock {
                 p.circle_filled(
                     pos2(r.left() + 18. * s, c.y),
                     6. * s,
-                    if live { RED } else { BLUE },
+                    if live { RED } else { self.accent() },
                 );
                 text(
                     ui,
@@ -1956,7 +2055,7 @@ impl Dock {
             "Screenshot Capture" => {
                 let w = r.width() / if self.shots.is_empty() { 4. } else { 7. };
                 for (i, (glyph, tone, title)) in [
-                    ("▣", BLUE, "Экран"),
+                    ("▣", self.accent(), "Экран"),
                     ("▤", GREEN, "Окно"),
                     ("✛", rgb(140, 90, 247), "Зона"),
                     ("…", sub, "Папка"),
@@ -2009,7 +2108,7 @@ impl Dock {
                 for (i, title) in ["Wi-Fi", "BT", "◎", "✈"].iter().enumerate() {
                     let at = pos2(r.left() + (i as f32 + 0.5) * r.width() / 4., c.y);
                     let active = self.page == id && self.radio_tab == i;
-                    p.circle_filled(at, h * 0.33, if active { BLUE } else { tint });
+                    p.circle_filled(at, h * 0.33, if active { self.accent() } else { tint });
                     text(
                         ui,
                         at,
@@ -2494,6 +2593,7 @@ impl Drop for Dock {
 }
 mod clocks;
 mod files;
+mod layout;
 mod media;
 mod online;
 mod phone;

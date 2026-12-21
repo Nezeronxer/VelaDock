@@ -27,13 +27,15 @@ impl Dock {
                 }
             }
             Action::Resize(grow) => {
+                self.cfg.style.height = 0;
                 self.cfg.size = if grow {
                     (self.cfg.size + 1).min(2)
                 } else {
                     self.cfg.size.saturating_sub(1)
                 }
             }
-            Action::Top(top) => self.cfg.top = top,
+            Action::Top(top) if !self.cfg.style.locked => self.cfg.top = top,
+            Action::Top(_) => self.alert("Панель закреплена"),
             Action::Page(page) => self.go(page),
             Action::Theme(theme) => self.cfg.theme = theme,
             Action::Focus => {

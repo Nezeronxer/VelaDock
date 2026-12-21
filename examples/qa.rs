@@ -191,6 +191,7 @@ mod vm {
                 "Day Progress",
                 "Clock",
             ],
+            "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
             "world" => &["World Clocks", "World Time", "Clock", "Flip Clock"],
             "clocks" => &[
                 "Clock",
@@ -338,6 +339,19 @@ mod vm {
         };
         let now = Local::now();
         cfg.set_done(2, true, now.date_naive());
+        if preset == "profiles" {
+            cfg.duplicate();
+            cfg.profiles[1].name = "Работа".into();
+            cfg.layout = ["Todos", "Notes", "Pomodoro", "Clock"]
+                .map(String::from)
+                .to_vec();
+            cfg.duplicate();
+            cfg.profiles[2].name = "Время".into();
+            cfg.layout = ["Flip Clock", "World Clocks", "Timer"]
+                .map(String::from)
+                .to_vec();
+            cfg.switch(0);
+        }
         if preset == "timers" {
             for d in 1..=3 {
                 cfg.days

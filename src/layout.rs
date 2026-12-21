@@ -1,0 +1,179 @@
+use crate::{Settings, known};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Style {
+    pub align: i8,
+    pub spacing: u8,
+    pub radius: u8,
+    pub height: u16,
+    pub width: u16,
+    pub full_width: bool,
+    pub locked: bool,
+    pub float: bool,
+    pub desktop: bool,
+    pub clean: bool,
+    pub accent: [u8; 3],
+    pub previews: bool,
+    pub start: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            align: 0,
+            spacing: 4,
+            radius: 16,
+            height: 0,
+            width: 0,
+            full_width: false,
+            locked: false,
+            float: false,
+            desktop: false,
+            clean: false,
+            accent: [10, 132, 255],
+            previews: true,
+            start: true,
+        }
+    }
+}
+
+impl Style {
+    pub fn offset(&self, extra: f32) -> f32 {
+        extra.max(0.) * (1. + f32::from(self.align)) / 2.
+    }
+    pub fn strip_width(&self, natural: f32, screen: f32) -> f32 {
+        if self.full_width {
+            return screen;
+        }
+        let limit = if self.width == 0 {
+            screen
+        } else {
+            f32::from(self.width).min(screen)
+        };
+        natural.max(130.).min(limit)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Profile {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout: Vec<String>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "Основной".into(),
+            layout: vec![],
+        }
+    }
+}
+
+impl Settings {
+    pub fn height(&self) -> u16 {
+        if self.style.height == 0 {
+            [48, 60, 74][self.size]
+        } else {
+            self.style.height
+        }
+    }
+    fn restore_layout(widgets: &mut Vec<String>) {
+        let mut seen = HashSet::new();
+        widgets.retain(|w| known(w) && seen.insert(w.clone()));
+    }
+    pub(crate) fn normalize_layout(&mut self) {
+        self.style.align = self.style.align.clamp(-1, 1);
+        self.style.spacing = self.style.spacing.min(24);
+        self.style.radius = self.style.radius.min(50);
+        if self.style.width > 0 {
+            self.style.width = self.style.width.max(130);
+        }
+        if self.style.height > 0 {
+            self.style.height = self.style.height.clamp(40, 112);
+        }
+        Self::restore_layout(&mut self.layout);
+        if self.profiles.is_empty() {
+            self.profiles.push(Profile::default());
+        }
+        self.active = self.active.min(self.profiles.len() - 1);
+        for p in &mut self.profiles {
+            Self::restore_layout(&mut p.layout);
+        }
+    }
+    // The active profile lives in layout to preserve existing settings files.
+    pub fn switch(&mut self, index: usize) {
+        if index != self.active && index < self.profiles.len() {
+            self.profiles[self.active].layout = std::mem::take(&mut self.layout);
+            self.layout = std::mem::take(&mut self.profiles[index].layout);
+            self.active = index;
+        }
+    }
+    pub fn duplicate(&mut self) {
+        let index = self.profiles.len();
+        self.profiles.push(Profile {
+            name: format!("Профиль {}", index + 1),
+            layout: self.layout.clone(),
+        });
+        self.switch(index);
+    }
+    pub fn remove_active(&mut self) {
+        if self.profiles.len() > 1 {
+            let index = self.active;
+            self.switch(if index == 0 { 1 } else { index - 1 });
+            self.profiles.remove(index);
+            self.active = index.saturating_sub(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profiles_preserve_widgets_order_and_shared_data() {
+        let mut s = Settings {
+            layout: vec!["Clock".into()],
+            notes: "Общая".into(),
+            ..Default::default()
+        };
+        s.duplicate();
+        s.insert("Timer", 0);
+        let mut s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        s.normalize_layout();
+        s.switch(0);
+        assert_eq!(s.layout, ["Clock"]);
+        s.switch(1);
+        assert_eq!(s.layout, ["Timer", "Clock"]);
+        s.switch(99);
+        s.remove_active();
+        assert_eq!(s.layout, ["Clock"]);
+        s.duplicate();
+        s.layout.clear();
+        s.switch(0);
+        s.remove_active();
+        s.remove_active();
+        assert!(s.layout.is_empty());
+        assert_eq!(s.notes, "Общая");
+        assert_eq!((s.profiles.len(), s.active), (1, 0));
+    }
+    #[test]
+    fn strip_clamps_width_and_alignment() {
+        let mut s = Settings::default();
+        assert_eq!(s.style.offset(33.), 16.5);
+        s.style.align = 9;
+        s.style.width = 1;
+        s.style.height = u16::MAX;
+        s.profiles.clear();
+        s.normalize_layout();
+        assert_eq!(s.height(), 112);
+        assert_eq!(s.style.strip_width(700., 480.), 130.);
+        assert_eq!(s.style.offset(150.), 150.);
+        s.style.full_width = true;
+        assert_eq!(s.style.strip_width(700., 480.), 480.);
+        assert_eq!(s.profiles.len(), 1);
+    }
+}

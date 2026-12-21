@@ -21,7 +21,7 @@ struct Frame {
     ctx: egui::Context,
     dock: Dock,
     bounds: [i32; 4],
-    last: [i32; 8],
+    last: [i32; 11],
     visible: bool,
     next: Instant,
     repaint: Instant,
@@ -109,7 +109,7 @@ impl Frame {
             ctx,
             dock: Dock::new(cfg, hwnd),
             bounds: [0; 4],
-            last: [-1; 8],
+            last: [-1; 11],
             visible: false,
             next: Instant::now(),
             repaint: Instant::now(),
@@ -137,17 +137,23 @@ impl Frame {
         self.dock.bounds = self.bounds;
         let dock = &self.dock;
         let popup = !dock.page.is_empty();
+        self.dock.screen_width = (sw as f32 / scale).max(1.);
+        let dock = &self.dock;
         let width = ((dock
             .width()
             .max(if popup { dock.popup_width() } else { 0. })
             * scale)
             .ceil() as i32)
-            .min(sw - 8);
+            .min(if dock.cfg.style.full_width {
+                sw
+            } else {
+                sw - 8
+            });
         let height = (((dock.height() + if popup { dock.popup_height() + 8. } else { 0. }) * scale)
             .ceil() as i32)
             .min(sh - 120)
-            .max(48);
-        let x = p.x + (sw - width) / 2;
+            .max(32);
+        let x = p.x + dock.cfg.style.offset((sw - width) as f32) as i32;
         let lift = (dock.cfg.lift as f32 * scale) as i32;
         let y = if dock.cfg.top {
             p.y + lift
@@ -172,7 +178,7 @@ impl Frame {
             0
         };
         let bar = (dock.height() * scale).round() as i32 * if dock.cfg.top { 1 } else { -1 };
-        let edge = if dock.cfg.autohide {
+        let edge = if dock.cfg.autohide || dock.cfg.style.float {
             0
         } else {
             bar + bar.signum() * (lift + 3)
@@ -184,7 +190,26 @@ impl Frame {
             (x, y, width, height, alpha, panel, bar)
         };
         let strip = ((dock.width() * scale).ceil() as i32).min(width);
-        let key = [x, y, width, height, alpha as i32, panel, bar, strip];
+        let start = dock.cfg.style.offset((width - strip) as f32).round() as i32;
+        let gap = (8. * scale).round() as i32;
+        let radius = if dock.picker.is_some() {
+            0
+        } else {
+            (2. * f32::from(dock.cfg.style.radius) * scale).round() as i32
+        };
+        let key = [
+            x,
+            y,
+            width,
+            height,
+            alpha as i32,
+            panel,
+            bar,
+            strip,
+            start,
+            gap,
+            radius,
+        ];
         if key != self.last {
             let _ = self
                 .window
@@ -194,13 +219,9 @@ impl Frame {
                 dock.hwnd,
                 width,
                 height,
-                if dock.picker.is_some() {
-                    0
-                } else {
-                    (32. * scale) as _
-                },
+                radius,
                 alpha,
-                (panel, strip),
+                (panel, strip, start, gap),
                 bar,
             );
             self.last = key;
@@ -220,6 +241,7 @@ impl Frame {
             || (!shell::fullscreen(self.bounds)
                 && (!dock.cfg.autohide
                     || near
+                    || shell::desktop_foreground(dock.cfg.style.desktop)
                     || dock.recording.is_some()
                     || !dock.alarm.is_empty()));
         if visible != self.visible {
@@ -273,6 +295,10 @@ impl ApplicationHandler for Runner {
         let response = f.input.on_window_event(&f.window, &event);
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Moved(p) if p.x != f.last[0] || p.y != f.last[1] => {
+                f.last[0] = i32::MIN;
+                f.next = Instant::now();
+            }
             // egui-winit marks RedrawRequested itself as repaintable. Rendering schedules its own deadline.
             WindowEvent::RedrawRequested => return f.render(el),
             WindowEvent::DroppedFile(path) => f.dock.pin(path.to_string_lossy().into_owned()),

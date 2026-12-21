@@ -143,6 +143,23 @@ pub fn active() -> bool {
             && (GetTickCount64() as u32).wrapping_sub(info.dwTime) < 60000
     }
 }
+pub fn desktop_foreground(show_desktop: bool) -> bool {
+    let h = foreground();
+    if h.is_invalid() {
+        return false;
+    }
+    let name = class(h);
+    matches!(
+        name.as_str(),
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "DV2ControlHost"
+    ) || (show_desktop && matches!(name.as_str(), "Progman" | "WorkerW"))
+        || (matches!(
+            name.as_str(),
+            "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+        ) && exe(h)
+            .to_ascii_lowercase()
+            .ends_with("\\startmenuexperiencehost.exe"))
+}
 pub fn fullscreen(b: [i32; 4]) -> bool {
     let h = foreground();
     if h.is_invalid()
@@ -171,20 +188,18 @@ pub fn round(
     height: i32,
     r: i32,
     alpha: u8,
-    (panel, strip): (i32, i32),
+    (panel, strip, start, gap): (i32, i32, i32, i32),
     bar: i32,
 ) {
     unsafe {
         let region = if panel > 0 {
             let edge = bar.abs();
-            let gap = r / 4;
             let left = (width - panel) / 2;
             let (first, last, top, bottom) = if bar > 0 {
                 (0, edge, edge + gap, height)
             } else {
                 (height - edge, height, 0, height - edge - gap)
             };
-            let start = (width - strip) / 2;
             let region = CreateRoundRectRgn(start, first, start + strip + 1, last + 1, r, r);
             let dialog = CreateRoundRectRgn(left, top, left + panel + 1, bottom + 1, r, r);
             CombineRgn(Some(region), Some(region), Some(dialog), RGN_OR);
