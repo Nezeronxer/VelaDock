@@ -96,7 +96,8 @@ pub struct Dock {
     phone: phone::Phone,
     programs: Vec<String>,
     pub feeds: net::Feeds,
-    system_action: Option<(Control, Receiver<String>)>,
+    system_action: Option<(Control, Receiver<controls::Output>)>,
+    tray_state: tray::Tray,
     radio_tab: usize,
     switches: switches::Switches,
     pub saver: bool,
@@ -203,6 +204,7 @@ impl Dock {
             programs: vec![],
             feeds: net::Feeds::default(),
             system_action: None,
+            tray_state: Default::default(),
             radio_tab: 0,
             switches: Default::default(),
             saver: shell::saver(),
@@ -409,7 +411,12 @@ impl Dock {
         }
         if let Some((_, rx)) = &self.system_action {
             match rx.try_recv() {
-                Ok(message) => {
+                Ok(controls::Output::Icons(icons)) => {
+                    self.system_action = None;
+                    self.tray_state.set(icons, &mut self.cfg.tray);
+                    self.go("Tray");
+                }
+                Ok(controls::Output::Message(message)) => {
                     self.system_action = None;
                     if !message.is_empty() {
                         self.alarm = message;
@@ -551,8 +558,10 @@ impl Dock {
             }
             "CPU" | "RAM" | "Battery" | "Battery Dots" | "Battery Ring" | "Battery Gauge"
             | "Battery Core" | "Day Number" | "Analog Minimal" | "Now Playing Mini"
-            | "Recycle Bin" | "Language" | "Tray" | "Keyboard" | "Notifications"
-            | "Show Desktop" | "Theme Toggle" | "Do Not Disturb" | "Wallpaper Gallery" => 1.,
+            | "Recycle Bin" | "Language" | "Keyboard" | "Notifications" | "Show Desktop"
+            | "Theme Toggle" | "Do Not Disturb" | "Wallpaper Gallery" => 1.,
+            "Tray" if !self.cfg.tray.is_empty() => 0.62 * (self.cfg.tray.len() + 1) as f32,
+            "Tray" => 1.,
             "Screenshot Capture" => 2.55 + 0.78 * self.shots.len() as f32,
             "Now Playing" | "7 Days" => 4.2,
             "Now Playing Bar" => 3.7,
@@ -649,7 +658,9 @@ impl Dock {
             "menu" => {
                 let base = if self.context == "Apps" && self.app_menu.is_some() {
                     (446. + 28. * self.launch.docs.len() as f32).min(568.)
-                } else if self.context == "Screenshot Capture" && self.shot.path.is_some() {
+                } else if self.context == "Tray"
+                    || self.context == "Screenshot Capture" && self.shot.path.is_some()
+                {
                     316.
                 } else if self.context.is_empty() {
                     198.
@@ -984,6 +995,7 @@ impl Dock {
                         u.horizontal(|ui| {
                             ui.heading(match page.as_str() {
                                 "options" => "Все настройки",
+                                "Tray" => "Значки трея",
                                 "profiles" => "Профили",
                                 "Wallpaper Gallery" => "Обои",
                                 "Quick Toggles" => "Быстрые переключатели",
@@ -1252,6 +1264,13 @@ impl Dock {
                 self.hover = None;
             }
             if resp.secondary_clicked() {
+                if id == "Tray"
+                    && self.page != "widgets"
+                    && let Some(p) = resp.interact_pointer_pos()
+                    && self.hit_tray((p.x - rect.left()) / rect.width(), true)
+                {
+                    return;
+                }
                 self.context = id.clone();
                 self.app_menu = None;
                 self.shot = Default::default();
@@ -1397,6 +1416,9 @@ impl Dock {
     }
 
     fn control(&mut self, what: Control) {
+        self.dispatch(what, Default::default());
+    }
+    fn dispatch(&mut self, what: Control, tray: controls::tray::Request) {
         if self.system_action.is_none() {
             self.dismiss();
             if matches!(what, Control::Tray)
@@ -1405,7 +1427,7 @@ impl Dock {
                 self.err = e.to_string();
                 return;
             }
-            self.system_action = Some((what, controls::activate(what, self.hwnd)));
+            self.system_action = Some((what, controls::activate(what, self.hwnd, tray)));
         }
     }
     fn click(&mut self, id: &str, r: Rect, p: Pos2) {
@@ -1495,7 +1517,11 @@ impl Dock {
                     self.go(id)
                 }
             }
-            "Tray" => self.control(Control::Tray),
+            "Tray" => {
+                if !self.hit_tray(portion, false) {
+                    self.control(Control::Tray);
+                }
+            }
             "Notifications" => shell::shortcut(&[
                 VK_LWIN,
                 if shell::windows_build() >= 22000 {
@@ -1607,6 +1633,11 @@ impl Dock {
                 self.page.clear();
             }
             ui.separator();
+        }
+        if id == "Tray" && ui.button("Выбрать значки для панели…").clicked()
+        {
+            self.dispatch(Control::Tray, controls::tray::Request::Choose);
+            return;
         }
         if id == "Screenshot Capture" {
             self.shot_menu(ui);
@@ -2464,14 +2495,7 @@ impl Dock {
                     }
                 }
             }
-            "Tray" => tiles::glyph(
-                ui,
-                c,
-                if self.cfg.top { '\u{e70d}' } else { '\u{e70e}' },
-                "⌃",
-                13. * s,
-                sub,
-            ),
+            "Tray" => self.tray_tile(ui, r, sub),
             "Language" => tiles::language(ui, c, &shell::language(self.last), s, fg),
             "Theme Toggle" => tiles::theme(ui, c, self.light_theme, s, fg),
             "Show Desktop" | "Keyboard" | "Do Not Disturb" | "Notifications" => {
@@ -2820,7 +2844,8 @@ impl Dock {
                 });
             }
             "Temperature" => system::sensors(ui, &self.m, &mut self.cfg.fahrenheit),
-            "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Language" | "Tray" | "Theme Toggle"
+            "Tray" => self.tray_options(ui),
+            "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Language" | "Theme Toggle"
             | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop" => {
                 if ui.button("Выполнить").clicked() {
                     self.page.clear();
@@ -2857,6 +2882,7 @@ mod shots;
 mod switches;
 mod system;
 mod tiles;
+mod tray;
 mod wallpaper;
 mod weather;
 const BLUE: Color32 = rgb(10, 132, 255);

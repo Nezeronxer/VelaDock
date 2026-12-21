@@ -8,7 +8,7 @@ use windows::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
-fn pixels([x, y, right, bottom]: [i32; 4]) -> Option<image::RgbaImage> {
+pub(crate) fn pixels([x, y, right, bottom]: [i32; 4]) -> Option<image::RgbaImage> {
     let (w, h) = (right - x, bottom - y);
     if w < 1 || h < 1 || i64::from(w) * i64::from(h) > 40_000_000 {
         return None;

@@ -1,4 +1,9 @@
 use crate::shell;
+pub mod tray;
+pub enum Output {
+    Message(String),
+    Icons(Vec<veladock::tray::Pin>),
+}
 use std::{
     sync::mpsc::{self, Receiver},
     thread,
@@ -20,7 +25,12 @@ pub enum Control {
     Saver,
 }
 
-fn tray(client: &IUIAutomation, dock: isize, anchor: POINT) -> Result<()> {
+fn tray(
+    client: &IUIAutomation,
+    dock: isize,
+    anchor: POINT,
+    task: &tray::Request,
+) -> Result<Output> {
     unsafe {
         let bar = FindWindowW(w!("Shell_TrayWnd"), None)?;
         let cls = if shell::windows_build() >= 22000 {
@@ -35,8 +45,14 @@ fn tray(client: &IUIAutomation, dock: isize, anchor: POINT) -> Result<()> {
         };
         let _ = SetForegroundWindow(bar);
         thread::sleep(Duration::from_millis(350));
-        if popup().is_none() {
-            show_icons(client)?;
+        if popup().is_none()
+            && let Err(e) = show_icons(client)
+        {
+            return if matches!(task, tray::Request::Native) {
+                Err(e)
+            } else {
+                tray::inspect(client, bar, None, task)
+            };
         }
         for _ in 0..16 {
             thread::sleep(Duration::from_millis(75));
@@ -78,9 +94,30 @@ fn tray(client: &IUIAutomation, dock: isize, anchor: POINT) -> Result<()> {
                     )?;
                 }
                 let _ = SetForegroundWindow(h);
+                let mut result = Output::Message(String::new());
+                if !matches!(task, tray::Request::Native) {
+                    thread::sleep(Duration::from_millis(225));
+                    if popup() != Some(h) {
+                        return Err(Error::from(E_FAIL));
+                    }
+                    let inspected = tray::inspect(client, bar, Some(h), task);
+                    if !matches!(task, tray::Request::Click(_, true))
+                        || !matches!(&inspected, Ok(Output::Message(s)) if s.is_empty())
+                    {
+                        thread::sleep(Duration::from_millis(90));
+                        if popup() == Some(h) && shell::foreground() == h {
+                            shell::shortcut(&[VK_ESCAPE]);
+                        }
+                        if matches!(task, tray::Request::Choose) {
+                            let _ = SetForegroundWindow(HWND(dock as _));
+                        }
+                        return inspected;
+                    }
+                    result = inspected?;
+                }
                 for _ in 0..4800 {
                     if !IsWindowVisible(h).as_bool() {
-                        return Ok(());
+                        return Ok(result);
                     }
                     let down = |k: VIRTUAL_KEY| GetAsyncKeyState(i32::from(k.0)) < 0;
                     let mut bounds = RECT::default();
@@ -99,10 +136,14 @@ fn tray(client: &IUIAutomation, dock: isize, anchor: POINT) -> Result<()> {
                 if IsWindowVisible(h).as_bool() {
                     let _ = show_icons(client);
                 }
-                return Ok(());
+                return Ok(result);
             }
         }
-        Err(Error::from(E_FAIL))
+        if matches!(task, tray::Request::Native) {
+            Err(Error::from(E_FAIL))
+        } else {
+            tray::inspect(client, bar, None, task)
+        }
     }
 }
 fn show_icons(client: &IUIAutomation) -> Result<()> {
@@ -275,7 +316,7 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
     }
     Err(Error::from(E_FAIL))
 }
-pub fn activate(action: Control, dock: HWND) -> Receiver<String> {
+pub fn activate(action: Control, dock: HWND, task: tray::Request) -> Receiver<Output> {
     let dock = dock.0 as isize;
     let anchor = shell::cursor();
     let (tx, rx) = mpsc::channel();
@@ -286,12 +327,15 @@ pub fn activate(action: Control, dock: HWND) -> Receiver<String> {
         let result =
             CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
                 .and_then(|client| match action {
-                    Control::Tray => tray(&client, dock, anchor).map(|_| String::new()),
-                    _ => toggle(&client, action),
+                    Control::Tray => tray(&client, dock, anchor, &task),
+                    _ => toggle(&client, action).map(Output::Message),
                 });
         CoUninitialize();
         let message = result.unwrap_or_else(|_| {
             match action {
+                Control::Tray if !matches!(task, tray::Request::Native) => {
+                    return Output::Message("Откройте меню трея вручную".into());
+                }
                 Control::Tray => shell::shortcut(&[VK_LWIN, VK_B]),
                 Control::Saver => {
                     shell::open("ms-settings:powersleep");
@@ -307,7 +351,7 @@ pub fn activate(action: Control, dock: HWND) -> Receiver<String> {
                     });
                 }
             }
-            String::new()
+            Output::Message(String::new())
         });
         let _ = tx.send(message);
     });

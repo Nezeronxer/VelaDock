@@ -14,6 +14,7 @@ pub mod revenue;
 pub mod search;
 pub mod storage;
 pub mod timer;
+pub mod tray;
 pub mod usage;
 pub mod wallpaper;
 pub mod wave;
@@ -288,6 +289,7 @@ pub struct Settings {
     pub long_rest: u64,
     pub apps: launcher::Options,
     pub pins: Vec<String>,
+    pub tray: Vec<tray::Pin>,
     pub hidden_pins: Vec<String>,
     pub recent: Vec<(String, i64)>,
     pub commands: BTreeMap<String, String>,
@@ -365,6 +367,7 @@ impl Default for Settings {
             long_rest: 15,
             apps: Default::default(),
             pins: vec![],
+            tray: vec![],
             hidden_pins: vec![],
             recent: vec![],
             commands: BTreeMap::new(),
@@ -451,6 +454,7 @@ impl Settings {
             *z = (*z).clamp(-720, 840)
         }
         s.normalize_layout();
+        tray::clean(&mut s.tray);
         s.apps.icon_size = s.apps.icon_size.min(2);
         s.apps.speed = s.apps.speed.min(2);
         s.apps.keys = s.apps.keys.min(2);
