@@ -206,7 +206,274 @@ pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::
 const FX_CODES: [&str; 12] = [
     "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "TRY", "RUB", "AED", "PLN", "KZT", "UZS",
 ];
+pub(super) fn quote_tile(u: &Ui, r: Rect, id: &str, quote: &veladock::feeds::Card, fg: Color32) {
+    let p = u.painter();
+    let s = r.height() / 52.;
+    let y = r.center().y;
+    let mut parts = quote.title.split_whitespace();
+    let ticker = parts.next().unwrap_or("");
+    let change = parts.next().unwrap_or("");
+    let tone = if change.starts_with('-') { RED } else { GREEN };
+    let soft = fg.gamma_multiply(0.63);
+    let x = r.left() + 11. * s;
+    if id == "Metric" {
+        let icon = pos2(r.left() + 26. * s, y);
+        p.rect_filled(
+            Rect::from_center_size(icon, Vec2::splat(35. * s)),
+            9. * s,
+            rgb(20, 21, 24),
+        );
+        let symbol = if ticker.starts_with("BTC") || ticker.starts_with("XBT") {
+            "₿".to_owned()
+        } else {
+            ticker.chars().take(3).collect()
+        };
+        text(
+            u,
+            icon,
+            &symbol,
+            if symbol == "₿" { 22. * s } else { 12. * s },
+            Color32::WHITE,
+        );
+        let x = x + 40. * s;
+        let end = r.right() - 7. * s;
+        let tag = p.text(
+            pos2(end, y - 11. * s),
+            Align2::RIGHT_CENTER,
+            change,
+            strong(10. * s),
+            tone,
+        );
+        tiles::line(
+            p,
+            pos2(x, y - 11. * s),
+            tag.left() - x - 3. * s,
+            ticker,
+            strong(10. * s),
+            soft,
+        );
+        tiles::line(
+            p,
+            pos2(x, y + 8. * s),
+            end - x,
+            &quote.value,
+            strong(17. * s),
+            fg,
+        );
+    } else {
+        let title = p.text(
+            pos2(x, y - 15. * s),
+            Align2::LEFT_CENTER,
+            short(ticker, 10),
+            strong(11. * s),
+            fg,
+        );
+        if let Some(name) = quote.rows.first() {
+            tiles::line(
+                p,
+                pos2(title.right() + 6. * s, y - 15. * s),
+                r.right() - title.right() - 13. * s,
+                name,
+                FontId::proportional(10. * s),
+                soft,
+            );
+        }
+        tiles::line(
+            p,
+            pos2(x, y),
+            r.width() - 16. * s,
+            &quote.value,
+            strong(19. * s),
+            fg,
+        );
+        p.text(
+            pos2(x, y + 16. * s),
+            Align2::LEFT_CENTER,
+            change,
+            strong(10.5 * s),
+            tone,
+        );
+    }
+}
+
 impl Dock {
+    pub(super) fn stocks(&mut self, u: &mut Ui, id: &str) {
+        use veladock::markets;
+        let single = id != "Stock Watchlist";
+        let (field, title) = match id {
+            "Stock" => (&mut self.cfg.stock, "Котировка"),
+            "Stock Chart" => (&mut self.cfg.ticker, "График акции"),
+            _ => (&mut self.cfg.tickers, "Список акций"),
+        };
+        let picked = markets::symbols(field);
+        let mut selection = None;
+        let mut clear = false;
+        let mut close = false;
+        let fg = u.visuals().text_color();
+        let dim = fg.gamma_multiply(0.63);
+        let src = self.cfg.source.entry(id.to_owned()).or_default();
+        u.horizontal(|u| {
+            u.label(RichText::new(title).font(strong(16.)));
+            if !single {
+                u.weak(format!("{}/5", picked.len()));
+            }
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                close = tiles::close(u);
+                if !picked.is_empty() || !src.is_empty() {
+                    clear = u.add(Button::new("Отключить").frame(false)).clicked();
+                }
+            });
+        });
+        if close {
+            self.dismiss();
+            return;
+        }
+        let query = tiles::query(u, &mut self.edit, "Компания или тикер");
+        let options = markets::choices(&self.edit, &picked);
+        if query.lost_focus() && u.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some((s, _)) = options.first() {
+                selection = Some(s.to_string());
+            }
+            query.request_focus();
+        }
+        let quote = self.feeds.values.get(id);
+        let available = (u.available_height() - 41.).max(36.);
+        ScrollArea::vertical()
+            .id_salt((id, &self.edit))
+            .max_height(available)
+            .auto_shrink([false, false])
+            .show(u, |u| {
+                u.spacing_mut().item_spacing.y = 2.;
+                if options.is_empty() {
+                    u.weak("Проверьте название или тикер");
+                }
+                for (symbol, company) in options {
+                    let on = picked.iter().any(|s| symbol.eq_ignore_ascii_case(s));
+                    let enabled = single || on || picked.len() < 5;
+                    let name = symbol.to_ascii_uppercase();
+                    let (r, resp) = u.allocate_exact_size(
+                        vec2(u.available_width() - 4., 32.),
+                        if enabled {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    if !u.is_rect_visible(r) {
+                        continue;
+                    }
+                    let resp = if enabled {
+                        resp.on_hover_cursor(CursorIcon::PointingHand)
+                    } else {
+                        resp
+                    };
+                    resp.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            enabled,
+                            on,
+                            format!("{name} {company}"),
+                        )
+                    });
+                    if resp.clicked() {
+                        selection = Some(name.clone());
+                    }
+                    let p = u.painter();
+                    if enabled && (on || resp.hovered() || resp.has_focus()) {
+                        p.rect_filled(r, 8, BLUE.gamma_multiply(if on { 0.15 } else { 0.09 }));
+                    }
+                    let left = r.left_center();
+                    if on {
+                        tiles::glyph(u, left + vec2(13., 0.), '\u{e73e}', "✓", 12., BLUE);
+                    }
+                    let label = p.text(
+                        left + vec2(26., 0.),
+                        Align2::LEFT_CENTER,
+                        &name,
+                        strong(13.),
+                        if enabled { fg } else { dim },
+                    );
+                    let mut end = r.right() - 9.;
+                    if on && let Some(card) = quote {
+                        let value = if single {
+                            Some((
+                                card.value.as_str(),
+                                card.title.split_whitespace().nth(1).unwrap_or(""),
+                            ))
+                        } else {
+                            card.stocks
+                                .iter()
+                                .find(|(t, _, _)| t.eq_ignore_ascii_case(&name))
+                                .map(|(_, v, p)| (v.as_str(), p.as_str()))
+                        };
+                        if let Some((price, change)) = value {
+                            let tone = if change.starts_with('-') { RED } else { GREEN };
+                            let tag = p.text(
+                                pos2(end, left.y),
+                                Align2::RIGHT_CENTER,
+                                change,
+                                strong(11.),
+                                tone,
+                            );
+                            end = p
+                                .text(
+                                    pos2(tag.left() - 6., left.y),
+                                    Align2::RIGHT_CENTER,
+                                    short(price, 13),
+                                    strong(12.),
+                                    fg,
+                                )
+                                .left()
+                                - 10.;
+                        }
+                    }
+                    if !company.is_empty() && end > label.right() + 12. {
+                        tiles::line(
+                            p,
+                            pos2(label.right() + 5., left.y),
+                            end - label.right() - 5.,
+                            company,
+                            FontId::proportional(12.),
+                            dim,
+                        );
+                    }
+                }
+            });
+        let before = src.clone();
+        u.horizontal(|u| {
+            files::browse(u, self.hwnd, src, &mut self.err, false);
+            if !self.err.is_empty() {
+                u.colored_label(RED, short(&self.err, 30))
+                    .on_hover_text(&self.err);
+            } else if !src.is_empty() {
+                u.weak("Данные из файла").on_hover_text(src.as_str());
+            } else if !single && picked.len() == 5 {
+                u.weak("Чтобы добавить акцию, снимите одну галочку.");
+            } else {
+                u.weak(if single {
+                    "Выберите одну акцию"
+                } else {
+                    "На панели видны первые три акции"
+                });
+            }
+        });
+        let next = if clear {
+            Some(String::new())
+        } else {
+            selection.and_then(|s| markets::toggle(field, &s, single))
+        };
+        if let Some(value) = &next {
+            field.clone_from(value);
+            src.clear();
+            self.edit.clear();
+            self.err.clear();
+        }
+        if next.is_some() || *src != before {
+            self.feeds.refresh(id);
+            self.save();
+        }
+    }
+
     pub(super) fn poll_login(&mut self) {
         let Some(login) = &self.login else { return };
         let Some(result) = login.finish() else { return };
@@ -388,7 +655,7 @@ impl Dock {
     pub(super) fn online(&mut self, u: &mut Ui, id: &str) {
         if let Some(c) = self.feeds.values.get(id) {
             u.strong(format!("{}    {}", c.title, c.value));
-            if !c.points.is_empty() {
+            if !c.points.is_empty() && !matches!(id, "Stock" | "Metric") {
                 let (r, _) = u.allocate_exact_size(vec2(u.available_width(), 62.), Sense::hover());
                 chart(u, r, &c.points, GREEN);
             }
@@ -512,55 +779,34 @@ impl Dock {
                     shell::open("ms-settings:privacy-notifications");
                 }
             }
-            "Stock Chart" | "Stock Watchlist" => {
-                let single = id == "Stock Chart";
-                let field = if single {
-                    &mut self.cfg.ticker
-                } else {
-                    &mut self.cfg.tickers
-                };
-                u.label(if single {
-                    "Тикер"
-                } else {
-                    "До пяти тикеров через запятую"
-                });
-                u.text_edit_singleline(field);
-                u.horizontal_wrapped(|u| {
-                    for t in [
-                        "AAPL", "MSFT", "NVDA", "GOOGL", "TSLA", "AMZN", "META", "AMD", "NFLX",
-                        "SBUX", "NKE", "COIN", "KO", "JPM",
-                    ] {
-                        let mut list: Vec<_> = field
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        let on = list.contains(&t);
-                        if u.selectable_label(on, t).clicked() {
-                            if single {
-                                *field = t.into()
-                            } else {
-                                if on {
-                                    list.retain(|s| s != &t)
-                                } else if list.len() < 5 {
-                                    list.push(t)
-                                }
-                                *field = list.join(",");
-                            }
-                        }
-                    }
-                });
-            }
             "GitHub Activity" => {
                 u.weak("Для открытого календаря достаточно имени. Ключ GitHub включает GraphQL.");
             }
-            "Crypto" => {
+            "Crypto" | "Metric" => {
                 u.horizontal(|ui| {
                     ui.selectable_value(&mut self.cfg.binance, false, "Kraken");
                     ui.selectable_value(&mut self.cfg.binance, true, "Binance");
                 });
                 u.label("Торговая пара, например BTCUSDT");
-                u.text_edit_singleline(&mut self.cfg.coin);
+                let symbol = if id == "Crypto" {
+                    &mut self.cfg.coin
+                } else {
+                    &mut self.cfg.metric
+                };
+                if u.text_edit_singleline(symbol).changed() {
+                    symbol.make_ascii_uppercase();
+                }
+                u.horizontal_wrapped(|u| {
+                    for code in if self.cfg.binance {
+                        ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+                    } else {
+                        ["BTCUSD", "ETHUSD", "SOLUSD"]
+                    } {
+                        if u.selectable_label(symbol == code, code).clicked() {
+                            *symbol = code.into();
+                        }
+                    }
+                });
             }
             "Currency" => {
                 let (a, b) = self.cfg.pair.split_once('/').unwrap_or(("USD", "EUR"));

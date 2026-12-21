@@ -285,6 +285,20 @@ mod vm {
                 "Weather Details",
                 "Weather Status",
             ],
+            "quotes" => &[
+                "Stock",
+                "Stock Chart",
+                "Stock Watchlist",
+                "Metric",
+                "Crypto",
+            ],
+            "forecast" => &[
+                "Weather Forecast",
+                "Today & Forecast",
+                "UV & Air",
+                "Weather",
+                "Sunrise & Sunset",
+            ],
             "connect" => &[
                 "Currency",
                 "Stock Chart",
@@ -651,7 +665,7 @@ mod vm {
             .iter()
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect::<Vec<_>>();
-        if all.len() != 123 {
+        if all.len() != 126 {
             return Err("Check the catalogue count.".into());
         }
         for binary in ["vela.exe", "vela32.exe"] {

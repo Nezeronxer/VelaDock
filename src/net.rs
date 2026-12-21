@@ -332,6 +332,7 @@ pub fn needs_key(id: &str) -> bool {
             | "Gumroad Chart"
             | "Lemon Squeezy"
             | "Lemon Squeezy Chart"
+            | "DataFast"
             | "DataFast Chart"
             | "Search Console"
     )
@@ -539,24 +540,19 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         "Currency" => {
             return feeds::rates(&json("open.er-api.com", "/v6/latest/USD")?).ok_or(invalid.into());
         }
-        "Stock Chart" | "Stock Watchlist" => {
-            let names = if id == "Stock Chart" {
-                &cfg.ticker
-            } else {
-                &cfg.tickers
+        "Stock" | "Stock Chart" | "Stock Watchlist" => {
+            let names = match id {
+                "Stock" => &cfg.stock,
+                "Stock Chart" => &cfg.ticker,
+                _ => &cfg.tickers,
             };
-            for t in names
-                .split(',')
-                .take(5)
-                .map(str::trim)
-                .filter(|x| feeds::ticker(x))
-            {
+            for t in veladock::markets::symbols(names) {
                 let result = json(
                     "query1.finance.yahoo.com",
                     &format!("/v8/finance/chart/{t}?interval=15m&range=1d"),
                 )
                 .and_then(|q| feeds::quote(t, &q).ok_or(invalid.into()));
-                if id == "Stock Chart" {
+                if id != "Stock Watchlist" {
                     return result;
                 }
                 match result {
@@ -573,8 +569,12 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             }
             card.value = card.rows.first().ok_or("Выберите акции")?.clone();
         }
-        "Crypto" => {
-            let t = &cfg.coin;
+        "Crypto" | "Metric" => {
+            let t = if id == "Crypto" {
+                &cfg.coin
+            } else {
+                &cfg.metric
+            };
             if !feeds::ticker(t) {
                 return Err("Проверьте пару".into());
             }
@@ -751,6 +751,19 @@ impl Feeds {
         self.pending.contains_key("Calendar")
     }
     pub fn refresh(&mut self, id: &str) {
+        let pair = match id {
+            "Metric" | "Crypto" => Some(["Metric", "Crypto"]),
+            "DataFast" | "DataFast Chart" => Some(["DataFast", "DataFast Chart"]),
+            _ => None,
+        };
+        if let Some(ids) = pair {
+            for name in ids {
+                self.next.remove(name);
+                self.pending.remove(name);
+                self.values.remove(name);
+            }
+            return;
+        }
         if is_weather(id) {
             self.next.retain(|k, _| !is_weather(k));
             self.pending.retain(|k, _| !is_weather(k));
@@ -867,7 +880,9 @@ impl Feeds {
                 city: cfg.city.clone(),
                 tickers: cfg.tickers.clone(),
                 ticker: cfg.ticker.clone(),
+                stock: cfg.stock.clone(),
                 coin: cfg.coin.clone(),
+                metric: cfg.metric.clone(),
                 binance: cfg.binance,
                 source: cfg.source.clone(),
                 calendars: cfg.calendars,
@@ -1132,7 +1147,7 @@ fn services(id: &str, opt: &str) -> Result<Card> {
                 .collect();
             c.value = format!("{:.0} кликов", c.points.iter().sum::<f32>());
         }
-        "DataFast Chart" => {
+        "DataFast" | "DataFast Chart" => {
             let v = bearer(
                 "datafa.st",
                 &format!(

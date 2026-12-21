@@ -67,6 +67,12 @@ pub fn quote(ticker: &str, json: &Value) -> Option<Card> {
         &format!("{ticker}  {:+.2}%", (price / prev - 1.) * 100.),
         format!("{price:.2}"),
     );
+    if let Some(name) = meta["shortName"]
+        .as_str()
+        .or_else(|| meta["longName"].as_str())
+    {
+        c.rows.push(name.chars().take(80).collect());
+    }
     c.points = q["indicators"]["quote"][0]["close"]
         .as_array()?
         .iter()

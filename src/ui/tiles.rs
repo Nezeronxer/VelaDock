@@ -1,6 +1,49 @@
 use super::*;
 use veladock::motion::{Curve, OUT, RISE};
 
+pub(super) fn query(u: &mut Ui, value: &mut String, hint: &str) -> Response {
+    let fg = u.visuals().text_color();
+    let (r, _) = u.allocate_exact_size(vec2(u.available_width(), 32.), Sense::hover());
+    u.painter().rect_filled(r, 10, fg.gamma_multiply(0.054));
+    glyph(
+        u,
+        r.left_center() + vec2(16., 0.),
+        '\u{e721}',
+        "?",
+        13.,
+        fg.gamma_multiply(0.65),
+    );
+    let field = Rect::from_min_max(r.min + vec2(30., 0.), r.max - vec2(6., 0.));
+    let resp = u.put(
+        field,
+        TextEdit::singleline(value)
+            .hint_text(hint)
+            .frame(false)
+            .char_limit(64)
+            .vertical_align(Align::Center)
+            .desired_width(field.width()),
+    );
+    if !resp.has_focus() && u.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+        resp.request_focus();
+    }
+    resp
+}
+
+pub(super) fn close(u: &mut Ui) -> bool {
+    let (r, response) = u.allocate_exact_size(Vec2::splat(28.), Sense::click());
+    let response = response
+        .on_hover_text("Закрыть")
+        .on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Закрыть"));
+    let fg = u.visuals().text_color();
+    if response.hovered() || response.has_focus() {
+        u.painter()
+            .circle_filled(r.center(), 14., fg.gamma_multiply(0.09));
+    }
+    glyph(u, r.center(), '\u{e711}', "×", 11., fg.gamma_multiply(0.68));
+    response.clicked()
+}
+
 pub(super) fn image_at(u: &Ui, tex: &TextureHandle, r: Rect, radius: f32) {
     let ratio = (tex.aspect_ratio() / r.aspect_ratio()).max(0.01);
     let size = vec2((1. / ratio).min(1.), ratio.min(1.));

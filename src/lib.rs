@@ -4,6 +4,7 @@ pub mod feeds;
 pub mod launcher;
 pub mod layout;
 pub mod mail;
+pub mod markets;
 pub mod motion;
 pub mod oauth;
 #[cfg(any(windows, test))]
@@ -140,7 +141,16 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "UV & Air",
         ],
     ),
-    ("Рынки", &["Stock Chart", "Stock Watchlist", "Crypto"]),
+    (
+        "Рынки",
+        &[
+            "Stock",
+            "Stock Chart",
+            "Stock Watchlist",
+            "Metric",
+            "Crypto",
+        ],
+    ),
     (
         "Сеть и почта",
         &[
@@ -171,7 +181,13 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Аналитика",
-        &["Search Console", "DataFast Chart", "Plausible", "Dub"],
+        &[
+            "Search Console",
+            "DataFast",
+            "DataFast Chart",
+            "Plausible",
+            "Dub",
+        ],
     ),
     ("Соцсети", &["X Profile", "TikTok", "YouTube", "Instagram"]),
     (
@@ -304,8 +320,10 @@ pub struct Settings {
     pub days: BTreeMap<String, Day>,
     pub city: String,
     pub ticker: String,
+    pub stock: String,
     pub tickers: String,
     pub coin: String,
+    pub metric: String,
     pub binance: bool,
     pub pair: String,
     pub amount: f64,
@@ -382,8 +400,10 @@ impl Default for Settings {
             days: BTreeMap::new(),
             city: "Moscow".into(),
             ticker: "AAPL".into(),
+            stock: "AAPL".into(),
             tickers: "MSFT,AAPL,NVDA".into(),
             coin: "BTCUSDT".into(),
+            metric: "BTCUSD".into(),
             binance: false,
             pair: "USD/EUR".into(),
             amount: 1.,
@@ -555,7 +575,7 @@ mod tests {
             .iter()
             .flat_map(|g| g.1)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(all.len(), 123);
+        assert_eq!(all.len(), 126);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
     }
     #[test]

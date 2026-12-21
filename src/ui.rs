@@ -589,6 +589,8 @@ impl Dock {
             "Weather Forecast" => 4.55,
             "Recent Screenshots" => 3.,
             "Downloads" => 3.4,
+            "Stock" => 2.6,
+            "Metric" => 3.1,
             "Screenshot Capture" if self.layout_has("Recent Screenshots") => 2.5,
             "Screenshot Capture" => 2.55 + 0.78 * self.recent.shots().len() as f32,
             "Now Playing" | "7 Days" => 4.2,
@@ -666,6 +668,7 @@ impl Dock {
             "widgets" => 1152.,
             "saved" => 358.,
             "Downloads" => 418.,
+            "Stock" | "Stock Chart" | "Stock Watchlist" => 388.,
             "Wallpaper Gallery" => 1060.,
             "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
             "from" | "to" => 400.,
@@ -684,6 +687,7 @@ impl Dock {
             "widgets" | "Wallpaper Gallery" => 640.,
             "saved" => 70.,
             "Downloads" => self.recent.height(),
+            "Stock" | "Stock Chart" | "Stock Watchlist" => 488.,
             "from" | "to" => 416.,
             "Audio Output" | "Microphone" => 425.,
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
@@ -1023,6 +1027,11 @@ impl Dock {
                     u.spacing_mut().item_spacing = vec2(8., 7.);
                     if self.page == "widgets" {
                         self.gallery(&mut u)
+                    } else if matches!(
+                        self.page.as_str(),
+                        "Stock" | "Stock Chart" | "Stock Watchlist"
+                    ) {
+                        self.stocks(&mut u, &self.page.clone())
                     } else if self.page == "saved" {
                         self.saved_shot(&mut u)
                     } else if calendar::opens(&self.page) {
@@ -1106,7 +1115,8 @@ impl Dock {
     }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let h = r.height();
-        if let Some(p) = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+        // Repositioning the window on press can cancel the click while another popup is open.
+        if let Some(p) = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click()))
             && r.contains(p)
         {
             self.anchor = Some(p.x - self.geometry[0]);
@@ -2509,6 +2519,14 @@ impl Dock {
             "Wallpaper Gallery" => self.wallpaper_tile(ui, r),
             _ => {
                 if let Some(data) = self.feeds.values.get(id) {
+                    if matches!(id, "Stock" | "Metric") && !data.points.is_empty() {
+                        online::quote_tile(ui, r, id, data, fg);
+                        return;
+                    }
+                    if id == "DataFast" && !data.points.is_empty() {
+                        label(&data.title, &data.value);
+                        return;
+                    }
                     if let Some(w) = &data.weather {
                         weather::draw(ui, r, id, fg, &data.title, w);
                         return;
