@@ -157,9 +157,30 @@ impl Settings {
     }
 }
 
+/// Slots 0–3 select the screen, window, region or folder. Slots 4–6 show thumbnails.
+pub fn shot_slots(id: &str, separate: bool, count: usize) -> &'static [usize] {
+    if id == "Recent Screenshots" {
+        if count == 0 { &[3] } else { &[4, 5, 6] }
+    } else if separate {
+        &[0, 2, 1]
+    } else {
+        &[0, 1, 2, 3, 4, 5, 6][..4 + count.min(3)]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn separate_screenshot_strip_keeps_the_three_capture_modes() {
+        assert_eq!(shot_slots("Recent Screenshots", true, 0), [3]);
+        assert_eq!(shot_slots("Recent Screenshots", true, 2), [4, 5, 6]);
+        assert_eq!(shot_slots("Screenshot Capture", true, 2), [0, 2, 1]);
+        assert_eq!(
+            shot_slots("Screenshot Capture", false, 2),
+            [0, 1, 2, 3, 4, 5]
+        );
+    }
     #[test]
     fn profiles_preserve_widgets_order_and_shared_data() {
         let mut s = Settings {

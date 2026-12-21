@@ -28,6 +28,72 @@ pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Recent {
+    Downloads,
+    Screenshots,
+    Captured,
+}
+
+#[derive(Ord, PartialOrd, Eq, PartialEq)]
+pub struct File {
+    pub modified: std::time::SystemTime,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+pub fn newest(dir: &Path, kind: Recent) -> io::Result<Vec<File>> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let mut files = BinaryHeap::new();
+    let limit = if kind == Recent::Downloads { 12 } else { 3 };
+    for entry in fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if kind == Recent::Downloads {
+            if matches!(
+                ext.as_str(),
+                "tmp" | "crdownload" | "part" | "partial" | "download"
+            ) {
+                continue;
+            }
+        } else if !matches!(ext.as_str(), "png" | "jpg" | "jpeg")
+            || kind == Recent::Captured && !name.starts_with("VelaDock-")
+        {
+            continue;
+        }
+        let Ok(info) = entry.metadata() else { continue };
+        if !info.is_file() || linked(&info) {
+            continue;
+        }
+        let Ok(modified) = info.modified() else {
+            continue;
+        };
+        files.push(Reverse(File {
+            modified,
+            path,
+            bytes: info.len(),
+        }));
+        if files.len() > limit {
+            files.pop();
+        }
+    }
+    Ok(files
+        .into_sorted_vec()
+        .into_iter()
+        .map(|Reverse(f)| f)
+        .collect())
+}
+
 fn size(path: &Path, cancel: &AtomicBool, depth: usize) -> io::Result<Item> {
     if cancel.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
@@ -138,6 +204,43 @@ impl Drop for Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newest_files_are_bounded_and_skip_incomplete_downloads() {
+        let dir = std::env::temp_dir().join(format!("vela-recent-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for n in 0..20 {
+            let file = fs::File::create(dir.join(format!("VelaDock-{n}.png"))).unwrap();
+            file.set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 + n),
+            )
+            .unwrap();
+        }
+        for name in [
+            "other.JPG",
+            "desktop.ini",
+            ".hidden",
+            "still.PART",
+            "one.crdownload",
+        ] {
+            fs::write(dir.join(name), [4; 3]).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("other.JPG"), dir.join("link.png")).unwrap();
+        let downloads = newest(&dir, Recent::Downloads).unwrap();
+        assert_eq!(downloads.len(), 12);
+        assert!(downloads[0].path.ends_with("other.JPG"));
+        assert!(downloads[1].path.ends_with("VelaDock-19.png"));
+        assert!(downloads[11].path.ends_with("VelaDock-9.png"));
+        let shots = newest(&dir, Recent::Screenshots).unwrap();
+        assert_eq!(shots.len(), 3);
+        assert_eq!(shots[0].bytes, 3);
+        assert!(
+            newest(&dir, Recent::Captured).unwrap()[0]
+                .path
+                .ends_with("VelaDock-19.png")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn folder_sizes_and_cancellation() {
         let dir = std::env::temp_dir().join(format!("velascan-{}", std::process::id()));

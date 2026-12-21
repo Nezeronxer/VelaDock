@@ -309,28 +309,6 @@ pub fn ocr(file: String) -> std::sync::mpsc::Receiver<Result<String, String>> {
     rx
 }
 
-pub fn recent() -> Vec<String> {
-    let mut paths: Vec<_> = std::fs::read_dir(folder())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            e.file_type().is_ok_and(|s| s.is_file())
-                && e.file_name().to_string_lossy().starts_with("VelaDock-")
-                && e.path()
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("png") || s.eq_ignore_ascii_case("jpg"))
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    paths.sort_unstable_by_key(|p| std::cmp::Reverse(p.0));
-    paths
-        .into_iter()
-        .take(3)
-        .map(|(_, p)| p.to_string_lossy().into_owned())
-        .collect()
-}
-
 #[derive(Default)]
 pub struct Glass {
     image: Option<TextureHandle>,

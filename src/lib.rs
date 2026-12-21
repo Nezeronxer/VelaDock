@@ -110,7 +110,9 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Phone",
             "Commands",
             "Storage",
+            "Downloads",
             "Screenshot Capture",
+            "Recent Screenshots",
         ],
     ),
     (
@@ -553,7 +555,7 @@ mod tests {
             .iter()
             .flat_map(|g| g.1)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(all.len(), 121);
+        assert_eq!(all.len(), 123);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
     }
     #[test]

@@ -20,7 +20,7 @@ pub struct Dock {
     light_theme: bool,
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
-    shots: Vec<String>,
+    recent: recent::Recents,
     shot: shots::Shot,
     walls: wallpaper::Gallery,
     hover: Option<(HWND, Instant)>,
@@ -128,7 +128,7 @@ impl Dock {
             light_theme: shell::light_theme(),
             capture: None,
             picker: None,
-            shots: vec![],
+            recent: Default::default(),
             shot: Default::default(),
             hover: None,
             previews: vec![],
@@ -314,9 +314,12 @@ impl Dock {
         if self.layout_has("Storage") {
             self.storage = shell::storage(&self.cfg.drive);
         }
-        if self.layout_has("Screenshot Capture") && self.now.is_multiple_of(10) {
-            self.shots = crate::screen::recent();
-        }
+        self.recent.refresh(
+            self.now,
+            self.layout_has("Downloads"),
+            self.layout_has("Recent Screenshots"),
+            self.layout_has("Screenshot Capture"),
+        );
         if self.layout_has("Recycle Bin") {
             self.bin = shell::trash();
         }
@@ -478,6 +481,9 @@ impl Dock {
             return elapsed;
         }
         self.now = now;
+        if self.page == "saved" && now >= self.shot.until {
+            self.dismiss();
+        }
         self.animate = shell::animations();
         self.saver = shell::saver();
         if self.layout_has("Theme Toggle") || self.page == "widgets" {
@@ -581,7 +587,10 @@ impl Dock {
             "System Stats" => 1.96,
             "World Clock" => 3.65,
             "Weather Forecast" => 4.55,
-            "Screenshot Capture" => 2.55 + 0.78 * self.shots.len() as f32,
+            "Recent Screenshots" => 3.,
+            "Downloads" => 3.4,
+            "Screenshot Capture" if self.layout_has("Recent Screenshots") => 2.5,
+            "Screenshot Capture" => 2.55 + 0.78 * self.recent.shots().len() as f32,
             "Now Playing" | "7 Days" => 4.2,
             "Now Playing Bar" => 3.7,
             "Now Playing (compact)" => 3.1,
@@ -655,6 +664,8 @@ impl Dock {
         }
         match self.page.as_str() {
             "widgets" => 1152.,
+            "saved" => 358.,
+            "Downloads" => 418.,
             "Wallpaper Gallery" => 1060.,
             "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
             "from" | "to" => 400.,
@@ -671,6 +682,8 @@ impl Dock {
         }
         match self.page.as_str() {
             "widgets" | "Wallpaper Gallery" => 640.,
+            "saved" => 70.,
+            "Downloads" => self.recent.height(),
             "from" | "to" => 416.,
             "Audio Output" | "Microphone" => 425.,
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
@@ -678,7 +691,10 @@ impl Dock {
                 let base = if self.context == "Apps" && self.app_menu.is_some() {
                     (446. + 28. * self.launch.docs.len() as f32).min(568.)
                 } else if self.context == "Tray"
-                    || self.context == "Screenshot Capture" && self.shot.path.is_some()
+                    || matches!(
+                        self.context.as_str(),
+                        "Screenshot Capture" | "Recent Screenshots"
+                    ) && self.shot.path.is_some()
                 {
                     316.
                 } else if self.context.is_empty() {
@@ -739,7 +755,10 @@ impl Dock {
         self.mail = Default::default();
         self.edit.clear();
         self.err.clear();
-        if self.page != "Screenshot Capture" && self.page != "menu" {
+        if !matches!(
+            self.page.as_str(),
+            "Screenshot Capture" | "Recent Screenshots" | "menu"
+        ) {
             self.shot = Default::default();
         }
         if self.page == "Wallpaper Gallery" {
@@ -785,9 +804,12 @@ impl Dock {
 
     fn finish_shot(&mut self, ctx: &Context, img: image::RgbaImage) {
         match crate::screen::save(ctx, &img) {
-            Ok(_) => {
-                self.shots = crate::screen::recent();
-                self.alert("Снимок сохранён");
+            Ok(path) => {
+                self.anchor = None;
+                self.go("saved");
+                self.shot.until = self.now + 4;
+                self.shot.path = Some(path.to_string_lossy().into_owned());
+                self.recent.captured(path);
             }
             Err(e) => self.alert(&short(&e, 26)),
         }
@@ -1001,6 +1023,8 @@ impl Dock {
                     u.spacing_mut().item_spacing = vec2(8., 7.);
                     if self.page == "widgets" {
                         self.gallery(&mut u)
+                    } else if self.page == "saved" {
+                        self.saved_shot(&mut u)
                     } else if calendar::opens(&self.page) {
                         self.calendar(&mut u);
                     } else if self.page == "settings" {
@@ -1293,15 +1317,13 @@ impl Dock {
                 self.context = id.clone();
                 self.app_menu = None;
                 self.shot = Default::default();
-                if id == "Screenshot Capture"
+                if matches!(id.as_str(), "Screenshot Capture" | "Recent Screenshots")
                     && let Some(p) = resp.interact_pointer_pos()
-                    && !self.shots.is_empty()
                 {
-                    let index = (((p.x - rect.left()) / rect.width())
-                        * (4. + self.shots.len() as f32)) as usize;
-                    self.shot.path = index
+                    self.shot.path = self
+                        .shot_slot(id, (p.x - rect.left()) / rect.width())
                         .checked_sub(4)
-                        .and_then(|i| self.shots.get(i))
+                        .and_then(|i| self.recent.shots().get(i))
                         .cloned();
                 }
                 if id == "Apps"
@@ -1561,16 +1583,19 @@ impl Dock {
                 }
                 self.light_theme = shell::light_theme();
             }
-            "Screenshot Capture" => {
+            "Screenshot Capture" | "Recent Screenshots" => {
                 use crate::screen::Capture;
                 self.page.clear();
-                let i = (portion * (4. + self.shots.len() as f32)) as usize;
+                let i = self.shot_slot(id, portion);
                 match i {
                     0 => self.capture = Some(Capture::Screen),
                     1 => self.capture = Some(Capture::Window),
                     2 => self.capture = Some(Capture::Area),
                     _ => {
-                        if let Some(path) = i.checked_sub(4).and_then(|idx| self.shots.get(idx)) {
+                        if let Some(path) = i
+                            .checked_sub(4)
+                            .and_then(|idx| self.recent.shots().get(idx))
+                        {
                             shell::open(path);
                         } else {
                             let path = crate::screen::folder();
@@ -1658,7 +1683,7 @@ impl Dock {
             self.dispatch(Control::Tray, controls::tray::Request::Choose);
             return;
         }
-        if id == "Screenshot Capture" {
+        if matches!(id.as_str(), "Screenshot Capture" | "Recent Screenshots") {
             self.shot_menu(ui);
         }
         if !id.is_empty() {
@@ -2465,60 +2490,8 @@ impl Dock {
                 );
             }
             "Commands" => label("Команды", ">_   Запуск"),
-            "Screenshot Capture" => {
-                let w = r.width() / (4. + self.shots.len() as f32);
-                for (i, (code, alt, tone, title)) in [
-                    ('\u{e7fb}', "▣", self.accent(), "Экран"),
-                    ('\u{e8f9}', "▤", GREEN, "Окно"),
-                    ('\u{e7a8}', "✛", rgb(140, 90, 247), "Зона"),
-                    ('\u{e8b7}', "…", sub, "Папка"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let at = pos2(r.left() + w * (i as f32 + 0.5), c.y);
-                    let focused = hover
-                        && ui.input(|i| {
-                            i.pointer
-                                .hover_pos()
-                                .is_some_and(|pos| (pos.x - at.x).abs() < w * 0.5)
-                        });
-                    if focused {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    p.circle_filled(
-                        at - vec2(0., 6. * s),
-                        0.33 * w,
-                        tone.gamma_multiply(if focused { 0.30 } else { 0.13 }),
-                    );
-                    tiles::glyph(ui, at - vec2(0., 6. * s), *code, alt, 14. * s, *tone);
-                    text(ui, at + vec2(0., 15. * s), title, 9. * s, fg);
-                }
-                for (i, name) in self.shots.iter().enumerate() {
-                    if let Some(tex) = self.icons.get(ui.ctx(), name, true) {
-                        let pt = pos2(r.left() + w * (4.5 + i as f32), c.y);
-                        let hot = hover
-                            && ui.input(|i| {
-                                i.pointer
-                                    .hover_pos()
-                                    .is_some_and(|p| (p.x - pt.x).abs() < w * 0.5)
-                            });
-                        let k = effects::tween(
-                            ui,
-                            ui.id().with(("thumb", i)),
-                            f32::from(hot),
-                            0.15,
-                            veladock::motion::OUT,
-                        );
-                        let thumb =
-                            Rect::from_center_size(pt, vec2(w - 4., w * 0.72) * (1. + 0.1 * k));
-                        tiles::image_at(ui, tex, thumb, 4.);
-                        if hot {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                    }
-                }
-            }
+            "Downloads" => self.download_tile(ui, r, fg),
+            "Screenshot Capture" | "Recent Screenshots" => self.shot_tile(ui, r, fg, id, hover),
             "Tray" => self.tray_tile(ui, r, sub),
             "Language" => tiles::language(ui, c, &shell::language(self.last), s, fg),
             "Theme Toggle" => tiles::theme(ui, c, self.light_theme, s, fg),
@@ -2699,7 +2672,8 @@ impl Dock {
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Quick Toggles" => self.quick(ui),
-            "Screenshot Capture" => self.shots_panel(ui),
+            "Screenshot Capture" | "Recent Screenshots" => self.shots_panel(ui),
+            "Downloads" => self.downloads(ui),
             "Phone" => self.phone.panel(ui, self.hwnd),
             "Talk" => self.speech(ui),
             "Smart Search" => self.smart_search(ui),
@@ -2900,6 +2874,7 @@ mod online;
 mod phone;
 mod preferences;
 mod productivity;
+mod recent;
 mod reminders;
 mod search;
 mod shots;

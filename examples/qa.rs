@@ -385,6 +385,13 @@ mod vm {
                 "Storage",
                 "Recycle Bin",
             ],
+            "archive" => &[
+                "Clock",
+                "Downloads",
+                "Screenshot Capture",
+                "Recent Screenshots",
+                "Recycle Bin",
+            ],
             _ => return Err("Expected a preview preset".into()),
         };
         let folder = env::temp_dir().join(format!("vela-preset-{}", std::process::id()));
@@ -644,7 +651,7 @@ mod vm {
             .iter()
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect::<Vec<_>>();
-        if all.len() != 121 {
+        if all.len() != 123 {
             return Err("Check the catalogue count.".into());
         }
         for binary in ["vela.exe", "vela32.exe"] {
