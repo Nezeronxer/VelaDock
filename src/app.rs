@@ -250,7 +250,8 @@ impl ApplicationHandler for Runner {
         let response = f.input.on_window_event(&f.window, &event);
         match event {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::RedrawRequested => f.render(el),
+            // egui-winit marks RedrawRequested itself as repaintable. Rendering schedules its own deadline.
+            WindowEvent::RedrawRequested => return f.render(el),
             WindowEvent::DroppedFile(path) => f.dock.pin(path.to_string_lossy().into_owned()),
             WindowEvent::Focused(false) if f.dock.page != "preview" => f.dock.dismiss(),
             _ => {}

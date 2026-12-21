@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="VelaDock" Language="1033" Version="$(var.Version)"
+           Manufacturer="Nezeronxer" UpgradeCode="C86EA8ED-4588-4330-9D7E-030F4B4D2577">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="VelaDock for Windows"/>
+    <Media Id="1" Cabinet="VelaDock.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of VelaDock is installed."/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Nezeronxer/VelaDock"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Programs" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="VelaDock">
+            <Component Id="Program" Guid="709B9975-5BAA-4992-9F85-6529AED94579">
+              <File Source="$(var.Executable)" Id="AppFile" Name="VelaDock.exe"/>
+              <RegistryValue Id="Installed" Root="HKCU" Key="Software\Nezeronxer\VelaDock"
+                             Name="Installed" Value="$(var.Version)" Type="string" KeyPath="yes"/>
+              <RemoveFolder Id="RemoveAppDirectory" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="32A12036-87DD-4681-81D2-5E5B255311C7">
+          <Shortcut Id="LaunchDock" Name="VelaDock" Target="[#AppFile]" WorkingDirectory="INSTALLFOLDER"/>
+          <RegistryValue Id="StartLink" Root="HKCU" Key="Software\Nezeronxer\VelaDock"
+                         Name="StartLink" Value="1" Type="integer" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="VelaDock" Level="1">
+      <ComponentRef Id="Program"/>
+      <ComponentRef Id="StartMenu"/>
+    </Feature>
+  </Product>
+</Wix>

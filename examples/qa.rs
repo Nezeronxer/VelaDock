@@ -10,12 +10,21 @@ fn main() {
         Win32::UI::WindowsAndMessaging::*,
         core::{HSTRING, w},
     };
-    if std::env::args().nth(1).as_deref() != Some("--vm-test") {
+    if std::env::args().nth(1).as_deref() == Some("--show") {
+        vm::sample(&std::env::args().nth(2).unwrap_or_default()).unwrap();
+        return;
+    }
+    let msi = std::env::args().nth(1).as_deref() == Some("--msi");
+    if !msi && std::env::args().nth(1).as_deref() != Some("--vm-test") {
         eprintln!("Run qa.exe --vm-test in a disposable Windows VM with Explorer running.");
         std::process::exit(2);
     }
     let mut report = String::new();
-    let result = vm::run(&mut report);
+    let result = if msi {
+        vm::install(&mut report)
+    } else {
+        vm::run(&mut report)
+    };
     if let Err(ref e) = result {
         report.push_str(&format!("\nFAIL  {e}"));
     }
@@ -116,6 +125,304 @@ mod vm {
         }
         Ok(rect)
     }
+    pub fn sample(preset: &str) -> Result<(), Box<dyn std::error::Error>> {
+        use chrono::{Local, Timelike};
+        let names: &[&str] = match preset {
+            "timers" => &[
+                "Todos",
+                "Timer",
+                "Pomodoro",
+                "Stopwatch",
+                "Notes",
+                "Calendar",
+            ],
+            "day" => &[
+                "Day Timeline",
+                "Screen Time",
+                "Year Progress",
+                "Month Progress",
+                "Day Progress",
+                "Clock",
+            ],
+            "clocks" => &[
+                "Clock",
+                "Segment Clock",
+                "Flip Clock",
+                "Analog Minimal",
+                "World Clocks",
+                "World Time",
+                "Day Number",
+                "Date",
+            ],
+            "weather" => &[
+                "Weather",
+                "Hourly",
+                "Today & Forecast",
+                "Sunrise & Sunset",
+                "Weather Details",
+                "Clock & Weather",
+            ],
+            "connect" => &[
+                "Currency",
+                "Stock Chart",
+                "Crypto",
+                "GitHub Activity",
+                "LeetCode Stats",
+                "Weather",
+            ],
+            "sales" => &["Total Revenue", "Stripe Chart", "Shopify", "Gumroad Chart"],
+            "apps" => &[
+                "Audio Output",
+                "Apps",
+                "Search",
+                "Storage",
+                "RAM",
+                "CPU",
+                "Screen Time",
+                "Clock",
+            ],
+            "tools" => &[
+                "Quick Toggles",
+                "Brightness",
+                "Tray",
+                "Theme Toggle",
+                "Do Not Disturb",
+                "Language",
+                "Notifications",
+                "Network",
+                "Top RAM",
+                "Top CPU",
+            ],
+            "audio" => &[
+                "Audio Output",
+                "Microphone",
+                "Now Playing",
+                "Now Playing (compact)",
+                "Now Playing Mini",
+                "Now Playing Bar",
+            ],
+            "files" => &[
+                "Recently Opened",
+                "Screenshot Capture",
+                "Commands",
+                "Search",
+                "Wallpaper Gallery",
+                "Storage",
+                "Recycle Bin",
+            ],
+            _ => return Err("Expected a preview preset".into()),
+        };
+        let folder = env::temp_dir().join(format!("vela-preset-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let mut cfg = Settings {
+            track: false,
+            timer: 10,
+            focus: 1,
+            rest: 1,
+            mode: 2,
+            layout: names.iter().map(|n| String::from(*n)).collect(),
+            todos: vec![
+                (false, "Купить чай".into()),
+                (false, "Позвонить".into()),
+                (true, "Зарядить ноутбук".into()),
+            ],
+            notebook: vec!["Книги на выходные\nЛем, Стругацкие".into()],
+            cities: [
+                "Asia/Tokyo".into(),
+                "Europe/Moscow".into(),
+                "Europe/London".into(),
+            ],
+            ..Default::default()
+        };
+        let now = Local::now();
+        let then = now + chrono::Duration::minutes(30);
+        veladock::agenda::add(
+            &mut cfg.events,
+            then.date_naive(),
+            Some(then.time()),
+            "Встреча",
+        );
+        let d = cfg.days.entry(now.date_naive().to_string()).or_default();
+        for hour in 7..=now.hour() {
+            for i in 0..(120 + hour * 9) {
+                d.track(
+                    hour as usize,
+                    if i % 4 == 0 {
+                        "Firefox.exe"
+                    } else if hour % 3 == 0 {
+                        "Notepad.exe"
+                    } else {
+                        "VLC.exe"
+                    },
+                    5,
+                );
+            }
+        }
+        d.rounds = 2;
+        d.rounds_at = vec![600, 655];
+        if preset == "sales" {
+            use serde_json::json;
+            let date = chrono::Utc::now().to_rfc3339();
+            for (name, doc) in [
+                (
+                    "Stripe",
+                    json!({"data":[{"currency":"usd","reporting_category":"charge","created":date,"net":1400},{"currency":"usd","reporting_category":"refund","created":date,"net":-275}]}),
+                ),
+                (
+                    "Shopify",
+                    json!({"orders":[{"created_at":date,"currency":"USD","financial_status":"paid","current_subtotal_price":"13.75"}]}),
+                ),
+                (
+                    "Gumroad",
+                    json!({"sales":[{"created_at":date,"currency":"JPY","price":1400,"gumroad_fee":150}]}),
+                ),
+            ] {
+                let p = folder.join(format!("{name}.json"));
+                fs::write(&p, serde_json::to_vec(&doc)?)?;
+                cfg.source
+                    .insert(name.into(), p.to_string_lossy().into_owned());
+                cfg.stores.push(name.into());
+            }
+            cfg.revenue_goal = "100".into();
+        } else if preset == "connect" {
+            cfg.source
+                .insert("GitHub Activity".into(), "rust-lang".into());
+            cfg.source
+                .insert("LeetCode Stats".into(), "leetcode".into());
+        }
+        cfg.save(&folder.join("VelaDock").join("settings.json"))?;
+        let status = Command::new(env::current_exe()?.with_file_name("vela.exe"))
+            .env("LOCALAPPDATA", &folder)
+            .status()?;
+        if !status.success() || folder.join("VelaDock").join("failure.log").exists() {
+            return Err("Sample failed".into());
+        }
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    }
+    pub fn install(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::PathBuf;
+        let installed =
+            PathBuf::from(env::var("LOCALAPPDATA")?).join(r"Programs\VelaDock\VelaDock.exe");
+        let link = PathBuf::from(env::var("APPDATA")?)
+            .join(r"Microsoft\Windows\Start Menu\Programs\VelaDock.lnk");
+        let key = r"Software\Nezeronxer\VelaDock";
+        let root = RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        if installed.exists()
+            || link.exists()
+            || root.open_subkey(key).is_ok()
+            || unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok()
+        {
+            return Err("Use a clean disposable guest without an existing installation.".into());
+        }
+        let folder = env::temp_dir().join(format!("vela-msi-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let path = folder.join("VelaDock").join("settings.json");
+        let cfg = Settings {
+            notebook: vec!["MSI persistence".into()],
+            mode: 0,
+            track: false,
+            ..Default::default()
+        };
+        cfg.save(&path)?;
+        for file in ["vela.msi", "vela32.msi"] {
+            let source = env::current_exe()?.with_file_name(file);
+            let exec = |verb: &str| -> io::Result<()> {
+                let log = folder.join(format!("{file}-{}.log", &verb[1..]));
+                let result = Command::new("msiexec.exe")
+                    .arg(verb)
+                    .arg(&source)
+                    .args(["/qn", "/norestart", "/L*v"])
+                    .arg(log)
+                    .status()?;
+                if !result.success() {
+                    return Err(io::Error::other(format!("{verb} {file} {result}")));
+                }
+                Ok(())
+            };
+            exec("/i")?;
+            let check = || -> Result<(), Box<dyn std::error::Error>> {
+                if fs::read(&installed)? != fs::read(source.with_extension("exe"))?
+                    || !link.is_file()
+                {
+                    return Err("Executable or shortcut mismatch".into());
+                }
+                let version: String = root.open_subkey(key)?.get_value("Installed")?;
+                if version != env!("CARGO_PKG_VERSION") {
+                    return Err("MSI version mismatch".into());
+                }
+                let mut app = TestApp(
+                    Command::new(&installed)
+                        .env("LOCALAPPDATA", &folder)
+                        .spawn()?,
+                );
+                wait("installed dock", || window(app.0.id()).is_some_and(visible))?;
+                let h = window(app.0.id()).ok_or("Missing window")?;
+                sleep(Duration::from_secs(1));
+                unsafe {
+                    PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                }
+                wait("MSI exit", || app.0.try_wait().ok().flatten().is_some())?;
+                if !app.0.wait()?.success() {
+                    return Err("Installed application failed".into());
+                }
+                Ok(())
+            };
+            let result = check();
+            exec("/x")?;
+            result?;
+            if installed.exists()
+                || link.exists()
+                || root
+                    .open_subkey(key)
+                    .is_ok_and(|k| k.get_value::<String, _>("Installed").is_ok())
+                || Settings::load(&path)?.notebook != cfg.notebook
+            {
+                return Err("Uninstall left files or lost settings".into());
+            }
+            report.push_str(&format!(
+                "{file}   install, binary, link, start, uninstall, profile   OK\n"
+            ));
+        }
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    }
+    fn measure(app: &Child, launch_ms: u128) -> windows::core::Result<String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::System::{ProcessStatus::*, Threading::GetProcessTimes};
+        let handle = HANDLE(app.as_raw_handle());
+        let ticks = || -> windows::core::Result<u64> {
+            let (mut start, mut end, mut kernel, mut user) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            unsafe {
+                GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user)?;
+            }
+            let time =
+                |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime);
+            Ok(time(user) + time(kernel))
+        };
+        sleep(Duration::from_secs(2));
+        let started = Instant::now();
+        let first = ticks()?;
+        sleep(Duration::from_secs(5));
+        let cpu = (ticks()? - first) as f64 / (100000. * started.elapsed().as_secs_f64());
+        let mut m = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        let len = m.cb;
+        unsafe {
+            GetProcessMemoryInfo(handle, &mut m, len)?;
+        }
+        let mem = m.WorkingSetSize as f64 / 1048576.;
+        Ok(format!(
+            "  {launch_ms} ms to visible / {mem:.1} MiB WS / {cpu:.2}% of one CPU\n"
+        ))
+    }
     pub fn run(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         let version = RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")?;
@@ -184,9 +491,11 @@ mod vm {
                 unsafe {
                     SetCursorPos(sw / 2, if crash { 0 } else { sh / 2 })?;
                 }
+                let started = Instant::now();
                 let mut app = launch()?;
                 let pid = app.0.id();
                 wait("dock startup", || window(pid).is_some_and(visible))?;
+                let launch_ms = started.elapsed().as_millis();
                 let h = window(pid).ok_or("Window disappeared")?;
                 wait("taskbar mode", || {
                     state() == (initial.0 | ABS_AUTOHIDE, !crash)
@@ -227,6 +536,7 @@ mod vm {
                         work_area().is_ok_and(|a| a.bottom <= rect.top + 2)
                     })?;
                     report.push_str("  bottom / single instance / work area    OK\n");
+                    report.push_str(&measure(&app.0, launch_ms)?);
                     let cover = unsafe {
                         CreateWindowExW(
                             WS_EX_TOPMOST,
