@@ -29,7 +29,13 @@ struct Frame {
 #[derive(Default)]
 struct Runner(Option<Frame>);
 pub fn run() -> Result<(), Box<dyn Error>> {
-    let event_loop = EventLoop::new()?;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let event_loop = EventLoop::builder()
+        .with_msg_hook(|msg| {
+            // winit passes a pointer to the current MSG, valid only for this callback.
+            unsafe { crate::voice::hotkey(&*msg.cast()) }
+        })
+        .build()?;
     let mut runner = Runner::default();
     event_loop.run_app(&mut runner)?;
     Ok(())

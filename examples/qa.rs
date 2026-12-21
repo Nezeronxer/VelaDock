@@ -40,13 +40,14 @@ fn main() {
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
         Some("--msi") => vm::install(&mut report),
+        Some("--talk-test") => vm::talk_test(&mut report),
         Some("--record-test") => vm::record_test(&mut report),
         Some("--audio-test") => vm::audio_test(&mut report),
         Some("--vm-test") => vm::run(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --audio-test, --record-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -273,6 +274,14 @@ mod vm {
                 "RAM",
                 "Network",
             ],
+            "smart" => &[
+                "Smart Search",
+                "Talk",
+                "Search",
+                "Commands",
+                "Todos",
+                "Audio Output",
+            ],
             "record" => &["Recorder", "Microphone", "Audio Output"],
             "audio" => &[
                 "Audio Output",
@@ -441,7 +450,7 @@ mod vm {
             .iter()
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect::<Vec<_>>();
-        if all.len() != 113 {
+        if all.len() != 115 {
             return Err("Check the catalogue count.".into());
         }
         for binary in ["vela.exe", "vela32.exe"] {
@@ -549,6 +558,98 @@ mod vm {
             }
         }
         sleep(Duration::from_millis(220));
+        Ok(())
+    }
+    // Requires an isolated virtual cable from the guest speaker to its microphone.
+    pub fn talk_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        use windows::Win32::{Media::Speech::*, System::Com::*};
+        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+            return Err("Close VelaDock first".into());
+        }
+        let voice: ISpVoice = unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            CoCreateInstance(&SpVoice, None, CLSCTX_ALL)?
+        };
+        let dir = env::temp_dir().join(format!("vela-talk-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        fn keys(down: bool) -> io::Result<()> {
+            let codes = if down {
+                [VK_MENU, VK_SPACE]
+            } else {
+                [VK_SPACE, VK_MENU]
+            };
+            let input = codes.map(|key| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: key,
+                        dwFlags: if down {
+                            KEYBD_EVENT_FLAGS(0)
+                        } else {
+                            KEYEVENTF_KEYUP
+                        },
+                        ..Default::default()
+                    },
+                },
+            });
+            if unsafe { SendInput(&input, size_of::<INPUT>() as i32) } != 2 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        let config = dir.join("VelaDock/settings.json");
+        report.push_str("SAPI -> virtual cable -> Windows Speech Recognition\n");
+        for (binary, hold) in [("vela.exe", false), ("vela32.exe", true)] {
+            Settings {
+                layout: vec!["Talk".into(), "Clock".into()],
+                talk_key: hold,
+                mode: 0,
+                track: false,
+                ..Default::default()
+            }
+            .save(&config)?;
+            let mut app = TestApp(
+                Command::new(env::current_exe()?.with_file_name(binary))
+                    .env("LOCALAPPDATA", &dir)
+                    .spawn()?,
+            );
+            let pid = app.0.id();
+            wait("Talk window", || window(pid).is_some_and(visible))?;
+            let h = window(pid).ok_or("No window")?;
+            sleep(Duration::from_secs(1));
+            if hold {
+                keys(true)?;
+            } else {
+                click(h, 49, 30)?;
+            }
+            sleep(Duration::from_millis(2000));
+            let said = unsafe { voice.Speak(w!("dock to the top"), 0, None) };
+            if hold {
+                sleep(Duration::from_millis(450));
+                keys(false)?;
+            }
+            said?;
+            wait("spoken command", || {
+                Settings::load(&config).is_ok_and(|cfg| cfg.top)
+            })?;
+            let mut rect = RECT::default();
+            unsafe {
+                GetWindowRect(h, &mut rect)?;
+            }
+            if rect.top > 100 {
+                return Err("Dock didn't move".into());
+            }
+            report.push_str(&format!(
+                "{binary}   {}   'dock to the top' moved the dock   OK\n",
+                if hold { "Alt+Space" } else { "click" }
+            ));
+            unsafe {
+                PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            wait("exit", || app.0.try_wait().ok().flatten().is_some())?;
+        }
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
     // Run only with a virtual null input. Never point this test at a physical microphone.

@@ -14,6 +14,8 @@ chrono-tz = "0.10"
 csv = "1.3"
 
 [target.'cfg(windows)'.dependencies]
+windows-collections = "0.3"
+windows-future = "0.3"
 egui = "0.32.3"
 image = {version="0.25",default-features=false,features=["jpeg","png","bmp"]}
 egui-directx11 = "0.11"
@@ -31,6 +33,6 @@ windows = {version="0.62", features=[
  "Win32_NetworkManagement_WiFi","Win32_NetworkManagement_Ndis","UI_Notifications_Management","ApplicationModel"
 ]}
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version="0.62",features=["Media_Playback","Media_Core","Foundation_Collections"] }
+windows = { version="0.62",features=["Media_Playback","Media_Core","Foundation_Collections","Win32_Media_Speech"] }
 [profile.release]
 strip = true

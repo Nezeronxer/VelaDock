@@ -340,6 +340,17 @@ impl Dock {
         };
         if clicked || response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             let q = input.trim();
+            if !command && let Some(action) = veladock::search::parse(q) {
+                input.clear();
+                self.execute(action);
+                return;
+            }
+            if !command && veladock::search::calculate(q).is_some() {
+                let q = std::mem::take(input);
+                self.go("Smart Search");
+                self.smart.query = q;
+                return;
+            }
             let target = if command {
                 self.cfg.commands.get(&q.to_lowercase()).cloned()
             } else {

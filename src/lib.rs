@@ -6,6 +6,7 @@ pub mod oauth;
 #[cfg(any(windows, test))]
 pub mod opencode;
 pub mod revenue;
+pub mod search;
 pub mod storage;
 pub mod timer;
 pub mod usage;
@@ -93,6 +94,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Recently Opened",
             "Recycle Bin",
             "Search",
+            "Smart Search",
+            "Talk",
             "Commands",
             "Storage",
             "Screenshot Capture",
@@ -236,6 +239,8 @@ pub struct Settings {
     pub use12: bool,
     pub seconds: bool,
     pub fahrenheit: bool,
+    pub talk_key: bool,
+    pub todo_key: bool,
     pub zones: [i32; 3],
     pub notes: String,
     pub notebook: Vec<String>,
@@ -298,6 +303,8 @@ impl Default for Settings {
             use12: false,
             seconds: false,
             fahrenheit: false,
+            talk_key: false,
+            todo_key: false,
             zones: [0, 180, 540],
             notes: String::new(),
             notebook: vec![],
@@ -471,7 +478,7 @@ mod tests {
             .iter()
             .flat_map(|g| g.1)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(all.len(), 113);
+        assert_eq!(all.len(), 115);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
     }
     #[test]

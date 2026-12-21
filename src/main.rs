@@ -23,6 +23,8 @@ mod screen;
 mod shell;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod voice;
 
 #[cfg(not(windows))]
 fn main() {

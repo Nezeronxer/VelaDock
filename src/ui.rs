@@ -67,6 +67,7 @@ pub struct Dock {
     scan: Option<veladock::storage::Scan>,
     bin: Option<(i64, i64)>,
     command: String,
+    smart: search::Search,
     programs: Vec<String>,
     pub feeds: net::Feeds,
     system_action: Option<(Control, Receiver<String>)>,
@@ -143,6 +144,7 @@ impl Dock {
             scan: None,
             bin: None,
             command: String::new(),
+            smart: Default::default(),
             programs: vec![],
             feeds: net::Feeds::default(),
             system_action: None,
@@ -310,6 +312,7 @@ impl Dock {
         }
     }
     pub fn tick(&mut self) -> bool {
+        self.listen();
         if self
             .recording
             .as_ref()
@@ -456,6 +459,8 @@ impl Dock {
                     .clamp(1, 4) as f32)
             }
             "Recorder" => 2.25,
+            "Talk" => 1.65,
+            "Smart Search" => 2.8,
             "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
             "Clock" | "Weather" | "Microphone" => 1.95,
             _ => 2.8,
@@ -495,7 +500,7 @@ impl Dock {
                     271.
                 }
             }
-            "settings" => 505.,
+            "settings" | "Smart Search" | "Talk" => 505.,
             "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
             | "Todos" | "Notes" => 500.,
             "preview" => 185.,
@@ -503,6 +508,7 @@ impl Dock {
         }
     }
     pub fn dismiss(&mut self) {
+        self.smart.listening = None;
         self.token.clear();
         self.client.clear();
         self.client_secret.clear();
@@ -531,6 +537,9 @@ impl Dock {
             self.brightness.refresh()
         }
 
+        if id == "Smart Search" {
+            self.start_search();
+        }
         if id == "Commands" {
             self.programs = files::installed()
         }
@@ -992,6 +1001,7 @@ impl Dock {
             "CPU" | "RAM" | "Top CPU" | "Top RAM" => {
                 shell::open("taskmgr.exe");
             }
+            "Talk" if self.page != "widgets" => self.talk(false),
             "Recorder" if self.page != "widgets" => {
                 if portion < 0.78 {
                     self.record()
@@ -1171,6 +1181,10 @@ impl Dock {
             "Считать экранное время на этом компьютере",
         );
         ui.checkbox(&mut self.cfg.default_alert, "Звук таймера");
+        ui.horizontal_wrapped(|u| {
+            u.checkbox(&mut self.cfg.todo_key, "Alt+T • задачи");
+            u.checkbox(&mut self.cfg.talk_key, "Alt+Space • голосовые команды");
+        });
         ui.horizontal(|u| {
             u.label("Часы");
             u.selectable_value(&mut self.cfg.use12, false, "24 часа");
@@ -1870,6 +1884,22 @@ impl Dock {
                 if id == "Search" { sub } else { GREEN },
             ),
             "Search" => label("Поиск", "Сеть или папка"),
+            "Smart Search" => label("Умный поиск", "⌕  Найти…"),
+            "Talk" => {
+                let live = self.smart.listening.is_some();
+                p.circle_filled(
+                    pos2(r.left() + 18. * s, c.y),
+                    6. * s,
+                    if live { RED } else { BLUE },
+                );
+                text(
+                    ui,
+                    c + vec2(9. * s, 0.),
+                    if live { "Слушаю" } else { "Talk" },
+                    13. * s,
+                    fg,
+                );
+            }
             "Commands" => label("Команды", ">_   Запуск"),
             "Screenshot Capture" => {
                 let w = r.width() / if self.shots.is_empty() { 4. } else { 7. };
@@ -2201,6 +2231,8 @@ impl Dock {
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Quick Toggles" => self.quick(ui),
+            "Talk" => self.speech(ui),
+            "Smart Search" => self.smart_search(ui),
             "Recorder" => {
                 if self.m.mic_muted == Some(true) {
                     ui.colored_label(RED, "Микрофон выключен в Windows.");
@@ -2412,6 +2444,7 @@ mod files;
 mod media;
 mod online;
 mod productivity;
+mod search;
 mod system;
 mod weather;
 const BLUE: Color32 = rgb(10, 132, 255);

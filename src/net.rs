@@ -187,6 +187,32 @@ fn bearer(host: &str, path: &str, id: &str) -> Result<Value> {
         None,
     )
 }
+pub fn answer(question: String) -> Receiver<Result<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let read = || -> Result<String> {
+            let payload = serde_json::json!({
+                "model":"openrouter/free","max_tokens":700,
+                "messages":[{"role":"user","content":question}]
+            })
+            .to_string();
+            let token = key("Smart Search")?;
+            let doc = request(
+                "openrouter.ai",
+                "/api/v1/chat/completions",
+                &format!("Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"),
+                Some(&payload),
+            )?;
+            doc["choices"][0]["message"]["content"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(12000).collect())
+                .ok_or("Модель не вернула ответ".into())
+        };
+        let _ = tx.send(read());
+    });
+    rx
+}
 fn enc(v: &str) -> String {
     url::form_urlencoded::byte_serialize(v.as_bytes()).collect()
 }
