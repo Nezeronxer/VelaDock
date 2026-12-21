@@ -104,30 +104,14 @@ fn property(item: &IWbemClassObject, name: PCWSTR) -> Option<VARIANT> {
     unsafe { item.Get(name, 0, &mut v, None, None).ok()? };
     Some(v)
 }
-fn internal(m: HMONITOR, value: Option<f32>) -> Option<f32> {
+fn wmi(namespace: &str) -> Option<IWbemServices> {
     unsafe {
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as _;
-        GetMonitorInfoW(m, &mut info.monitorInfo).ok().ok()?;
-        let mut device = DISPLAY_DEVICEW {
-            cb: size_of::<DISPLAY_DEVICEW>() as _,
-            ..Default::default()
-        };
-        EnumDisplayDevicesW(
-            PCWSTR(info.szDevice.as_ptr()),
-            0,
-            &mut device,
-            EDD_GET_DEVICE_INTERFACE_NAME,
-        )
-        .ok()
-        .ok()?;
-        let name = String::from_utf16_lossy(&device.DeviceID);
         let locator: IWbemLocator =
             CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
         let empty = BSTR::new();
         let service = locator
             .ConnectServer(
-                &BSTR::from(r"ROOT\WMI"),
+                &BSTR::from(namespace),
                 &empty,
                 &empty,
                 &empty,
@@ -147,6 +131,125 @@ fn internal(m: HMONITOR, value: Option<f32>) -> Option<f32> {
             EOAC_NONE,
         )
         .ok()?;
+        Some(service)
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Sensors {
+    pub primary: Option<(f32, &'static str)>,
+    pub readings: Vec<(String, f32)>,
+}
+pub fn temperature() -> Sensors {
+    let mut sensors = Sensors::default();
+    for (space, sql) in [
+        (
+            r"ROOT\LibreHardwareMonitor",
+            "SELECT Identifier,Name,Value FROM Sensor WHERE SensorType='Temperature'",
+        ),
+        (
+            r"ROOT\OpenHardwareMonitor",
+            "SELECT Identifier,Name,Value FROM Sensor WHERE SensorType='Temperature'",
+        ),
+        (
+            r"ROOT\WMI",
+            "SELECT InstanceName,CurrentTemperature FROM MSAcpi_ThermalZoneTemperature",
+        ),
+        (
+            r"ROOT\CIMV2",
+            "SELECT Name,Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation",
+        ),
+    ] {
+        let Some(wmi) = wmi(space) else {
+            continue;
+        };
+        let Ok(rows) = (unsafe {
+            wmi.ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from(sql),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+        }) else {
+            continue;
+        };
+        let mut primary = None::<f32>;
+        for _ in 0..96 {
+            let mut row = [None];
+            let mut count = 0;
+            if unsafe { rows.Next(3500, &mut row, &mut count) }.is_err() {
+                break;
+            }
+            let Some(item) = &row[0] else { break };
+            let (key, value, scale) = match space {
+                r"ROOT\WMI" => (w!("InstanceName"), w!("CurrentTemperature"), 10.),
+                r"ROOT\CIMV2" => (w!("Name"), w!("Temperature"), 1.),
+                _ => (w!("Identifier"), w!("Value"), 0.),
+            };
+            let Some(name) = property(item, key)
+                .and_then(|p| BSTR::try_from(&p).ok())
+                .map(|s| s.to_string().to_ascii_lowercase())
+            else {
+                continue;
+            };
+            let Some(raw) = property(item, value).and_then(|p| f64::try_from(&p).ok()) else {
+                continue;
+            };
+            let t = if scale > 0. {
+                raw / scale - 273.15
+            } else {
+                raw
+            } as f32;
+            if !(0.0..=130.).contains(&t) {
+                continue;
+            }
+            // ACPI zones can represent an entire chassis, even when named CPUZ.
+            if scale > 0. || name.contains("cpu") || name.contains("proc") {
+                primary = Some(primary.map_or(t, |old| old.max(t)));
+            }
+            let label = if scale > 0. {
+                name.to_uppercase()
+            } else {
+                property(item, w!("Name"))
+                    .and_then(|p| BSTR::try_from(&p).ok())
+                    .map(|v| v.to_string())
+                    .unwrap_or(name)
+            };
+            sensors.readings.push((label, t));
+        }
+        if let Some(t) = primary {
+            sensors.primary = Some((
+                t,
+                if space.ends_with("HardwareMonitor") {
+                    "CPU"
+                } else {
+                    "ACPI"
+                },
+            ));
+            break;
+        }
+    }
+    sensors
+}
+fn internal(m: HMONITOR, value: Option<f32>) -> Option<f32> {
+    unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as _;
+        GetMonitorInfoW(m, &mut info.monitorInfo).ok().ok()?;
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as _,
+            ..Default::default()
+        };
+        EnumDisplayDevicesW(
+            PCWSTR(info.szDevice.as_ptr()),
+            0,
+            &mut device,
+            EDD_GET_DEVICE_INTERFACE_NAME,
+        )
+        .ok()
+        .ok()?;
+        let name = String::from_utf16_lossy(&device.DeviceID);
+        let service = wmi(r"ROOT\WMI")?;
         let class = if value.is_some() {
             "WmiMonitorBrightnessMethods"
         } else {

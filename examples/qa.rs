@@ -152,6 +152,26 @@ mod vm {
     }
     pub fn sample(preset: &str) -> Result<(), Box<dyn std::error::Error>> {
         use chrono::{Local, Timelike};
+        if preset == "power" {
+            use windows::Win32::System::{Power::*, SystemInformation::*};
+            let mut buf = [0u8; 4096];
+            let count = unsafe { EnumSystemFirmwareTables(ACPI, Some(&mut buf)) } as usize;
+            let tables = buf[..count.min(buf.len())]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| String::from_utf8_lossy(v))
+                .collect::<Vec<_>>();
+            println!("ACPI tables: {}", tables.join(" "));
+            let mut state = SYSTEM_POWER_STATUS::default();
+            unsafe {
+                GetSystemPowerStatus(&mut state)?;
+            }
+            println!(
+                "AC {}   battery flag={}   percent={}",
+                state.ACLineStatus, state.BatteryFlag, state.BatteryLifePercent
+            );
+        }
         let names: &[&str] = match preset {
             "timers" => &[
                 "Todos",
@@ -232,6 +252,17 @@ mod vm {
                 "Network",
                 "Top RAM",
                 "Top CPU",
+            ],
+            "power" => &[
+                "Battery",
+                "Battery Ring",
+                "Battery Core",
+                "Battery Dots",
+                "Battery Gauge",
+                "Temperature",
+                "CPU",
+                "RAM",
+                "Network",
             ],
             "audio" => &[
                 "Audio Output",

@@ -8,7 +8,7 @@ use std::{
     },
     time::Instant,
 };
-use sysinfo::{Components, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::{
     Media::Control::*,
     Win32::{
@@ -139,7 +139,8 @@ pub fn seek(pos: f32) {
 pub struct Metrics {
     pub cpu: f32,
     pub ram: f32,
-    pub temperature: Option<f32>,
+    pub sensors: crate::display::Sensors,
+    pub heat: Vec<(Instant, f32)>,
     pub down: f32,
     pub up: f32,
     pub top_cpu: Vec<(String, f32)>,
@@ -151,6 +152,7 @@ pub struct Metrics {
     pub power: Option<(u8, bool)>,
     pub history: Vec<f32>,
     pub incoming: Vec<f32>,
+    pub outgoing: Vec<f32>,
 }
 const TOP: u8 = 1;
 const SENSORS: u8 = 2;
@@ -176,7 +178,8 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let mut net = Networks::new();
-        let mut sensors = Components::new();
+        let mut sensor_time = None::<Instant>;
+        let mut sensor = None::<Receiver<crate::display::Sensors>>;
         let mut system = System::new();
         let mut media = None;
         let mut t = Instant::now();
@@ -211,16 +214,31 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
                     v.truncate(3);
                 }
             }
-            if mask & SENSORS != 0 {
-                sensors.refresh(true);
-                m.temperature = sensors
-                    .iter()
-                    .filter(|s| {
-                        let l = s.label().to_lowercase();
-                        l.contains("cpu") || l.contains("package") || l.contains("core")
-                    })
-                    .filter_map(|s| s.temperature())
-                    .max_by(f32::total_cmp);
+            if let Some(rx) = &sensor
+                && let Ok(value) = rx.try_recv()
+            {
+                if let Some((t, _)) = value.primary {
+                    m.heat.push((Instant::now(), t));
+                }
+                m.heat.retain(|(at, _)| at.elapsed().as_secs() < 600);
+                m.sensors = value;
+                sensor = None;
+            }
+            if mask & SENSORS != 0
+                && sensor.is_none()
+                && sensor_time.is_none_or(|t| t.elapsed().as_secs() >= 12)
+            {
+                let (send, rx) = mpsc::channel();
+                sensor = Some(rx);
+                std::thread::spawn(move || unsafe {
+                    if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
+                        let _ = send.send(crate::display::temperature());
+                        CoUninitialize();
+                    } else {
+                        let _ = send.send(Default::default());
+                    }
+                });
+                sensor_time = Some(Instant::now());
             }
             if mask & NET != 0 {
                 net.refresh(true);
@@ -229,7 +247,11 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
                 m.down = net.values().map(|d| d.received()).sum::<u64>() as f32 / dt;
                 m.up = net.values().map(|d| d.transmitted()).sum::<u64>() as f32 / dt;
             }
-            for (v, n) in [(&mut m.history, m.cpu), (&mut m.incoming, m.down)] {
+            for (v, n) in [
+                (&mut m.history, m.cpu),
+                (&mut m.incoming, m.down),
+                (&mut m.outgoing, m.up),
+            ] {
                 v.push(n);
                 if v.len() > 60 {
                     v.remove(0);

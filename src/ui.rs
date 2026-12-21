@@ -393,10 +393,10 @@ impl Dock {
             "Apps" => {
                 return (self.launchers.len() + 1) as f32 * (h - 9.) + 8.;
             }
-            "CPU" | "RAM" | "Battery" | "Battery Ring" | "Battery Gauge" | "Battery Core"
-            | "Day Number" | "Analog Minimal" | "Now Playing Mini" | "Recycle Bin" | "Language"
-            | "Tray" | "Keyboard" | "Notifications" | "Show Desktop" | "Theme Toggle"
-            | "Do Not Disturb" => 1.,
+            "CPU" | "RAM" | "Battery" | "Battery Dots" | "Battery Ring" | "Battery Gauge"
+            | "Battery Core" | "Day Number" | "Analog Minimal" | "Now Playing Mini"
+            | "Recycle Bin" | "Language" | "Tray" | "Keyboard" | "Notifications"
+            | "Show Desktop" | "Theme Toggle" | "Do Not Disturb" => 1.,
             "Screenshot Capture" => {
                 if self.shots.is_empty() {
                     2.55
@@ -416,7 +416,7 @@ impl Dock {
             "Weather Details" | "Weather Status" | "Sunrise & Sunset" | "Stock Watchlist"
             | "Currency" | "GitHub Activity" | "Stock Chart" | "Crypto" | "AI Limits" => 3.35,
             name if veladock::usage::SOURCES.contains(&name) => 3.35,
-            "World Time" => 3.2,
+            "World Time" | "Temperature" | "Network" => 3.2,
             "Timer" | "Stopwatch" | "Pomodoro" => 2.85,
             "Clock" | "Weather" | "Microphone" => 1.95,
             _ => 2.8,
@@ -950,7 +950,7 @@ impl Dock {
                     self.go(id)
                 }
             }
-            "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Temperature" => {
+            "CPU" | "RAM" | "Top CPU" | "Top RAM" => {
                 shell::open("taskmgr.exe");
             }
             "Tray" => self.control(Control::Tray),
@@ -1451,48 +1451,11 @@ impl Dock {
                     );
                 }
             }
-            "Temperature" => label(
-                &format!("CPU {:.0}%   RAM {:.0}%", m.cpu, m.ram),
-                &m.temperature
-                    .map_or("Нет датчика".into(), |t| format!("{t:.0} °C")),
-            ),
-            "Network" => {
-                chart(ui, r.shrink(5.), &m.incoming, BLUE.gamma_multiply(0.55));
-                label(
-                    &format!("↑ {}", metrics::speed(m.up)),
-                    &format!("↓ {}", metrics::speed(m.down)),
-                )
-            }
-            "Battery" | "Battery Ring" | "Battery Gauge" | "Battery Dots" | "Battery Core" => {
+            "Temperature" => system::temperature(ui, r, fg, m, self.cfg.fahrenheit),
+            "Network" => system::network(ui, r, fg, m),
+            "Battery" | "Battery Ring" | "Battery Core" | "Battery Gauge" | "Battery Dots" => {
                 if let Some((n, ac)) = m.power {
-                    match id {
-                        "Battery Ring" => ring(n as f32, "%"),
-                        "Battery Gauge" => {
-                            arc(ui, c, h * 0.4, n as f32 / 100., GREEN);
-                            symbol(&n.to_string());
-                        }
-                        "Battery Core" | "Battery Dots" => {
-                            dots(
-                                ui,
-                                r,
-                                n as f32 / 100.,
-                                if id == "Battery Core" { 12 } else { 36 },
-                                GREEN,
-                                sub,
-                                &format!("{n}%"),
-                            );
-                        }
-                        _ => {
-                            p.rect_filled(r, radius, if n < 15 { RED } else { BLUE });
-                            text(
-                                ui,
-                                c,
-                                &format!("{}{n}", if ac { "⚡" } else { "" }),
-                                15. * s,
-                                Color32::WHITE,
-                            );
-                        }
-                    }
+                    system::battery(ui, r, id, fg, n, ac);
                 } else {
                     symbol("AC")
                 }
@@ -2173,7 +2136,7 @@ impl Dock {
                 ));
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 130.), Sense::hover());
-                chart(ui, r, &self.m.incoming, BLUE);
+                system::traffic(ui, r, &self.m);
                 if ui.button("Сеть и Интернет").clicked() {
                     shell::open("ms-settings:network-status");
                 }
@@ -2237,8 +2200,9 @@ impl Dock {
                     }
                 });
             }
-            "CPU" | "RAM" | "Temperature" | "Top CPU" | "Top RAM" | "Language" | "Tray"
-            | "Theme Toggle" | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop"
+            "Temperature" => system::sensors(ui, &self.m, &mut self.cfg.fahrenheit),
+            "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Language" | "Tray" | "Theme Toggle"
+            | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop"
             | "Screenshot Capture" => {
                 if ui.button("Выполнить").clicked() {
                     self.page.clear();
@@ -2265,6 +2229,7 @@ mod files;
 mod media;
 mod online;
 mod productivity;
+mod system;
 mod weather;
 const BLUE: Color32 = rgb(10, 132, 255);
 const GREEN: Color32 = rgb(33, 194, 102);
@@ -2309,11 +2274,14 @@ fn arc(ui: &Ui, c: Pos2, r: f32, v: f32, color: Color32) {
         .add(Shape::line(pts, Stroke::new(r * 0.15, color)));
 }
 fn chart(ui: &Ui, r: Rect, data: &[f32], color: Color32) {
+    let max = data.iter().copied().fold(f32::MIN, f32::max);
+    let min = data.iter().copied().fold(f32::MAX, f32::min);
+    plot_series(ui, r, data, color, min, max);
+}
+fn plot_series(ui: &Ui, r: Rect, data: &[f32], color: Color32, min: f32, max: f32) {
     if data.len() < 2 {
         return;
     }
-    let max = data.iter().copied().fold(f32::MIN, f32::max);
-    let min = data.iter().copied().fold(f32::MAX, f32::min);
     let pts = data
         .iter()
         .enumerate()
