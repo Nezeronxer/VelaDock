@@ -405,6 +405,8 @@ impl Dock {
                 }
             }
             "Now Playing" | "7 Days" => 4.2,
+            "Now Playing Bar" => 3.7,
+            "Now Playing (compact)" => 3.1,
             "Hourly" | "Today & Forecast" => 3.95,
             "Day Timeline" => 5.2,
             "Clock" if self.cfg.seconds && self.cfg.use12 => 2.8,
@@ -924,25 +926,7 @@ impl Dock {
                     self.go("Microphone")
                 }
             }
-            s if s.starts_with("Now Playing") => {
-                if id != "Now Playing Mini" && p.y < r.center().y {
-                    self.go(id);
-                    return;
-                }
-                if id == "Now Playing Bar" && p.y > r.bottom() - 6. {
-                    metrics::seek(portion);
-                    return;
-                }
-                shell::shortcut(&[if id == "Now Playing Mini" || id.ends_with("(compact)") {
-                    VK_MEDIA_PLAY_PAUSE
-                } else if portion < 0.25 {
-                    VK_MEDIA_PREV_TRACK
-                } else if portion > 0.75 {
-                    VK_MEDIA_NEXT_TRACK
-                } else {
-                    VK_MEDIA_PLAY_PAUSE
-                }])
-            }
+            s if s.starts_with("Now Playing") => self.media_click(r, id, p),
             "Timer" | "Stopwatch" | "Pomodoro" => {
                 let dx = (r.right() - p.x) / r.height();
                 if dx < 0.83 {
@@ -1593,58 +1577,7 @@ impl Dock {
                 },
                 if m.muted { "×" } else { "♪" }
             )),
-            id if id.starts_with("Now Playing") => {
-                let play = if m.song.playing { "II" } else { "▶" };
-                if id == "Now Playing Mini" {
-                    arc(ui, c, h * 0.39, m.song.progress, BLUE);
-                    symbol(play)
-                } else {
-                    let mut body = r;
-                    if id == "Now Playing"
-                        && let Some(art) = &self.cover
-                    {
-                        let image = Rect::from_min_size(r.min + vec2(4., 4.), Vec2::splat(h - 8.));
-                        p.image(
-                            art.id(),
-                            image,
-                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                            Color32::WHITE,
-                        );
-                        body.min.x += h;
-                    }
-                    let c = body.center();
-                    let t = if m.song.title.is_empty() {
-                        "Нет воспроизведения"
-                    } else {
-                        &m.song.title
-                    };
-                    text(
-                        ui,
-                        c - vec2(0., 10. * s),
-                        &short(t, (body.width() / 7.) as _),
-                        12. * s,
-                        fg,
-                    );
-                    text(
-                        ui,
-                        c + vec2(0., 9. * s),
-                        &if id.ends_with("(compact)") {
-                            format!("{}    {play}", short(&m.song.artist, 10))
-                        } else {
-                            format!("◀◀       {play}       ▶▶")
-                        },
-                        13. * s,
-                        fg,
-                    );
-                    p.line_segment(
-                        [
-                            r.left_bottom() - vec2(0., 2.),
-                            r.left_bottom() + vec2(r.width() * m.song.progress, -2.),
-                        ],
-                        Stroke::new(3_f32, accent),
-                    );
-                }
-            }
+            id if id.starts_with("Now Playing") => self.media_tile(ui, r, id, fg),
             "Timer" | "Stopwatch" | "Pomodoro" => {
                 let ms = self.millis();
                 let (timer, title, reading) = match id {
@@ -2329,6 +2262,7 @@ impl Drop for Dock {
 }
 mod clocks;
 mod files;
+mod media;
 mod online;
 mod productivity;
 mod weather;

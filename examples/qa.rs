@@ -1,4 +1,7 @@
 //! Interactive smoke test for a disposable Windows VM. Only terminates its own child processes.
+#[cfg(windows)]
+#[path = "qa/media.rs"]
+mod media;
 #[cfg(not(windows))]
 fn main() {
     eprintln!("Run this test in the Windows guest.");
@@ -11,17 +14,38 @@ fn main() {
         core::{HSTRING, w},
     };
     if std::env::args().nth(1).as_deref() == Some("--show") {
-        vm::sample(&std::env::args().nth(2).unwrap_or_default()).unwrap();
+        let preset = std::env::args().nth(2).unwrap_or_default();
+        if preset == "music" {
+            match media::playing() {
+                Ok((player, _list)) => {
+                    if let Err(e) = vm::sample("audio") {
+                        eprintln!("{e}");
+                    }
+                    let _ = player.Close();
+                }
+                Err(e) => unsafe {
+                    MessageBoxW(
+                        None,
+                        &HSTRING::from(e.to_string()),
+                        w!("Media error"),
+                        MB_OK,
+                    );
+                },
+            }
+        } else {
+            vm::sample(&preset).unwrap();
+        }
         return;
     }
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
         Some("--msi") => vm::install(&mut report),
+        Some("--audio-test") => vm::audio_test(&mut report),
         Some("--vm-test") => vm::run(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --audio-test, --catalog, --msi or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -436,6 +460,192 @@ mod vm {
                 THEMES.len()
             ));
         }
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    }
+    fn click(h: HWND, x: i32, y: i32) -> io::Result<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        unsafe {
+            let mut rect = RECT::default();
+            GetWindowRect(h, &mut rect)?;
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h) as i32;
+            let pt = POINT {
+                x: rect.left + x * dpi / 96,
+                y: rect.top + y * dpi / 96,
+            };
+            SetCursorPos(pt.x, pt.y)?;
+            sleep(Duration::from_millis(150));
+            if WindowFromPoint(pt) != h {
+                return Err(io::Error::other("Test target obscured"));
+            }
+            let events = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+            if SendInput(&events, size_of::<INPUT>() as i32) != 2 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        sleep(Duration::from_millis(220));
+        Ok(())
+    }
+    pub fn audio_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        use windows::{
+            Media::{
+                Control::GlobalSystemMediaTransportControlsSessionManager as Sessions,
+                Playback::MediaPlaybackState,
+            },
+            Win32::{
+                Media::Audio::{Endpoints::*, *},
+                System::Com::*,
+            },
+        };
+        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+            return Err("Close the running dock first.".into());
+        }
+        let (player, list) = super::media::playing()?;
+        let session = player.PlaybackSession()?;
+        let manager = Sessions::RequestAsync()?.join()?;
+        let owns_session = || {
+            manager
+                .GetCurrentSession()
+                .and_then(|s| s.TryGetMediaPropertiesAsync()?.join()?.Artist())
+                .is_ok_and(|a| a == "VelaDock QA")
+        };
+        wait("QA media ownership", owns_session)?;
+        let devices: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+        struct Restore {
+            speakers: IAudioEndpointVolume,
+            mic: IAudioEndpointVolume,
+            volume: f32,
+            muted: bool,
+            input: bool,
+            cursor: POINT,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = self
+                        .speakers
+                        .SetMasterVolumeLevelScalar(self.volume, std::ptr::null());
+                    let _ = self.speakers.SetMute(self.muted, std::ptr::null());
+                    let _ = self.mic.SetMute(self.input, std::ptr::null());
+                    let _ = SetCursorPos(self.cursor.x, self.cursor.y);
+                }
+            }
+        }
+        let sound = unsafe {
+            let speakers: IAudioEndpointVolume = devices
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)?
+                .Activate(CLSCTX_ALL, None)?;
+            let mic: IAudioEndpointVolume = devices
+                .GetDefaultAudioEndpoint(eCapture, eMultimedia)?
+                .Activate(CLSCTX_ALL, None)?;
+            let mut cursor = POINT::default();
+            GetCursorPos(&mut cursor)?;
+            Restore {
+                volume: speakers.GetMasterVolumeLevelScalar()?,
+                muted: speakers.GetMute()?.as_bool(),
+                input: mic.GetMute()?.as_bool(),
+                speakers,
+                mic,
+                cursor,
+            }
+        };
+        let folder = env::temp_dir().join(format!("vela-audio-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let cfg = Settings {
+            mode: 0,
+            track: false,
+            layout: [
+                "Audio Output",
+                "Microphone",
+                "Now Playing Mini",
+                "Now Playing Bar",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Default::default()
+        };
+        cfg.save(&folder.join("VelaDock/settings.json"))?;
+        report.push_str("Windows Core Audio + MediaPlayer (silent playlist)\n");
+        for binary in ["vela.exe", "vela32.exe"] {
+            let mut app = TestApp(
+                Command::new(env::current_exe()?.with_file_name(binary))
+                    .env("LOCALAPPDATA", &folder)
+                    .spawn()?,
+            );
+            let pid = app.0.id();
+            wait("dock", || window(pid).is_some_and(visible))?;
+            let h = window(pid).ok_or("Launch failed")?;
+            wait("playing", || {
+                session.PlaybackState().ok() == Some(MediaPlaybackState::Playing)
+            })?;
+            sleep(Duration::from_secs(2));
+            if !owns_session() {
+                return Err("QA session no longer active".into());
+            }
+            let (x, target) = if unsafe { sound.speakers.GetMasterVolumeLevelScalar()? } > 0.5 {
+                (52, 0.25)
+            } else {
+                (126, 0.75)
+            };
+            click(h, x, 45)?;
+            wait("volume", || unsafe {
+                sound
+                    .speakers
+                    .GetMasterVolumeLevelScalar()
+                    .is_ok_and(|v| (v - target).abs() < 0.03)
+            })?;
+            for (endpoint, x, label) in
+                [(&sound.speakers, 261, "speaker"), (&sound.mic, 205, "mic")]
+            {
+                let initial = unsafe { endpoint.GetMute()?.as_bool() };
+                for on in [!initial, initial] {
+                    click(h, x, 30)?;
+                    wait(label, || unsafe {
+                        endpoint.GetMute().is_ok_and(|v| v.as_bool() == on)
+                    })?;
+                }
+            }
+            report.push_str(&format!(
+                "{binary}   volume, speaker and mic mute / restore   OK\n"
+            ));
+            for state in [MediaPlaybackState::Paused, MediaPlaybackState::Playing] {
+                click(h, 328, 30)?;
+                wait("play/pause", || session.PlaybackState().ok() == Some(state))?;
+            }
+            let index = list.CurrentItemIndex()?;
+            click(h, 561, 30)?;
+            wait("next track", || {
+                list.CurrentItemIndex().ok() == Some((index + 1) % 3)
+            })?;
+            wait("new track playing", || {
+                session.PlaybackState().ok() == Some(MediaPlaybackState::Playing)
+            })?;
+            sleep(Duration::from_secs(2));
+            click(h, 487, 41)?;
+            wait("seek", || {
+                session
+                    .Position()
+                    .is_ok_and(|v| (500_000_000..800_000_000).contains(&v.Duration))
+            })?;
+            report.push_str("   pause, play, next, seek via dock   OK\n");
+            unsafe {
+                PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            wait("close", || app.0.try_wait().ok().flatten().is_some())?;
+            if !app.0.wait()?.success() {
+                return Err("Unexpected player test exit".into());
+            }
+        }
+        player.Close()?;
         fs::remove_dir_all(folder)?;
         Ok(())
     }
