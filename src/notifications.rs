@@ -3,14 +3,23 @@ use windows::UI::Notifications::{KnownNotificationBindings, Management::*, Notif
 type Result<T> = std::result::Result<T, String>;
 const UNAVAILABLE: &str = "Для уведомлений нужна пакетная версия VelaDock с разрешением Windows.";
 const DENIED: &str = "Доступ к уведомлениям выключен";
-pub fn request() -> Result<()> {
-    let listener = UserNotificationListener::Current().map_err(|_| UNAVAILABLE)?;
-    // Permission must be requested on the UI thread, but never wait for its dialog there.
-    let op = listener.RequestAccessAsync().map_err(|_| UNAVAILABLE)?;
-    std::thread::spawn(move || {
-        let _ = op.join();
-    });
-    Ok(())
+pub type Permission = windows_future::IAsyncOperation<UserNotificationListenerAccessStatus>;
+pub fn request() -> Result<Permission> {
+    UserNotificationListener::Current()
+        .and_then(|listener| listener.RequestAccessAsync())
+        .map_err(|_| UNAVAILABLE.into())
+}
+
+pub fn finish(op: &Permission) -> Option<Result<()>> {
+    match op.Status() {
+        Ok(windows_future::AsyncStatus::Started) => None,
+        Ok(windows_future::AsyncStatus::Completed) => Some(match op.GetResults() {
+            Ok(UserNotificationListenerAccessStatus::Allowed) => Ok(()),
+            Ok(_) => Err(DENIED.into()),
+            Err(_) => Err(UNAVAILABLE.into()),
+        }),
+        _ => Some(Err(UNAVAILABLE.into())),
+    }
 }
 
 pub fn whatsapp() -> Result<Card> {

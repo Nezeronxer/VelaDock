@@ -489,10 +489,23 @@ impl Dock {
     }
 
     pub(super) fn poll_login(&mut self) {
-        let Some(login) = &self.login else { return };
-        let Some(result) = login.finish() else { return };
-        let name = login.service.clone();
-        self.login = None;
+        let (name, result) = if let Some(done) = self
+            .permission
+            .as_ref()
+            .and_then(crate::notifications::finish)
+        {
+            self.permission = None;
+            if done.is_ok() {
+                self.cfg.whatsapp_notifications = true;
+            }
+            ("WhatsApp".into(), done)
+        } else {
+            let Some(login) = &self.login else { return };
+            let Some(result) = login.finish() else { return };
+            let name = login.service.clone();
+            self.login = None;
+            (name, result)
+        };
         match result {
             Ok(()) => {
                 let id = if let Some(i) = net::CALENDARS.iter().position(|s| s == &name) {
@@ -772,19 +785,24 @@ impl Dock {
             }
             "WhatsApp" => {
                 u.label("Разрешение Windows охватывает уведомления всех приложений. VelaDock показывает только число уведомлений WhatsApp и заголовок последнего. Эти данные не сохраняются.");
-                if self.cfg.whatsapp_notifications && u.button("Отключить в VelaDock").clicked()
+                if self.permission.is_some() {
+                    u.weak("Ожидается разрешение Windows…");
+                    if u.button("Отменить подключение").clicked() {
+                        self.permission = None;
+                    }
+                } else if self.cfg.whatsapp_notifications
+                    && u.button("Отключить в VelaDock").clicked()
                 {
                     self.cfg.whatsapp_notifications = false;
                     self.feeds.refresh(id);
                     self.save();
                 }
-                if u.button("Запросить доступ Windows").clicked() {
+                if self.permission.is_none() && u.button("Запросить доступ Windows").clicked()
+                {
                     match crate::notifications::request() {
-                        Ok(()) => {
-                            self.cfg.whatsapp_notifications = true;
+                        Ok(op) => {
                             self.err.clear();
-                            self.feeds.refresh(id);
-                            self.save();
+                            self.permission = Some(op);
                         }
                         Err(e) => self.err = e,
                     }
