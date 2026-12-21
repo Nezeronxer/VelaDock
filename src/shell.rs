@@ -673,6 +673,70 @@ fn small_icon(path: &str) -> Option<egui::ColorImage> {
         ok.then(|| egui::ColorImage::from_rgba_premultiplied([32, 32], &rgba))
     }
 }
+pub fn saver() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut status).is_ok() && status.SystemStatusFlag == 1 }
+}
+
+#[derive(Clone)]
+pub struct Removable {
+    pub root: String,
+    volume: [u16; 64],
+}
+
+impl Removable {
+    fn read(root: String) -> Option<Self> {
+        if drive_type(&root) != 2 {
+            return None;
+        }
+        let mut volume = [0; 64];
+        unsafe {
+            use windows::Win32::System::Diagnostics::Debug::*;
+            let name = HSTRING::from(&root);
+            // Empty readers retain their drive letters after the media is ejected.
+            let mut previous = THREAD_ERROR_MODE::default();
+            SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&mut previous)).ok()?;
+            let mounted = GetVolumeInformationW(&name, None, Some(&mut 0), None, None, None)
+                .and_then(|()| GetVolumeNameForVolumeMountPointW(&name, &mut volume));
+            let _ = SetThreadErrorMode(previous, None);
+            mounted.ok()?;
+        }
+        Some(Self { root, volume })
+    }
+    pub fn list() -> Vec<Self> {
+        let drives = unsafe { GetLogicalDrives() };
+        (b'A'..=b'Z')
+            .filter(|letter| drives & (1 << (*letter - b'A')) != 0)
+            .filter_map(|letter| Self::read(format!("{}:\\", char::from(letter))))
+            .collect()
+    }
+    pub fn eject(&self, hwnd: HWND) -> Result<()> {
+        // A newly mounted device may reuse the previous drive letter.
+        if !Self::read(self.root.clone()).is_some_and(|disk| disk.volume == self.volume) {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(&self.root), None)?;
+            let menu: IContextMenu = item.BindToHandler(None, &BHID_SFUIObject)?;
+            let popup = CreatePopupMenu()?;
+            let result = menu
+                .QueryContextMenu(popup, 0, 1, 0x7fff, CMF_NORMAL)
+                .ok()
+                .and_then(|()| {
+                    menu.InvokeCommand(&CMINVOKECOMMANDINFO {
+                        cbSize: size_of::<CMINVOKECOMMANDINFO>() as _,
+                        hwnd,
+                        lpVerb: s!("Eject"),
+                        nShow: SW_SHOWNORMAL.0,
+                        ..Default::default()
+                    })
+                });
+            let _ = DestroyMenu(popup);
+            result
+        }
+    }
+}
+
 pub fn battery() -> Option<(u8, bool)> {
     let mut b = SYSTEM_POWER_STATUS::default();
     unsafe {

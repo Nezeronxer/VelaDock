@@ -210,6 +210,14 @@ mod vm {
             ],
             "launch" | "zoomed" => &["Clock", "Apps", "Recycle Bin", "CPU", "RAM", "Audio Output"],
             "profiles" => &["Battery", "Audio Output", "CPU", "RAM", "Clock"],
+            "switches" => &[
+                "Clock",
+                "Quick Toggles",
+                "Keyboard",
+                "Tray",
+                "Battery",
+                "CPU",
+            ],
             "controls" | "small" | "large" => &[
                 "Theme Toggle",
                 "Language",
@@ -394,6 +402,9 @@ mod vm {
         if preset == "small" {
             cfg.size = 0;
             cfg.theme = 1;
+        }
+        if preset == "switches" {
+            cfg.switches = [true; 8];
         }
         if preset == "large" {
             cfg.size = 2;

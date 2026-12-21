@@ -17,6 +17,7 @@ pub enum Control {
     Tray,
     Quiet,
     Flight,
+    Saver,
 }
 
 fn tray(client: &IUIAutomation, dock: isize, anchor: POINT) -> Result<()> {
@@ -157,6 +158,7 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
     let (key, id) = match action {
         Control::Quiet if modern => (VK_N, "DoNotDisturbButton"),
         Control::Quiet => (VK_A, "Microsoft.QuickAction.QuietHours"),
+        Control::Saver => (VK_A, "Microsoft.QuickAction.BatterySaver"),
         _ => (VK_A, "Microsoft.QuickAction.AirplaneMode"),
     };
     let condition =
@@ -231,7 +233,9 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
                     if now == before {
                         return Err(Error::from(E_FAIL));
                     }
-                    let name = if matches!(action, Control::Quiet) {
+                    let name = if matches!(action, Control::Saver) {
+                        "Экономия энергии"
+                    } else if matches!(action, Control::Quiet) {
                         "Не беспокоить"
                     } else {
                         "Режим полёта"
@@ -289,6 +293,9 @@ pub fn activate(action: Control, dock: HWND) -> Receiver<String> {
         let message = result.unwrap_or_else(|_| {
             match action {
                 Control::Tray => shell::shortcut(&[VK_LWIN, VK_B]),
+                Control::Saver => {
+                    shell::open("ms-settings:powersleep");
+                }
                 Control::Flight => {
                     shell::open("ms-settings:network-airplanemode");
                 }

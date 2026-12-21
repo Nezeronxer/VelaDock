@@ -251,10 +251,13 @@ pub struct Glass {
     stable: u8,
 }
 impl Glass {
-    pub fn interval(&self) -> u64 {
+    pub fn interval(&self, saver: bool) -> u64 {
+        if saver {
+            return 350;
+        }
         if self.stable > 8 { 220 } else { 50 }
     }
-    pub fn render(&mut self, ui: &Ui, h: HWND, r: Rect, active: bool, tint: u8) {
+    pub fn render(&mut self, ui: &Ui, h: HWND, r: Rect, active: bool, tint: u8, saver: bool) {
         if crate::shell::windows_build() < 19041 {
             return;
         }
@@ -279,7 +282,7 @@ impl Glass {
         }
         if self
             .last
-            .is_none_or(|t| t.elapsed().as_millis() >= self.interval() as u128)
+            .is_none_or(|t| t.elapsed().as_millis() >= self.interval(saver) as u128)
         {
             self.last = Some(Instant::now());
             let mut bounds = RECT::default();

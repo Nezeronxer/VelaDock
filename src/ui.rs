@@ -93,6 +93,8 @@ pub struct Dock {
     pub feeds: net::Feeds,
     system_action: Option<(Control, Receiver<String>)>,
     radio_tab: usize,
+    switches: switches::Switches,
+    pub saver: bool,
     batteries: radio::Batteries,
     radios: radio::State,
     updating: Option<Receiver<Result<radio::State, String>>>,
@@ -192,6 +194,8 @@ impl Dock {
             feeds: net::Feeds::default(),
             system_action: None,
             radio_tab: 0,
+            switches: Default::default(),
+            saver: shell::saver(),
             batteries: Default::default(),
             radios: Default::default(),
             updating: None,
@@ -419,6 +423,7 @@ impl Dock {
                 elapsed = true;
             }
         }
+        elapsed |= self.switch_tick(now);
         elapsed |= self.launch.attention.remove(&self.last.0.addr()).is_some();
         if self.timer.running() && self.timer.remaining_seconds(ms, self.cfg.timer) == 0 {
             self.timer.reset();
@@ -456,6 +461,7 @@ impl Dock {
         }
         self.now = now;
         self.animate = shell::animations();
+        self.saver = shell::saver();
         if self.layout_has("Theme Toggle") || self.page == "widgets" {
             self.light_theme = shell::light_theme();
         }
@@ -544,6 +550,7 @@ impl Dock {
                 1.1 * ((self.batteries.levels.len() + usize::from(self.m.power.is_some()))
                     .clamp(1, 4) as f32)
             }
+            "Quick Toggles" => 0.58 * veladock::quick::width(&self.buttons()),
             "Recorder" => 2.25,
             "Talk" => 1.65,
             "Smart Search" => 2.8,
@@ -671,7 +678,8 @@ impl Dock {
         if self.page == "Wallpaper Gallery" {
             self.wallpaper_open();
         }
-        if id == "Quick Toggles" {
+        if self.page == "Quick Toggles" && self.updating.is_none() {
+            self.radios = Default::default();
             self.updating = Some(radio::start(self.radio_tab, radio::Action::Read));
         }
         if matches!(id, "Audio Output" | "Microphone") {
@@ -738,7 +746,14 @@ impl Dock {
             .frame(Frame::NONE.fill(self.background()))
             .show(ctx, |ui| {
                 let mut r = ui.max_rect();
-                glass.render(ui, hwnd, r, self.cfg.theme == 0, self.cfg.opacity);
+                glass.render(
+                    ui,
+                    hwnd,
+                    r,
+                    self.cfg.theme == 0,
+                    self.cfg.opacity,
+                    self.saver,
+                );
                 let margin = 37. + self.profile_width();
                 text(
                     ui,
@@ -870,6 +885,7 @@ impl Dock {
                 bar,
                 self.cfg.theme == 0 && self.page.is_empty(),
                 self.cfg.opacity,
+                self.saver,
             );
             let bounds =
                 Rect::from_min_size(r.min + vec2(panel_left, 0.), vec2(panel_width, r.height()));
@@ -915,6 +931,7 @@ impl Dock {
                                 "settings" => "Настройки",
                                 "profiles" => "Профили",
                                 "Wallpaper Gallery" => "Обои",
+                                "Quick Toggles" => "Быстрые переключатели",
                                 "switch" => "Открытые окна",
                                 "stack" => stem(&self.launch.stack),
                                 "group" => "Группа приложений",
@@ -1419,7 +1436,7 @@ impl Dock {
             "Show Desktop" => shell::shortcut(&[VK_LWIN, VK_D]),
             "Language" => shell::shortcut(&[VK_LWIN, VK_SPACE]),
             "Keyboard" => {
-                shell::open("osk.exe");
+                shell::shortcut(&[VK_LWIN, VK_CONTROL, VK_O]);
             }
             "Do Not Disturb" => self.control(Control::Quiet),
             "Theme Toggle" => {
@@ -1448,14 +1465,7 @@ impl Dock {
                     }
                 }
             }
-            "Quick Toggles" => {
-                let tab = [0.3, 0.6, 0.8].partition_point(|&edge| portion >= edge);
-                if tab != self.radio_tab && self.page == id {
-                    self.page.clear();
-                }
-                self.radio_tab = tab;
-                self.go(id);
-            }
+            "Quick Toggles" => self.switch_click(portion),
             _ => self.go(id),
         }
     }
@@ -2386,14 +2396,7 @@ impl Dock {
                 p.circle_filled(c, h * 0.37, fg.gamma_multiply(0.065));
                 tiles::glyph(ui, c, icon, alt, 17. * s, fg);
             }
-            "Quick Toggles" => tiles::controls(
-                ui,
-                r,
-                fg,
-                (self.page == id).then_some(self.radio_tab),
-                self.updating.is_some(),
-                accent,
-            ),
+            "Quick Toggles" => self.paint_switches(ui, r, fg, accent),
             "Wallpaper Gallery" => self.wallpaper_tile(ui, r),
             _ => {
                 if let Some(data) = self.feeds.values.get(id) {
@@ -2557,104 +2560,6 @@ impl Dock {
         }
     }
 
-    fn quick(&mut self, ui: &mut Ui) {
-        use radio::Action;
-        if let Some(pending) = &self.updating {
-            match pending.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
-                    return;
-                }
-                Ok(Ok(state)) => {
-                    self.radios = state;
-                    self.err.clear();
-                }
-                Ok(Err(e)) => {
-                    self.err = e;
-                    self.radios = Default::default();
-                }
-                Err(_) => self.err = "Нет ответа от Windows".into(),
-            }
-            self.updating = None;
-        }
-        let mut action = None;
-        ui.horizontal_wrapped(|u| {
-            for (i, label) in radio::LABELS.iter().enumerate() {
-                if u.selectable_value(&mut self.radio_tab, i, *label).changed() {
-                    self.radios = Default::default();
-                    action = Some(Action::Read);
-                }
-            }
-        });
-        for (radio, title, on) in &self.radios.controls {
-            let mut active = *on;
-            if ui.checkbox(&mut active, title).changed() {
-                action = Some(Action::Change(radio.clone(), active));
-            }
-        }
-        for (name, on, level) in &self.radios.devices {
-            ui.horizontal(|u| {
-                u.colored_label(
-                    if *on {
-                        GREEN
-                    } else {
-                        u.visuals().weak_text_color()
-                    },
-                    "●",
-                );
-                u.label(name);
-                if let Some(n) = level {
-                    u.strong(format!("{n}%"));
-                }
-                u.weak(if *on {
-                    "Подключено"
-                } else {
-                    "Сопряжено"
-                });
-            });
-        }
-        if let Some(mut on) = self.radios.hotspot
-            && ui.checkbox(&mut on, "Мобильная точка доступа").changed()
-        {
-            action = Some(Action::Hotspot(on));
-        }
-        if self.radio_tab == 0 && !self.radios.profiles.is_empty() {
-            ui.label("Сохранённые сети поблизости");
-            for profile in &self.radios.profiles {
-                ui.horizontal(|u| {
-                    u.label(format!("{}   {} %", profile.name, profile.quality));
-                    if u.button(if profile.connected {
-                        "Отключиться"
-                    } else {
-                        "Подключиться"
-                    })
-                    .clicked()
-                    {
-                        action = Some(Action::Join(profile.clone()));
-                    }
-                });
-            }
-        } else if self.radio_tab == 3 {
-            if ui.button("Переключить режим полёта").clicked() {
-                self.control(Control::Flight);
-                return;
-            }
-            ui.weak("Если в быстрых настройках нет кнопки, откроется страница Windows.");
-        } else if self.radios.controls.is_empty() && self.radios.hotspot.is_none() {
-            ui.weak("Windows не предоставила доступный адаптер.");
-        }
-        ui.horizontal(|u| {
-            if u.button("Обновить").clicked() {
-                action = Some(Action::Read);
-            }
-            if u.button("Открыть настройки Windows").clicked() {
-                shell::open(radio::SETTINGS[self.radio_tab]);
-            }
-        });
-        if let Some(a) = action {
-            self.updating = Some(radio::start(self.radio_tab, a));
-        }
-    }
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Quick Toggles" => self.quick(ui),
@@ -2860,6 +2765,7 @@ mod phone;
 mod productivity;
 mod reminders;
 mod search;
+mod switches;
 mod system;
 mod tiles;
 mod wallpaper;

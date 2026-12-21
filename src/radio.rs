@@ -2,6 +2,7 @@ use std::{
     ptr,
     sync::mpsc::{self, Receiver},
 };
+use veladock::quick::*;
 use windows::{
     Devices::Radios::*,
     Networking::{Connectivity::NetworkInformation, NetworkOperators::*},
@@ -9,13 +10,16 @@ use windows::{
     core::{GUID, HSTRING, PCWSTR},
 };
 
-pub const SETTINGS: [&str; 4] = [
+pub const SETTINGS: [&str; 8] = [
     "ms-settings:network-wifi",
     "ms-settings:bluetooth",
     "ms-settings:network-mobilehotspot",
     "ms-settings:network-airplanemode",
+    "ms-settings:network-ethernet",
+    "ms-settings:powersleep",
+    "ms-settings:notifications",
+    "ms-settings:devicesconnected",
 ];
-pub const LABELS: [&str; 4] = ["Wi-Fi", "Bluetooth", "Точка доступа", "В самолёте"];
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone)]
@@ -104,6 +108,75 @@ impl Client {
             check(WlanConnect(self.0, &p.interface, &params, None))
         }
     }
+}
+
+#[derive(Default)]
+pub struct Summary {
+    pub wifi: Option<bool>,
+    pub wireless: [Vec<(Radio, bool)>; 2],
+    pub internet: bool,
+    pub ethernet: Vec<(String, bool)>,
+    pub hotspot: Option<bool>,
+    pub usb: Vec<crate::shell::Removable>,
+}
+pub fn inspect() -> Receiver<Summary> {
+    use windows::Networking::Connectivity::NetworkConnectivityLevel as Level;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut state = Summary {
+            usb: crate::shell::Removable::list(),
+            ..Default::default()
+        };
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            let _ = tx.send(state);
+            return;
+        }
+        if let Ok(radios) = Radio::GetRadiosAsync().and_then(|op| op.join()) {
+            if cfg!(target_arch = "x86_64") {
+                state.wifi = Some(false);
+            }
+            for radio in radios {
+                let slot = match radio.Kind() {
+                    Ok(RadioKind::WiFi) => {
+                        state.wifi = Some(true);
+                        WIFI
+                    }
+                    Ok(RadioKind::Bluetooth) => BLUETOOTH,
+                    _ => continue,
+                };
+                if let Ok(s @ (RadioState::On | RadioState::Off)) = radio.State() {
+                    state.wireless[slot].push((radio, s == RadioState::On));
+                }
+            }
+        }
+        if let Ok(profiles) = NetworkInformation::GetConnectionProfiles() {
+            for p in profiles {
+                let Ok(level) = p.GetNetworkConnectivityLevel() else {
+                    continue;
+                };
+                if level == Level::None {
+                    continue;
+                }
+                let online = level == Level::InternetAccess;
+                match p.NetworkAdapter().and_then(|a| a.IanaInterfaceType()) {
+                    Ok(6) => state.ethernet.push((
+                        p.ProfileName()
+                            .map_or_else(|_| "Ethernet".into(), |s| s.to_string()),
+                        online,
+                    )),
+                    Ok(71) => {
+                        state.internet |= online;
+                        state.wifi = Some(true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        state.hotspot = status(HOTSPOT).ok().and_then(|s| s.hotspot);
+        let _ = tx.send(state);
+        unsafe { CoUninitialize() };
+    });
+    rx
 }
 
 #[derive(Default)]
@@ -273,8 +346,9 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
     let permission = matches!(action, Action::Change(..)).then(Radio::RequestAccessAsync);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            let _ = tx.send(Err("Не удалось подключиться к Windows".into()));
+            return;
         }
         let run = || -> Result<State> {
             let err = |e: windows::core::Error| e.to_string();
@@ -321,6 +395,7 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
             status(tab)
         };
         let _ = tx.send(run());
+        unsafe { CoUninitialize() };
     });
     rx
 }

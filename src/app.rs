@@ -166,6 +166,9 @@ impl View {
                         .clamp(30_000, 240_000),
                 ),
         );
+        if dock.saver {
+            self.frame_interval = self.frame_interval.max(Duration::from_secs_f64(1. / 30.));
+        }
         let p = m.position();
         let sz = m.size();
         let scale = m.scale_factor() as f32;
@@ -660,7 +663,7 @@ impl ApplicationHandler for Runner {
                 let glass = f.dock.cfg.theme == 0
                     && (idx != f.active || (f.dock.page.is_empty() && f.dock.picker.is_none()));
                 if glass {
-                    delay = delay.min(view.glass.interval());
+                    delay = delay.min(view.glass.interval(f.dock.saver));
                 }
                 if changed || glass || (idx == f.active && (busy || f.dock.page == "preview")) {
                     view.window.request_redraw();

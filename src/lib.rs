@@ -8,6 +8,7 @@ pub mod oauth;
 #[cfg(any(windows, test))]
 pub mod opencode;
 pub mod phone;
+pub mod quick;
 pub mod revenue;
 pub mod search;
 pub mod storage;
@@ -237,6 +238,7 @@ pub struct Settings {
     pub profiles: Vec<layout::Profile>,
     pub active: usize,
     pub style: layout::Style,
+    pub switches: [bool; 8],
     pub top: bool,
     pub theme: usize,
     pub size: usize,
@@ -313,6 +315,7 @@ impl Default for Settings {
             profiles: vec![layout::Profile::default()],
             active: 0,
             style: Default::default(),
+            switches: quick::DEFAULT,
             top: false,
             theme: 3,
             size: 1,

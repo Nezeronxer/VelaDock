@@ -427,90 +427,141 @@ pub(super) fn sound(u: &Ui, r: Rect, fg: Color32, m: &Metrics) {
     }
 }
 
-pub(super) fn controls(
-    u: &Ui,
-    r: Rect,
-    fg: Color32,
-    tab: Option<usize>,
-    busy: bool,
-    accent: Color32,
-) {
-    let s = r.height() / 52.;
-    let p = u.painter();
-    let w = r.width() / 5.;
-    for (i, (code, alt)) in [
-        ('\u{e701}', "Wi"),
-        ('\u{e702}', "BT"),
-        ('\u{e704}', "◎"),
-        ('\u{e709}', "✈"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let wide = i < 2;
-        let x = w * match i {
-            0 => 0.75,
-            1 => 2.25,
-            2 => 3.5,
-            _ => 4.5,
-        };
-        let at = pos2(r.left() + x, r.center().y);
-        let width = w * if wide { 1.5 } else { 1. };
-        let b = Rect::from_center_size(at, vec2(width - 4. * s, 28. * s));
-        let k = effects::tween(
-            u,
-            u.id().with(("radio", i)),
-            f32::from(tab == Some(i)),
-            0.16,
-            OUT,
-        );
-        p.rect_filled(b, 14. * s, fg.gamma_multiply(0.07));
-        if k > 0. {
-            p.rect_filled(b, 14. * s, accent.gamma_multiply(0.12 * k));
-            p.rect_stroke(
-                b,
-                14. * s,
-                Stroke::new(s, accent.gamma_multiply(k)),
-                StrokeKind::Inside,
-            );
+impl Dock {
+    pub(super) fn paint_switches(&mut self, u: &Ui, r: Rect, fg: Color32, accent: Color32) {
+        use veladock::quick::*;
+        let s = r.height() / 52.;
+        let buttons = self.buttons();
+        let tab = (self.page == "Quick Toggles").then_some(self.radio_tab);
+        let busy = self.updating.is_some();
+        let time = u.input(|i| i.time);
+        if buttons.is_empty() {
+            text(u, r.center(), "+", 18. * s, fg);
+            return;
         }
-        let ink = if tab == Some(i) { accent } else { fg };
-        let pos = if wide {
-            at - vec2(width * 0.18, 0.)
-        } else {
-            at
-        };
-        let connecting = tab == Some(i) && busy && i == 0 && effects::enabled(u);
-        if connecting {
-            let t = u.input(|i| i.time as f32);
-            for n in 0..3 {
-                let phase = (t - n as f32 * 0.22).rem_euclid(1.3) / 1.3;
-                let a = 0.24 + 0.76 * (phase * std::f32::consts::PI).sin().powi(2);
-                let points = (0..=12)
-                    .map(|j| {
-                        pos + vec2(0., 4.) * s
-                            + Vec2::angled(
-                                (j as f32 / 12. - 0.5) * 1.75 - std::f32::consts::FRAC_PI_2,
-                            ) * (2. + 3. * n as f32)
-                                * s
-                    })
-                    .collect();
-                p.add(Shape::line(
-                    points,
-                    Stroke::new(1.8 * s, ink.gamma_multiply(a)),
-                ));
-            }
+        let live = self.page != "widgets" || self.cfg.layout.iter().any(|k| k == "Quick Toggles");
+        let w = r.width() / width(&buttons);
+        let row = &mut self.switches.row;
+        if row.layout(
+            time,
+            buttons.iter().map(|&k| (LABELS[k], w * units(k))),
+            live && self.animate,
+        ) {
             u.ctx().request_repaint();
-        } else {
-            glyph(u, pos, code, alt, 13. * s, ink);
         }
-        if wide {
-            p.vline(
-                at.x + 2. * s,
-                at.y - 6. * s..=at.y + 6. * s,
-                Stroke::new(0.75 * s, ink.gamma_multiply(0.27)),
+        let departed = row.departing(time);
+        for (i, slot) in buttons
+            .into_iter()
+            .filter_map(|i| Some((i, row.position(LABELS[i], time)?)))
+            .chain(
+                departed
+                    .iter()
+                    .filter_map(|(n, v)| Some((LABELS.iter().position(|k| k == n)?, *v))),
+            )
+        {
+            let (code, alt) = match i {
+                WIFI => ('\u{e701}', "Wi"),
+                BLUETOOTH => ('\u{e702}', "BT"),
+                HOTSPOT => ('\u{e704}', "◎"),
+                FLIGHT => ('\u{e709}', "✈"),
+                ETHERNET => ('\u{e839}', "LAN"),
+                SAVER => ('\u{ec0a}', "♧"),
+                QUIET => ('\u{e708}', "☾"),
+                _ => ('\u{e898}', "⏏"),
+            };
+            let selected = match i {
+                WIFI | BLUETOOTH => self.switches.live.wireless[i].iter().any(|(_, on)| *on),
+                HOTSPOT => self.switches.live.hotspot == Some(true),
+                ETHERNET => self.switches.live.ethernet.iter().any(|(_, on)| *on),
+                SAVER => self.saver,
+                _ => false,
+            };
+            let wide = wide(i);
+            let width = slot.width;
+            let at = pos2(r.left() + slot.x + 0.5 * width, r.center().y);
+            let size = (0.5 + 0.5 * slot.opacity).max(0.);
+            let b = Rect::from_center_size(at, vec2((width - 4. * s).max(1.), 28. * s) * size);
+            let mut p = u.painter().clone();
+            p.multiply_opacity(slot.opacity);
+            if u.input(|i| i.pointer.hover_pos().is_some_and(|pt| b.contains(pt)))
+                && self.page != "widgets"
+            {
+                p.rect_filled(b, 14. * s, fg.gamma_multiply(0.08));
+            }
+            let k = effects::tween(
+                u,
+                u.id().with(("radio", i)),
+                f32::from(tab == Some(i) || selected),
+                0.16,
+                OUT,
             );
-            glyph(u, at + vec2(width * 0.23, 0.), '\u{e76c}', "›", 8. * s, ink);
+            p.rect_filled(b, 14. * s, fg.gamma_multiply(0.07));
+            if k > 0. {
+                p.rect_filled(b, 14. * s, accent.gamma_multiply(0.12 * k));
+                p.rect_stroke(
+                    b,
+                    14. * s,
+                    Stroke::new(s, accent.gamma_multiply(k)),
+                    StrokeKind::Inside,
+                );
+            }
+            let ink = if selected || tab == Some(i) {
+                accent
+            } else {
+                fg
+            }
+            .gamma_multiply(slot.opacity);
+            let pos = if wide {
+                at - vec2(width * 0.18, 0.)
+            } else {
+                at
+            };
+            let connecting = self.radio_tab == i && busy && i == 0 && effects::enabled(u);
+            if i == EJECT {
+                p.add(Shape::convex_polygon(
+                    vec![
+                        pos + vec2(-6., 2.) * s,
+                        pos + vec2(0., -5.) * s,
+                        pos + vec2(6., 2.) * s,
+                    ],
+                    ink,
+                    Stroke::NONE,
+                ));
+                p.line_segment(
+                    [pos + vec2(-5., 5.) * s, pos + vec2(5., 5.) * s],
+                    Stroke::new(1.7 * s, ink),
+                );
+            } else if connecting {
+                let t = u.input(|i| i.time as f32);
+                for n in 0..3 {
+                    let phase = (t - n as f32 * 0.22).rem_euclid(1.3) / 1.3;
+                    let a = 0.24 + 0.76 * (phase * std::f32::consts::PI).sin().powi(2);
+                    let points = (0..=12)
+                        .map(|j| {
+                            pos + vec2(0., 4.) * s
+                                + Vec2::angled(
+                                    (j as f32 / 12. - 0.5) * 1.75 - std::f32::consts::FRAC_PI_2,
+                                ) * (2. + 3. * n as f32)
+                                    * s
+                        })
+                        .collect();
+                    p.add(Shape::line(
+                        points,
+                        Stroke::new(1.8 * s, ink.gamma_multiply(a)),
+                    ));
+                }
+                u.ctx().request_repaint();
+            } else {
+                glyph(u, pos, code, alt, 13. * s, ink);
+            }
+            if wide {
+                p.vline(
+                    at.x + 2. * s,
+                    at.y - 6. * s..=at.y + 6. * s,
+                    Stroke::new(0.75 * s, ink.gamma_multiply(0.27)),
+                );
+                glyph(u, at + vec2(width * 0.23, 0.), '\u{e76c}', "›", 8. * s, ink);
+            }
         }
     }
 }

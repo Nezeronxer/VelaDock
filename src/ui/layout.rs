@@ -114,6 +114,9 @@ impl Dock {
         ui.collapsing("Приложения и кнопка «Пуск»", |u| {
             self.app_settings(u)
         });
+        ui.collapsing("Быстрые переключатели", |u| {
+            self.switch_settings(u)
+        });
         ui.collapsing("Профили панели", |u| {
             self.profile_list(u, true);
             u.horizontal(|u| {
