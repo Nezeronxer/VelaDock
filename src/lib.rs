@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agenda;
+pub mod catalog;
 pub mod feeds;
 pub mod launcher;
 pub mod layout;

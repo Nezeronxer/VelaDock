@@ -155,7 +155,6 @@ impl Dock {
     }
     pub(super) fn paint_apps(&mut self, u: &mut Ui, r: Rect, fg: Color32, hover: bool) {
         let s = r.height() / 52.;
-        let step = self.height() - 9.;
         let p = u.painter().clone();
         let start = self
             .cfg
@@ -169,6 +168,12 @@ impl Dock {
         });
         let cursor = u.input(|i| i.pointer.hover_pos()).filter(|_| hover);
         let count = self.launchers.len() + usize::from(self.cfg.style.start);
+        let count = if live { count } else { count.min(4) };
+        let step = if live {
+            self.height() - 9.
+        } else {
+            (r.width() - 8.) / count.max(1) as f32
+        };
         let pointer = shell::client_cursor(self.hwnd, u.ctx().pixels_per_point());
         let gap = if live && self.launch.external {
             self.drop_index(pointer)
@@ -286,7 +291,11 @@ impl Dock {
                 0.20,
                 veladock::motion::RISE,
             );
-            let base = self.icon_size();
+            let base = if live {
+                self.icon_size()
+            } else {
+                (step * 0.72).min(r.height() * 0.74)
+            };
             let lift = effects::tween(
                 u,
                 key.with("lift"),
@@ -995,6 +1004,9 @@ impl Dock {
             self.page = "recycle".into();
             return;
         }
+        self.pin_at(p, path);
+    }
+    pub(super) fn pin_at(&mut self, p: Pos2, path: String) {
         let idx = self.drop_index(p);
         self.pin(path.clone());
         self.regroup();

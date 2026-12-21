@@ -143,6 +143,7 @@ impl Dock {
         id: &str,
         fg: Color32,
         now: chrono::DateTime<Local>,
+        preview: bool,
     ) {
         let p = ui.painter();
         let c = r.center();
@@ -166,7 +167,7 @@ impl Dock {
             .get(id)
             .and_then(|v| v.value.split_whitespace().next())
             .filter(|s| s.ends_with('°'))
-            .unwrap_or("—");
+            .unwrap_or(if preview { "19°" } else { "—" });
         match id {
             "Clock" => {
                 let hour = now

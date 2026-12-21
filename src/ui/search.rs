@@ -15,7 +15,7 @@ pub(super) struct Search {
 impl Dock {
     pub(super) fn start_search(&mut self) {
         self.smart.focus = true;
-        self.programs = files::installed();
+        self.shortcuts.scan();
     }
     pub(super) fn execute(&mut self, action: Action) {
         self.err.clear();

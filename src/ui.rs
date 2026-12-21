@@ -13,6 +13,13 @@ use veladock::{
 };
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
+#[derive(PartialEq, Eq)]
+enum Face {
+    Standard,
+    Inline,
+    Preview,
+}
+
 pub struct Dock {
     popup: effects::Popup,
     pub composed: bool,
@@ -95,6 +102,7 @@ pub struct Dock {
     smart: search::Search,
     phone: phone::Phone,
     programs: Vec<String>,
+    shortcuts: gallery::Shortcuts,
     pub feeds: net::Feeds,
     system_action: Option<(Control, Receiver<controls::Output>)>,
     tray_state: tray::Tray,
@@ -202,6 +210,7 @@ impl Dock {
             smart: Default::default(),
             phone: Default::default(),
             programs: vec![],
+            shortcuts: Default::default(),
             feeds: net::Feeds::default(),
             system_action: None,
             tray_state: Default::default(),
@@ -311,7 +320,7 @@ impl Dock {
             .retain(|h, _| self.apps.iter().any(|a| a.handle.0.addr() == *h));
         self.regroup();
         self.taskbar.refresh();
-        if self.layout_has("Storage") {
+        if self.layout_has("Storage") || self.page == "widgets" {
             self.storage = shell::storage(&self.cfg.drive);
         }
         self.recent.refresh(
@@ -490,6 +499,7 @@ impl Dock {
             self.light_theme = shell::light_theme();
         }
         self.poll_login();
+        self.shortcuts.update(&mut self.programs);
         if matches!(self.page.as_str(), "Audio Output" | "Microphone") {
             self.refresh_mixer();
         } else {
@@ -785,8 +795,8 @@ impl Dock {
         if id == "Smart Search" {
             self.start_search();
         }
-        if id == "Commands" {
-            self.programs = files::installed()
+        if matches!(self.page.as_str(), "Commands" | "widgets") {
+            self.shortcuts.scan()
         }
         if calendar::opens(id) || matches!(id, "Day Timeline" | "Screen Time") {
             self.calendar_options = false;
@@ -890,7 +900,7 @@ impl Dock {
                         Rect::from_min_size(pos2(x, r.top() + 4.), vec2(width, r.height() - 8.)),
                         &id,
                         false,
-                        false,
+                        Face::Standard,
                     );
                     x += width + f32::from(self.cfg.style.spacing);
                 }
@@ -1059,7 +1069,7 @@ impl Dock {
                                 "menu" => "VelaDock",
                                 "from" => "Конвертировать из",
                                 "to" => "Конвертировать в",
-                                s => s,
+                                s => veladock::catalog::title(s),
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.button(" × ").clicked() {
@@ -1194,7 +1204,7 @@ impl Dock {
                 effects::around(rect.center(), 0.5 + slot.opacity * 0.5, 0.),
                 |u| {
                     u.multiply_opacity(slot.opacity);
-                    self.paint(u, rect, &id, false, false);
+                    self.paint(u, rect, &id, false, Face::Standard);
                 },
             );
         }
@@ -1244,7 +1254,13 @@ impl Dock {
             let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
             let moving = self.drag.as_ref() == Some(id);
             ui.set_opacity(if moving { 0. } else { slot.opacity });
-            self.paint(ui, rect, id, resp.hovered(), inline);
+            self.paint(
+                ui,
+                rect,
+                id,
+                resp.hovered(),
+                if inline { Face::Inline } else { Face::Standard },
+            );
             ui.set_opacity(1.);
             if id == "Apps" {
                 ui.set_clip_rect(area);
@@ -1428,7 +1444,7 @@ impl Dock {
                 ghost
                     .painter()
                     .rect_filled(rect, self.cfg.style.radius, self.background());
-                self.paint(&mut ghost, rect, &id, true, false);
+                self.paint(&mut ghost, rect, &id, true, Face::Standard);
                 if release {
                     if r.contains(p) {
                         self.cfg.insert(&id, dest);
@@ -1697,7 +1713,10 @@ impl Dock {
             self.shot_menu(ui);
         }
         if !id.is_empty() {
-            if ui.button(format!("Открыть   {id}")).clicked() {
+            if ui
+                .button(format!("Открыть   {}", veladock::catalog::title(&id)))
+                .clicked()
+            {
                 self.go(&id)
             }
             if ui.button("Убрать с панели").clicked() {
@@ -1787,186 +1806,6 @@ impl Dock {
             self.quit = true;
         }
     }
-    fn gallery(&mut self, ui: &mut Ui) {
-        let full = ui.available_rect_before_wrap();
-        let side = (full.width() * 0.2).clamp(125., 220.);
-        let mut left = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-            full.min,
-            pos2(full.left() + side, full.bottom()),
-        )));
-        let query = left.add(
-            TextEdit::singleline(&mut self.filter)
-                .hint_text("Поиск виджетов")
-                .desired_width(side - 14.),
-        );
-        if query.changed() {
-            self.selected_tile = Some(0);
-        }
-        if !query.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
-            query.request_focus();
-        }
-        ScrollArea::vertical().id_salt("cats").show(&mut left, |u| {
-            for (i, g) in std::iter::once("Все виджеты")
-                .chain(GROUPS.iter().map(|g| g.0))
-                .enumerate()
-            {
-                let selected = self.group == i;
-                let b = Button::new(RichText::new(g).size(14.).color(if selected {
-                    Color32::WHITE
-                } else {
-                    u.visuals().text_color()
-                }))
-                .fill(if selected {
-                    self.accent()
-                } else {
-                    Color32::TRANSPARENT
-                });
-                if u.add_sized([side - 12., 29.], b).clicked() {
-                    self.group = i;
-                    self.selected_tile = None;
-                    self.filter.clear();
-                }
-            }
-        });
-        ui.painter().vline(
-            full.left() + side,
-            full.y_range(),
-            Stroke::new(1_f32, Color32::from_gray(90)),
-        );
-        let mut right = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-            pos2(full.left() + side + 15., full.top()),
-            full.max,
-        )));
-        right.horizontal(|u| {
-            u.heading(if self.group == 0 {
-                "Все виджеты"
-            } else {
-                GROUPS[self.group - 1].0
-            });
-            u.weak(format!("{} на панели", self.cfg.layout.len()));
-            u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                if u.button(" × ").clicked() {
-                    self.go("widgets")
-                }
-            });
-        });
-        let filter = self.filter.to_lowercase();
-        ScrollArea::vertical()
-            .id_salt(("gallery", self.group, &filter))
-            .show(&mut right, |u| {
-                let cols = ((u.available_width() / 210.) as usize).clamp(1, 3);
-                let w = (u.available_width() - 12. * cols as f32) / cols as f32;
-                let editing = query.has_focus();
-                let (step, enter) = u.input_mut(|i| {
-                    let mut key = |k| i.consume_key(Modifiers::NONE, k);
-                    (
-                        if key(Key::ArrowDown) {
-                            cols as isize
-                        } else if key(Key::ArrowUp) {
-                            -(cols as isize)
-                        } else if !editing && key(Key::ArrowLeft) {
-                            -1
-                        } else if !editing && key(Key::ArrowRight) {
-                            1
-                        } else {
-                            0
-                        },
-                        key(Key::Enter),
-                    )
-                });
-                if step != 0 {
-                    self.selected_tile = Some(
-                        self.selected_tile
-                            .map_or(0, |n| n.saturating_add_signed(step)),
-                    );
-                }
-                let mut index = 0;
-                let mut selected = None;
-                for (i, (cat, names)) in GROUPS.iter().enumerate() {
-                    if self.group != 0 && i + 1 != self.group {
-                        continue;
-                    }
-                    let names: Vec<_> = names
-                        .iter()
-                        .filter(|s| {
-                            s.to_lowercase().contains(&filter)
-                                || cat.to_lowercase().contains(&filter)
-                        })
-                        .collect();
-                    if names.is_empty() {
-                        continue;
-                    }
-                    u.add_space(10.);
-                    u.strong(*cat);
-                    for row in names.chunks(cols) {
-                        u.horizontal(|u| {
-                            for &&name in row {
-                                u.vertical(|u| {
-                                    let (rect, resp) = u
-                                        .allocate_exact_size(vec2(w, 65.), Sense::click_and_drag());
-                                    let tile = Rect::from_center_size(
-                                        rect.center(),
-                                        vec2(self.tile_width(name).min(w - 3.), 58.),
-                                    );
-                                    self.paint(u, tile, name, resp.hovered(), false);
-                                    if self.selected_tile == Some(index) {
-                                        selected = Some(name);
-                                        u.painter().rect_stroke(
-                                            rect,
-                                            8,
-                                            Stroke::new(2_f32, self.accent()),
-                                            StrokeKind::Inside,
-                                        );
-                                        if step != 0 || query.changed() {
-                                            resp.scroll_to_me(None);
-                                        }
-                                    }
-                                    index += 1;
-                                    if resp.clicked() {
-                                        self.selected_tile = None;
-                                        self.cfg.insert(name, 0);
-                                        self.offset = 0.;
-                                        self.save();
-                                    }
-                                    if resp.drag_started() {
-                                        self.grab_x = 0.;
-                                        self.drag = Some(name.to_string());
-                                    }
-                                    let (label, _) =
-                                        u.allocate_exact_size(vec2(w, 16.), Sense::hover());
-                                    text(
-                                        u,
-                                        label.center(),
-                                        &format!(
-                                            "{}{}",
-                                            if self.cfg.layout.iter().any(|x| x == name) {
-                                                "✓  "
-                                            } else {
-                                                ""
-                                            },
-                                            name
-                                        ),
-                                        12.,
-                                        u.visuals().text_color(),
-                                    );
-                                });
-                            }
-                        });
-                    }
-                }
-                if index == 0 {
-                    u.label("По этому запросу виджетов нет");
-                    self.selected_tile = None;
-                } else if self.selected_tile.is_some_and(|n| n >= index) {
-                    self.selected_tile = Some(index - 1);
-                } else if enter && let Some(name) = selected {
-                    self.cfg.insert(name, 0);
-                    self.offset = 0.;
-                    self.save();
-                }
-            });
-    }
-
     fn zone(&self, i: usize) -> (String, chrono::NaiveDateTime) {
         if let Ok(tz) = self.cfg.cities[i].parse::<chrono_tz::Tz>() {
             return (
@@ -1985,7 +1824,7 @@ impl Dock {
             Utc::now().naive_utc() + chrono::Duration::minutes(z.into()),
         )
     }
-    fn paint(&mut self, ui: &mut Ui, r: Rect, id: &str, hover: bool, inline: bool) {
+    fn paint(&mut self, ui: &mut Ui, r: Rect, id: &str, hover: bool, face: Face) {
         if !ui.is_rect_visible(r) {
             return;
         }
@@ -2411,7 +2250,9 @@ impl Dock {
                 );
             }
             "Screen Time" => tiles::screen_time(ui, r, day, fg, accent),
-            name if GROUPS[0].1.contains(&name) => self.clock_tile(ui, r, name, fg, now),
+            name if GROUPS[0].1.contains(&name) => {
+                self.clock_tile(ui, r, name, fg, now, face == Face::Preview)
+            }
             "Storage" => {
                 if let Some((free, total)) = self.storage {
                     tiles::storage(ui, r, free, total, fg)
@@ -2464,7 +2305,7 @@ impl Dock {
                     text(ui, c, "Недавние", 13. * s, sub);
                 }
             }
-            "Search" | "Commands" if inline => text(
+            "Search" | "Commands" if face == Face::Inline => text(
                 ui,
                 pos2(r.left() + 14., c.y),
                 if id == "Search" { "⌕" } else { "›" },
@@ -2494,7 +2335,7 @@ impl Dock {
                 text(
                     ui,
                     c + vec2(9. * s, 0.),
-                    if live { "Слушаю" } else { "Talk" },
+                    if live { "Слушаю" } else { "Голос" },
                     13. * s,
                     fg,
                 );
@@ -2518,7 +2359,9 @@ impl Dock {
             "Quick Toggles" => self.paint_switches(ui, r, fg, accent),
             "Wallpaper Gallery" => self.wallpaper_tile(ui, r),
             _ => {
-                if let Some(data) = self.feeds.values.get(id) {
+                let live = self.feeds.values.get(id);
+                let sample = (face == Face::Preview && live.is_none()).then(|| gallery::sample(id));
+                if let Some(data) = live.or(sample.as_ref()) {
                     if matches!(id, "Stock" | "Metric") && !data.points.is_empty() {
                         online::quote_tile(ui, r, id, data, fg);
                         return;
@@ -2679,9 +2522,9 @@ impl Dock {
                         chart(ui, rect, &data.points, color);
                         return;
                     }
-                    label(&data.title, &data.value);
+                    label(veladock::catalog::title(&data.title), &data.value);
                 } else {
-                    label(id, "Подключить")
+                    label(veladock::catalog::title(id), "Подключить")
                 }
             }
         }
@@ -2886,6 +2729,7 @@ mod calendar;
 mod clocks;
 mod effects;
 mod files;
+mod gallery;
 mod layout;
 mod media;
 mod online;
