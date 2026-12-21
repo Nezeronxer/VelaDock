@@ -412,6 +412,37 @@ pub fn linear(
     Ok(c)
 }
 
+fn percent_change(old: u64, new: u64) -> String {
+    match (old, new) {
+        (0, 0) => "0%".into(),
+        (0, _) => "с нуля".into(),
+        _ => format!("{:+.1}%", (new as f64 / old as f64 - 1.) * 100.),
+    }
+}
+
+pub fn search_clicks(data: &Value, end: NaiveDate) -> Option<Card> {
+    let mut days = [0u64; 56];
+    for row in data["rows"].as_array()? {
+        let date = row["keys"][0].as_str()?.parse::<NaiveDate>().ok()?;
+        let idx = usize::try_from(55 - (end - date).num_days()).ok()?;
+        let n = row["clicks"].as_f64()?;
+        if n < 0. || n.fract() != 0. || n >= u64::MAX as f64 {
+            return None;
+        }
+        *days.get_mut(idx)? = n as u64;
+    }
+    let sum = |slice: &[u64]| slice.iter().copied().try_fold(0u64, u64::checked_add);
+    let (old, new) = (sum(&days[..28])?, sum(&days[28..])?);
+    let change = percent_change(old, new);
+    let mut c = Card::new(&format!("Search Console  {change}"), new.to_string());
+    c.points = days[28..].iter().map(|v| *v as f32).collect();
+    c.rows
+        .push(format!("Клики за 28 дней    {new}    {change}"));
+    c.rows.push(format!("Предыдущие 28 дней    {old}"));
+    c.rows.push(format!("По {end}, тихоокеанское время США"));
+    Some(c)
+}
+
 // Weekly totals count unique visitors. A person can appear on several days.
 pub fn visitors(
     id: &str,
@@ -428,11 +459,7 @@ pub fn visitors(
         }
     };
     let (old, new) = (total(previous)?, total(current)?);
-    let change = match (old, new) {
-        (0, 0) => "0%".into(),
-        (0, _) => "с нуля".into(),
-        _ => format!("{:+.1}%", (new as f64 / old as f64 - 1.) * 100.),
-    };
+    let change = percent_change(old, new);
     let mut c = Card::new(
         &format!("{}  {change}", id.trim_end_matches(" Chart")),
         new.to_string(),
@@ -540,6 +567,19 @@ mod tests {
         }).unwrap();
         assert_eq!(card.rows, ["A", "C"]);
         assert_eq!(card.value, "1 / 2 в работе");
+    }
+    #[test]
+    fn search_console_handles_missing_days_and_zero_prior_clicks() {
+        let end = "2026-12-01".parse().unwrap();
+        let v = json!({"rows":[{"keys":["2026-12-01"],"clicks":7.0},{"keys":["2026-11-29"],"clicks":8},{"keys":["2026-11-03"],"clicks":20}]});
+        let c = search_clicks(&v, end).unwrap();
+        assert_eq!(c.title, "Search Console  -25.0%");
+        assert_eq!(&c.points[25..], &[8., 0., 7.]);
+        assert_eq!(c.value, "15");
+        assert!(
+            search_clicks(&json!({"rows":[{"keys":["2026-12-02"],"clicks":2}]}), end).is_none()
+        );
+        assert_eq!(percent_change(0, 0), "0%");
     }
     #[test]
     fn weekly_visitors_are_distinct_and_points_keep_their_dates() {

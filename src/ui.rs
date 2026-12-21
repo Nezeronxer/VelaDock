@@ -2654,7 +2654,8 @@ impl Dock {
                     }
                     if !data.points.is_empty() {
                         let market = matches!(id, "Stock Chart" | "Crypto");
-                        let trend = market || matches!(id, "DataFast Chart" | "Plausible");
+                        let trend = market
+                            || matches!(id, "DataFast Chart" | "Plausible" | "Search Console");
                         let color = if trend && data.stale {
                             sub
                         } else if trend && data.title.contains("  -") {
@@ -2664,7 +2665,9 @@ impl Dock {
                         };
                         let x = r.left() + 8. * s;
                         let y = c.y - 14. * s;
-                        let title = if market {
+                        let title = if id == "Search Console" {
+                            "Google"
+                        } else if market {
                             data.title.split_whitespace().next().unwrap_or(id)
                         } else {
                             id.trim_end_matches(" Chart")

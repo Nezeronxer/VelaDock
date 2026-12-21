@@ -1161,19 +1161,16 @@ fn services(id: &str, opt: &str) -> Result<Card> {
             c.value = format!("{} кликов", v["clicks"].as_u64().ok_or(invalid)?);
         }
         "Search Console" => {
+            let end = chrono::Utc::now()
+                .with_timezone(&chrono_tz::America::Los_Angeles)
+                .date_naive()
+                - chrono::Duration::days(1);
             let v = post(
                 "www.googleapis.com",
                 &format!("/webmasters/v3/sites/{}/searchAnalytics/query", enc(opt)),
-                serde_json::json!({"startDate":ago(28).to_string(),"endDate":ago(1).to_string(),"dimensions":["date"]}),
+                serde_json::json!({"startDate":end-chrono::Duration::days(55),"endDate":end,"dimensions":["date"],"dataState":"all"}),
             )?;
-            c.points = v["rows"]
-                .as_array()
-                .ok_or(invalid)?
-                .iter()
-                .filter_map(|r| number(&r["clicks"]))
-                .map(|n| n as _)
-                .collect();
-            c.value = format!("{:.0} кликов", c.points.iter().sum::<f32>());
+            return feeds::search_clicks(&v, end).ok_or(invalid.into());
         }
         "DataFast" | "DataFast Chart" => {
             let week = |start, end| {
