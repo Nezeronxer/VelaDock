@@ -901,9 +901,9 @@ pub fn light_theme() -> bool {
         .unwrap_or(1)
         != 0
 }
-pub fn theme() -> std::io::Result<()> {
+pub fn theme(light: bool) -> std::io::Result<()> {
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(PERSONALIZE)?;
-    let v = u32::from(!light_theme());
+    let v = u32::from(light);
     for name in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
         key.set_value(name, &v)?;
     }

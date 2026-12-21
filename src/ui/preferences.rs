@@ -88,6 +88,114 @@ fn segments(u: &Ui, r: Rect, title: &str, labels: &[&str], selected: usize) -> O
 }
 
 impl Dock {
+    pub(super) fn set_display_mode(&mut self, mode: usize) -> Result<(), String> {
+        let light = mode == 0;
+        if mode == 2 && self.night.is_some() {
+            return Ok(());
+        }
+        let filter = if mode == 2 {
+            Some(crate::display::Night::start()?)
+        } else {
+            None
+        };
+        shell::theme(light).map_err(|e| e.to_string())?;
+        self.night = filter;
+        self.light_theme = light;
+        Ok(())
+    }
+    pub(super) fn display_mode(&mut self, u: &mut Ui) {
+        let fg = u.visuals().text_color();
+        u.horizontal(|u| {
+            u.strong("Режим экрана");
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                if tiles::close(u) {
+                    self.dismiss();
+                }
+            });
+        });
+        u.add_space(5.);
+        let current = if self.night.is_some() {
+            2
+        } else {
+            usize::from(!self.light_theme)
+        };
+        let modes = [
+            (
+                "Дневной",
+                "Светлая тема Windows и приложений.",
+                '\u{e706}',
+                rgb(247, 249, 252),
+                rgb(220, 230, 241),
+                rgb(242, 157, 31),
+            ),
+            (
+                "Тёмный",
+                "Тёмная тема Windows и приложений.",
+                '\u{e793}',
+                rgb(49, 53, 62),
+                rgb(20, 23, 28),
+                Color32::WHITE,
+            ),
+            (
+                "Ночной",
+                "Тёмная тема и тёплый фильтр до выхода из VelaDock.",
+                '\u{e708}',
+                rgb(75, 52, 22),
+                rgb(30, 19, 10),
+                rgb(255, 185, 64),
+            ),
+        ];
+        let mut info = modes[current].1;
+        let width = (u.available_width() - 20.) / 3.;
+        u.horizontal(|u| {
+            u.spacing_mut().item_spacing.x = 10.;
+            for (i, (name, description, code, top, bottom, mark)) in modes.into_iter().enumerate() {
+                let (r, b) = u.allocate_exact_size(vec2(width, 94.), Sense::click());
+                let screen = Rect::from_min_size(r.min, vec2(width, 69.));
+                swatch(u, screen, top, bottom);
+                let hot = b.hovered() || b.has_focus();
+                if hot {
+                    info = description;
+                }
+                let k = effects::tween(u, b.id.with("hot"), f32::from(hot), 0.13, OUT);
+                u.painter().rect_stroke(
+                    screen,
+                    8,
+                    Stroke::new(1. + k, fg.gamma_multiply(0.13).lerp_to_gamma(BLUE, k)),
+                    StrokeKind::Inside,
+                );
+                tiles::glyph(
+                    u,
+                    screen.center(),
+                    code,
+                    ["☀", "◐", "☾"][i],
+                    25. + 2. * k,
+                    mark,
+                );
+                let checked =
+                    effects::tween(u, b.id.with("choice"), f32::from(i == current), 0.16, OUT);
+                if checked > 0. {
+                    let at = screen.right_top() + vec2(-13., 13.);
+                    u.painter().circle_filled(at, 8. * checked, BLUE);
+                    tiles::glyph(u, at, '\u{e73e}', "✓", 9. * checked, Color32::WHITE);
+                }
+                text(u, r.center_bottom() - vec2(0., 10.), name, 11.5, fg);
+                b.widget_info(|| {
+                    WidgetInfo::selected(WidgetType::RadioButton, true, i == current, name)
+                });
+                if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.err = self.set_display_mode(i).err().unwrap_or_default();
+                }
+            }
+        });
+        u.weak(info);
+        if !self.err.is_empty() {
+            u.colored_label(RED, &self.err);
+            if u.link("Ночной свет Windows").clicked() {
+                shell::open("ms-settings:nightlight");
+            }
+        }
+    }
     pub(super) fn compact_settings(&mut self, u: &mut Ui) {
         let (area, _) = u.allocate_exact_size(vec2(u.available_width(), 376.), Sense::hover());
         let rect = area.shrink2(vec2(4., 0.));

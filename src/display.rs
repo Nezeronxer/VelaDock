@@ -10,6 +10,157 @@ use windows::{
     core::{BSTR, PCWSTR, w},
 };
 
+// The magnification matrix is shared. Never replace a color correction set by another app.
+use windows::Win32::UI::Magnification::*;
+use windows::Win32::{Foundation::COLORREF, UI::WindowsAndMessaging::*};
+pub enum Night {
+    Filter {
+        original: MAGCOLOREFFECT,
+        warm: MAGCOLOREFFECT,
+    },
+    Tint(HWND),
+}
+impl Night {
+    pub fn start() -> Result<Self, String> {
+        let unavailable = "Тёплый фильтр недоступен на этом экране";
+        unsafe {
+            if cfg!(target_arch = "x86") {
+                use windows::Win32::System::Threading::*;
+                let mut wow = windows::core::BOOL::default();
+                if IsWow64Process(GetCurrentProcess(), &mut wow).is_err() || wow.as_bool() {
+                    return Self::tint().map_err(|_| unavailable.into());
+                }
+            }
+            MagInitialize().ok().map_err(|_| unavailable)?;
+            let mut original = MAGCOLOREFFECT::default();
+            if !MagGetFullscreenColorEffect(&mut original).as_bool() {
+                let _ = MagUninitialize();
+                return Err(unavailable.into());
+            }
+            if original
+                .transform
+                .iter()
+                .enumerate()
+                .any(|(i, &v)| (v - f32::from(i % 6 == 0)).abs() > 0.0001)
+            {
+                let _ = MagUninitialize();
+                return Err("На экране уже используется цветовой фильтр".into());
+            }
+            let mut warm = original;
+            warm.transform[6] = 0.86;
+            warm.transform[12] = 0.67;
+            if !MagSetFullscreenColorEffect(&warm).as_bool() {
+                let _ = MagUninitialize();
+                return Err(unavailable.into());
+            }
+            Ok(Self::Filter { original, warm })
+        }
+    }
+    // Magnification does not support WOW64. DWM can blend a click-through warm tint.
+    fn tint() -> windows::core::Result<Self> {
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        unsafe extern "system" fn message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe {
+                if msg == WM_DISPLAYCHANGE {
+                    let _ = SetWindowPos(
+                        h,
+                        None,
+                        GetSystemMetrics(SM_XVIRTUALSCREEN),
+                        GetSystemMetrics(SM_YVIRTUALSCREEN),
+                        GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                        GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                }
+                DefWindowProcW(h, msg, w, l)
+            }
+        }
+        unsafe {
+            let class = w!("VelaDock.Warm");
+            let module = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?.into();
+            let brush = CreateSolidBrush(COLORREF(0x002D8AFF));
+            if brush.is_invalid() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let wc = WNDCLASSW {
+                lpszClassName: class,
+                hInstance: module,
+                lpfnWndProc: Some(message),
+                hbrBackground: brush,
+                ..Default::default()
+            };
+            if RegisterClassW(&wc) == 0 {
+                let e = windows::core::Error::from_thread();
+                let _ = DeleteObject(brush.into());
+                return Err(e);
+            }
+            let window = CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST,
+                class,
+                None,
+                WS_POPUP,
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                None,
+                None,
+                Some(module),
+                None,
+            );
+            let h = match window {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = UnregisterClassW(class, Some(module));
+                    return Err(e);
+                }
+            };
+            let layer = Self::Tint(h);
+            SetLayeredWindowAttributes(h, COLORREF(0), 40, LWA_ALPHA)?;
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            Ok(layer)
+        }
+    }
+    pub fn active(&self) -> bool {
+        unsafe {
+            match self {
+                Self::Filter { warm, .. } => {
+                    let mut effect = MAGCOLOREFFECT::default();
+                    MagGetFullscreenColorEffect(&mut effect).as_bool() && &effect == warm
+                }
+                Self::Tint(h) => IsWindowVisible(*h).as_bool(),
+            }
+        }
+    }
+}
+impl Drop for Night {
+    fn drop(&mut self) {
+        let current = self.active();
+        unsafe {
+            match self {
+                Self::Filter { original, .. } => {
+                    if current {
+                        let _ = MagSetFullscreenColorEffect(original);
+                    }
+                    let _ = MagUninitialize();
+                }
+                Self::Tint(h) => {
+                    let _ = DestroyWindow(*h);
+                    if let Ok(module) =
+                        windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+                    {
+                        let _ = UnregisterClassW(w!("VelaDock.Warm"), Some(module.into()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Backlight {
     pub value: Option<f32>,

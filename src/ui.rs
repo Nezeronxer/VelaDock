@@ -25,6 +25,7 @@ pub struct Dock {
     pub composed: bool,
     pub animate: bool,
     light_theme: bool,
+    night: Option<crate::display::Night>,
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
     recent: recent::Recents,
@@ -136,6 +137,7 @@ impl Dock {
             composed: false,
             animate: shell::animations(),
             light_theme: shell::light_theme(),
+            night: None,
             capture: None,
             picker: None,
             recent: Default::default(),
@@ -499,8 +501,14 @@ impl Dock {
         }
         self.animate = shell::animations();
         self.saver = shell::saver();
-        if self.layout_has("Theme Toggle") || self.page == "widgets" {
+        if self.layout_has("Theme Toggle")
+            || matches!(self.page.as_str(), "widgets" | "display_mode")
+            || self.night.is_some()
+        {
             self.light_theme = shell::light_theme();
+            if self.light_theme || self.night.as_ref().is_some_and(|night| !night.active()) {
+                self.night = None;
+            }
         }
         self.poll_login();
         self.shortcuts.update(&mut self.programs);
@@ -694,7 +702,7 @@ impl Dock {
             "menu" if self.context.is_empty() => 226.,
             "menu" => 310.,
             "profiles" => 320.,
-            "settings" => 340.,
+            "settings" | "display_mode" => 340.,
             "options" => 650.,
             _ => 510.,
         }
@@ -733,6 +741,13 @@ impl Dock {
                     base + 33. * self.cfg.profiles.len().div_ceil(3).min(3) as f32
                 } else {
                     base
+                }
+            }
+            "display_mode" => {
+                if self.err.is_empty() {
+                    214.
+                } else {
+                    264.
                 }
             }
             "settings" => 400.,
@@ -1074,6 +1089,8 @@ impl Dock {
                         "Stock" | "Stock Chart" | "Stock Watchlist"
                     ) {
                         self.stocks(&mut u, &self.page.clone())
+                    } else if self.page == "display_mode" {
+                        self.display_mode(&mut u)
                     } else if self.page == "Storage" {
                         self.disk_panel(&mut u)
                     } else if self.page == "Recycle Bin" {
@@ -1433,7 +1450,15 @@ impl Dock {
                 }
                 self.go("menu");
             }
+            let slider = matches!(id.as_str(), "Audio Output" | "Brightness")
+                && self.page != "widgets"
+                && ui.input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .is_some_and(|p| p.y > rect.center().y)
+                });
             if resp.drag_started()
+                && !slider
                 && self.launch.drag.is_none()
                 && (!self.cfg.style.locked || self.page == "widgets")
             {
@@ -1445,6 +1470,7 @@ impl Dock {
                 self.drag = Some(id.clone());
             }
             if resp.dragged()
+                && !slider
                 && self.launch.drag.is_none()
                 && self.page != "widgets"
                 && !self.cfg.style.locked
@@ -1456,15 +1482,11 @@ impl Dock {
                     self.cfg.top = false
                 }
             }
-            if matches!(id.as_str(), "Audio Output" | "Brightness")
-                && self.page != "widgets"
+            if slider
                 && resp.dragged()
-                && resp
-                    .interact_pointer_pos()
-                    .is_some_and(|p| p.y > rect.center().y)
+                && let Some(p) = resp.interact_pointer_pos()
             {
-                self.drag = None;
-                self.change_level(id, rect, resp.interact_pointer_pos().unwrap())
+                self.change_level(id, rect, p)
             }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
@@ -1599,7 +1621,10 @@ impl Dock {
                 if p.y > r.center().y {
                     self.change_level(id, r, p)
                 } else if portion < 0.3 {
-                    let _ = metrics::mute(false);
+                    match metrics::mute(false) {
+                        Ok(()) => self.m.muted = !self.m.muted,
+                        Err(e) => self.alert(&e.to_string()),
+                    }
                 } else {
                     self.go(id)
                 }
@@ -1672,10 +1697,9 @@ impl Dock {
             }
             "Do Not Disturb" => self.control(Control::Quiet),
             "Theme Toggle" => {
-                if let Err(e) = shell::theme() {
-                    self.alert(&e.to_string());
+                if let Err(e) = self.set_display_mode(usize::from(self.light_theme)) {
+                    self.alert(&e);
                 }
-                self.light_theme = shell::light_theme();
             }
             "Screenshot Capture" | "Recent Screenshots" => {
                 use crate::screen::Capture;
@@ -1823,10 +1847,18 @@ impl Dock {
         if !id.is_empty() {
             if item(
                 ui,
-                &format!("Открыть · {}", veladock::catalog::title(&id)),
+                &if matches!(id.as_str(), "Brightness" | "Theme Toggle") {
+                    "Режим экрана…".into()
+                } else {
+                    format!("Открыть · {}", veladock::catalog::title(&id))
+                },
                 false,
             ) {
-                self.go(&id);
+                self.go(if matches!(id.as_str(), "Brightness" | "Theme Toggle") {
+                    "display_mode"
+                } else {
+                    &id
+                });
             }
             if item(ui, "Убрать с панели", false) {
                 self.cfg.layout.retain(|w| w != &id);
@@ -2125,8 +2157,6 @@ impl Dock {
                 let speaker = short(m.output.split(" (").next().unwrap_or_default(), 11);
                 let title = if id == "Brightness" {
                     "Яркость"
-                } else if m.muted {
-                    "Без звука"
                 } else if speaker.is_empty() {
                     "Динамики"
                 } else {
@@ -2143,7 +2173,13 @@ impl Dock {
                         sub,
                     );
                 } else {
-                    media::speaker(p, pos2(r.left() + 17. * s, top), s, sub, m.muted);
+                    media::speaker(
+                        p,
+                        pos2(r.left() + 17. * s, top),
+                        s,
+                        if m.muted { RED } else { sub },
+                        m.muted,
+                    );
                 }
                 p.text(
                     pos2(r.left() + 31. * s, top),
@@ -2165,13 +2201,7 @@ impl Dock {
                 );
                 let bar =
                     Rect::from_center_size(c + vec2(0., h * 0.20), vec2(r.width() - 20., h * 0.30));
-                let fill = if id == "Brightness" {
-                    fg
-                } else if m.muted {
-                    sub
-                } else {
-                    accent
-                };
+                let fill = if id == "Brightness" { fg } else { accent };
                 let dragging = hover && ui.input(|i| i.pointer.primary_down());
                 let v = effects::tween(
                     ui,
@@ -2181,6 +2211,20 @@ impl Dock {
                     veladock::motion::OUT,
                 );
                 tiles::level(ui, bar, v, fg.gamma_multiply(0.115), fill);
+                if val.is_some() {
+                    let radius = bar.height() * 0.36;
+                    let at = pos2(
+                        (bar.left() + bar.width() * v)
+                            .clamp(bar.left() + radius + 1., bar.right() - radius - 1.),
+                        bar.center().y,
+                    );
+                    p.circle_filled(
+                        at + vec2(0., s),
+                        radius + 0.6 * s,
+                        Color32::from_black_alpha(42),
+                    );
+                    p.circle_filled(at, radius, Color32::WHITE);
+                }
             }
             "Microphone" => tiles::sound(ui, r, fg, m),
             id if id.starts_with("Now Playing") => self.media_tile(ui, r, id, fg),
@@ -2710,6 +2754,9 @@ impl Dock {
             "Apps" | "Search" | "Commands" => self.files(ui, id),
             "Audio Output" | "Microphone" => self.mixer_panel(ui),
             "Brightness" => {
+                if ui.button("Режим экрана…").clicked() {
+                    self.go("display_mode");
+                }
                 if let Some(mut v) = self.brightness.value {
                     if ui
                         .add(Slider::new(&mut v, 0.0..=1.0).text("Яркость"))
