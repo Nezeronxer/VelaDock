@@ -13,6 +13,11 @@ fn main() {
         Win32::UI::WindowsAndMessaging::*,
         core::{HSTRING, w},
     };
+    // GetWindowRect and the screen DC must both use physical pixels above 100% scaling.
+    unsafe {
+        use windows::Win32::UI::HiDpi::*;
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     if std::env::args().nth(1).as_deref() == Some("--show") {
         let preset = std::env::args().nth(2).unwrap_or_default();
         if preset == "music" {

@@ -50,6 +50,8 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(&folder)?;
     let host = unsafe {
         let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem();
+        report.push_str(&format!("{w} x {h}   {dpi} DPI\n"));
         SetCursorPos(40, 100)?;
         let black_rect = WINDOW_STYLE(4);
         let host = CreateWindowExW(
