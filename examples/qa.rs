@@ -45,13 +45,14 @@ fn main() {
         Some("--audio-test") => vm::audio_test(&mut report),
         Some("--vm-test") => vm::run(&mut report),
         Some("--displays") => vm::displays::check(&mut report),
+        Some("--capture-test") => vm::capture::check(&mut report),
         Some("--motion") => vm::motion::check(&mut report),
         Some("--motion-reduced") => vm::motion::reduced(&mut report),
         Some("--mixer") => vm::mixer::check(&mut report),
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -76,6 +77,7 @@ fn main() {
 #[cfg(windows)]
 #[path = "qa"]
 mod vm {
+    pub mod capture;
     pub mod displays;
     pub mod mixer;
     pub mod motion;
