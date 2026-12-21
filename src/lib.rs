@@ -5,6 +5,7 @@ pub mod launcher;
 pub mod oauth;
 #[cfg(any(windows, test))]
 pub mod opencode;
+pub mod phone;
 pub mod revenue;
 pub mod search;
 pub mod storage;
@@ -96,6 +97,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "Search",
             "Smart Search",
             "Talk",
+            "Phone",
             "Commands",
             "Storage",
             "Screenshot Capture",
@@ -478,7 +480,7 @@ mod tests {
             .iter()
             .flat_map(|g| g.1)
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(all.len(), 115);
+        assert_eq!(all.len(), 116);
         assert!(Settings::default().layout.iter().all(|x| known(x)));
     }
     #[test]

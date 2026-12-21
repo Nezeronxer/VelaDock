@@ -274,6 +274,14 @@ mod vm {
                 "RAM",
                 "Network",
             ],
+            "new" => &[
+                "Phone",
+                "Recorder",
+                "Smart Search",
+                "Talk",
+                "UV & Air",
+                "Device Batteries",
+            ],
             "smart" => &[
                 "Smart Search",
                 "Talk",
@@ -450,7 +458,7 @@ mod vm {
             .iter()
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect::<Vec<_>>();
-        if all.len() != 115 {
+        if all.len() != 116 {
             return Err("Check the catalogue count.".into());
         }
         for binary in ["vela.exe", "vela32.exe"] {

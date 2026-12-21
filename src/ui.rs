@@ -68,6 +68,7 @@ pub struct Dock {
     bin: Option<(i64, i64)>,
     command: String,
     smart: search::Search,
+    phone: phone::Phone,
     programs: Vec<String>,
     pub feeds: net::Feeds,
     system_action: Option<(Control, Receiver<String>)>,
@@ -145,6 +146,7 @@ impl Dock {
             bin: None,
             command: String::new(),
             smart: Default::default(),
+            phone: Default::default(),
             programs: vec![],
             feeds: net::Feeds::default(),
             system_action: None,
@@ -313,6 +315,14 @@ impl Dock {
     }
     pub fn tick(&mut self) -> bool {
         self.listen();
+        if self
+            .phone
+            .session
+            .as_ref()
+            .is_some_and(|s| s.left() == 0 || !self.cfg.layout.iter().any(|id| id == "Phone"))
+        {
+            self.phone.stop();
+        }
         if self
             .recording
             .as_ref()
@@ -500,7 +510,7 @@ impl Dock {
                     271.
                 }
             }
-            "settings" | "Smart Search" | "Talk" => 505.,
+            "settings" | "Smart Search" | "Phone" | "Talk" => 505.,
             "Calendar" | "Date" | "7 Days" | "Day Number" | "Screen Time" | "Day Timeline"
             | "Todos" | "Notes" => 500.,
             "preview" => 185.,
@@ -537,6 +547,9 @@ impl Dock {
             self.brightness.refresh()
         }
 
+        if id == "Phone" && self.phone.session.is_none() {
+            self.phone.scan();
+        }
         if id == "Smart Search" {
             self.start_search();
         }
@@ -1885,6 +1898,17 @@ impl Dock {
             ),
             "Search" => label("Поиск", "Сеть или папка"),
             "Smart Search" => label("Умный поиск", "⌕  Найти…"),
+            "Phone" => {
+                if let Some(link) = &self.phone.session {
+                    if let Some((name, _)) = link.incoming() {
+                        label("Принять файл", &name);
+                    } else {
+                        label("Обмен включён", &duration(link.left()));
+                    }
+                } else {
+                    label("Телефон", "Обмен по Wi-Fi");
+                }
+            }
             "Talk" => {
                 let live = self.smart.listening.is_some();
                 p.circle_filled(
@@ -2231,6 +2255,7 @@ impl Dock {
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Quick Toggles" => self.quick(ui),
+            "Phone" => self.phone.panel(ui, self.hwnd),
             "Talk" => self.speech(ui),
             "Smart Search" => self.smart_search(ui),
             "Recorder" => {
@@ -2443,6 +2468,7 @@ mod clocks;
 mod files;
 mod media;
 mod online;
+mod phone;
 mod productivity;
 mod search;
 mod system;
