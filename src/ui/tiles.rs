@@ -1,6 +1,16 @@
 use super::*;
 use veladock::motion::{Curve, OUT, RISE};
 
+pub(super) fn image_at(u: &Ui, tex: &TextureHandle, r: Rect, radius: f32) {
+    let ratio = (tex.aspect_ratio() / r.aspect_ratio()).max(0.01);
+    let size = vec2((1. / ratio).min(1.), ratio.min(1.));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), size);
+    egui::Image::new(tex)
+        .uv(uv)
+        .corner_radius(radius)
+        .paint_at(u, r);
+}
+
 pub(super) fn line(p: &Painter, at: Pos2, width: f32, label: &str, font: FontId, fg: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(short(label, 128), font, fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.));

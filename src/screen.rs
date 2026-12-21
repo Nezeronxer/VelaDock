@@ -62,16 +62,28 @@ pub enum Capture {
     Area,
 }
 
-pub fn grab(hwnd: HWND, bounds: [i32; 4]) -> Result<image::RgbaImage, String> {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+impl Glass {
+    pub fn grab(&mut self, hwnd: HWND, bounds: [i32; 4]) -> Result<image::RgbaImage, String> {
+        // Keeping keyboard focus here prevents the previous editor's caret appearing in OCR.
+        unsafe {
+            let exclude = !self.excluded
+                && crate::shell::windows_build() >= 19041
+                && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
+            let hide = !exclude && !self.excluded;
+            if hide {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            let img = pixels(bounds);
+            if exclude {
+                self.excluded = SetWindowDisplayAffinity(hwnd, WDA_NONE).is_err();
+            }
+            if hide {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            img.ok_or("Не удалось захватить экран".into())
+        }
     }
-    let img = pixels(bounds);
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
-    }
-    img.ok_or("Не удалось захватить экран".into())
 }
 pub fn save(ctx: &Context, img: &image::RgbaImage) -> Result<PathBuf, String> {
     let dir = folder();
@@ -218,6 +230,83 @@ impl Picker {
         );
         None
     }
+}
+
+fn recognize(file: &str) -> Result<String, String> {
+    use windows::{
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Media::Ocr::OcrEngine,
+        Storage::Streams::DataWriter,
+    };
+    let path = std::path::Path::new(file);
+    if !crate::shell::local_path(file)
+        || path.parent() != Some(&folder())
+        || !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("VelaDock-"))
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= (160 << 20))
+    {
+        return Err("Снимок недоступен".into());
+    }
+    let err = |e: windows::core::Error| e.to_string();
+    let max = OcrEngine::MaxImageDimension().map_err(err)?.min(10_000);
+    let mut reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(192 << 20);
+    limits.max_image_height = Some(20_000);
+    limits.max_image_width = limits.max_image_height;
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| e.to_string())?;
+    let gray = if img.width().max(img.height()) > max {
+        img.thumbnail(max, max).into_luma8()
+    } else {
+        img.into_luma8()
+    };
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        .or_else(|_| {
+            let lang = OcrEngine::AvailableRecognizerLanguages()?.GetAt(0)?;
+            OcrEngine::TryCreateFromLanguage(&lang)
+        })
+        .map_err(|_| "В настройках языка Windows добавьте распознавание текста")?;
+    let writer = DataWriter::new().map_err(err)?;
+    writer.WriteBytes(&gray).map_err(err)?;
+    let buffer = writer.DetachBuffer().map_err(err)?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Gray8,
+        gray.width() as _,
+        gray.height() as _,
+    )
+    .map_err(err)?;
+    let read = engine.RecognizeAsync(&bitmap).and_then(|op| op.join());
+    let _ = bitmap.Close();
+    let lines = read.and_then(|v| v.Lines()).map_err(err)?;
+    let text = lines
+        .into_iter()
+        .filter_map(|l| l.Text().ok().map(|s| s.to_string()))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    if text.trim().is_empty() {
+        Err("Текст на снимке не найден".into())
+    } else {
+        Ok(text)
+    }
+}
+
+pub fn ocr(file: String) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    use windows::Win32::System::Com::*;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+            return;
+        }
+        let _ = tx.send(recognize(&file));
+        unsafe { CoUninitialize() };
+    });
+    rx
 }
 
 pub fn recent() -> Vec<String> {

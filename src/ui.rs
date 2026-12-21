@@ -21,6 +21,7 @@ pub struct Dock {
     capture: Option<crate::screen::Capture>,
     pub picker: Option<crate::screen::Picker>,
     shots: Vec<String>,
+    shot: shots::Shot,
     walls: wallpaper::Gallery,
     hover: Option<(HWND, Instant)>,
     previews: Vec<(HWND, shell::Thumbnail)>,
@@ -125,6 +126,7 @@ impl Dock {
             capture: None,
             picker: None,
             shots: vec![],
+            shot: Default::default(),
             hover: None,
             previews: vec![],
             preview_time: Instant::now(),
@@ -547,13 +549,7 @@ impl Dock {
             | "Battery Core" | "Day Number" | "Analog Minimal" | "Now Playing Mini"
             | "Recycle Bin" | "Language" | "Tray" | "Keyboard" | "Notifications"
             | "Show Desktop" | "Theme Toggle" | "Do Not Disturb" | "Wallpaper Gallery" => 1.,
-            "Screenshot Capture" => {
-                if self.shots.is_empty() {
-                    2.55
-                } else {
-                    4.9
-                }
-            }
+            "Screenshot Capture" => 2.55 + 0.78 * self.shots.len() as f32,
             "Now Playing" | "7 Days" => 4.2,
             "Now Playing Bar" => 3.7,
             "Now Playing (compact)" => 3.1,
@@ -643,6 +639,8 @@ impl Dock {
             "menu" => {
                 let base = if self.context == "Apps" && self.app_menu.is_some() {
                     (446. + 28. * self.launch.docs.len() as f32).min(568.)
+                } else if self.context == "Screenshot Capture" && self.shot.path.is_some() {
+                    316.
                 } else if self.context.is_empty() {
                     198.
                 } else {
@@ -672,6 +670,7 @@ impl Dock {
     pub fn dismiss(&mut self) {
         self.anchor = None;
         self.launch.stop_drag();
+        self.shot = Default::default();
         self.launch.docs.clear();
         self.stop_previews();
         self.launch.pending.clear();
@@ -699,6 +698,9 @@ impl Dock {
         self.client_secret.clear();
         self.edit.clear();
         self.err.clear();
+        if self.page != "Screenshot Capture" && self.page != "menu" {
+            self.shot = Default::default();
+        }
         if self.page == "Wallpaper Gallery" {
             self.wallpaper_open();
         }
@@ -847,7 +849,7 @@ impl Dock {
             return;
         }
         if let Some(kind) = self.capture.take() {
-            match screen::grab(self.hwnd, self.bounds) {
+            match glass.grab(self.hwnd, self.bounds) {
                 Ok(img) if kind == Capture::Screen => self.finish_shot(ctx, img),
                 Ok(img) => {
                     self.picker = Some(screen::Picker::new(ctx, img, kind, self.bounds));
@@ -974,6 +976,7 @@ impl Dock {
                                 "profiles" => "Профили",
                                 "Wallpaper Gallery" => "Обои",
                                 "Quick Toggles" => "Быстрые переключатели",
+                                "Screenshot Capture" => "Снимки экрана",
                                 "switch" => "Открытые окна",
                                 "stack" => stem(&self.launch.stack),
                                 "group" => "Группа приложений",
@@ -1240,6 +1243,18 @@ impl Dock {
             if resp.secondary_clicked() {
                 self.context = id.clone();
                 self.app_menu = None;
+                self.shot = Default::default();
+                if id == "Screenshot Capture"
+                    && let Some(p) = resp.interact_pointer_pos()
+                    && !self.shots.is_empty()
+                {
+                    let index = (((p.x - rect.left()) / rect.width())
+                        * (4. + self.shots.len() as f32)) as usize;
+                    self.shot.path = index
+                        .checked_sub(4)
+                        .and_then(|i| self.shots.get(i))
+                        .cloned();
+                }
                 if id == "Apps"
                     && let Some(p) = resp.interact_pointer_pos()
                 {
@@ -1493,7 +1508,7 @@ impl Dock {
             "Screenshot Capture" => {
                 use crate::screen::Capture;
                 self.page.clear();
-                let i = (portion * if self.shots.is_empty() { 4. } else { 7. }) as usize;
+                let i = (portion * (4. + self.shots.len() as f32)) as usize;
                 match i {
                     0 => self.capture = Some(Capture::Screen),
                     1 => self.capture = Some(Capture::Window),
@@ -1581,6 +1596,9 @@ impl Dock {
                 self.page.clear();
             }
             ui.separator();
+        }
+        if id == "Screenshot Capture" {
+            self.shot_menu(ui);
         }
         if !id.is_empty() {
             if ui.button(format!("Открыть   {id}")).clicked() {
@@ -2382,7 +2400,7 @@ impl Dock {
             }
             "Commands" => label("Команды", ">_   Запуск"),
             "Screenshot Capture" => {
-                let w = r.width() / if self.shots.is_empty() { 4. } else { 7. };
+                let w = r.width() / (4. + self.shots.len() as f32);
                 for (i, (code, alt, tone, title)) in [
                     ('\u{e7fb}', "▣", self.accent(), "Экран"),
                     ('\u{e8f9}', "▤", GREEN, "Окно"),
@@ -2413,12 +2431,25 @@ impl Dock {
                 for (i, name) in self.shots.iter().enumerate() {
                     if let Some(tex) = self.icons.get(ui.ctx(), name, true) {
                         let pt = pos2(r.left() + w * (4.5 + i as f32), c.y);
-                        p.image(
-                            tex.id(),
-                            Rect::from_center_size(pt, vec2(w - 3., w * 0.72)),
-                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                            Color32::WHITE,
+                        let hot = hover
+                            && ui.input(|i| {
+                                i.pointer
+                                    .hover_pos()
+                                    .is_some_and(|p| (p.x - pt.x).abs() < w * 0.5)
+                            });
+                        let k = effects::tween(
+                            ui,
+                            ui.id().with(("thumb", i)),
+                            f32::from(hot),
+                            0.15,
+                            veladock::motion::OUT,
                         );
+                        let thumb =
+                            Rect::from_center_size(pt, vec2(w - 4., w * 0.72) * (1. + 0.1 * k));
+                        tiles::image_at(ui, tex, thumb, 4.);
+                        if hot {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
                     }
                 }
             }
@@ -2609,6 +2640,7 @@ impl Dock {
     fn detail(&mut self, ui: &mut Ui, id: &str) {
         match id {
             "Quick Toggles" => self.quick(ui),
+            "Screenshot Capture" => self.shots_panel(ui),
             "Phone" => self.phone.panel(ui, self.hwnd),
             "Talk" => self.speech(ui),
             "Smart Search" => self.smart_search(ui),
@@ -2778,8 +2810,7 @@ impl Dock {
             }
             "Temperature" => system::sensors(ui, &self.m, &mut self.cfg.fahrenheit),
             "CPU" | "RAM" | "Top CPU" | "Top RAM" | "Language" | "Tray" | "Theme Toggle"
-            | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop"
-            | "Screenshot Capture" => {
+            | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop" => {
                 if ui.button("Выполнить").clicked() {
                     self.page.clear();
                     self.click(id, ui.max_rect(), ui.max_rect().center())
@@ -2812,6 +2843,7 @@ mod preferences;
 mod productivity;
 mod reminders;
 mod search;
+mod shots;
 mod switches;
 mod system;
 mod tiles;

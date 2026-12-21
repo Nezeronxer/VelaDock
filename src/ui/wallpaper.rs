@@ -107,16 +107,6 @@ fn set_background(job: impl FnOnce() -> Result<Item> + Send + 'static) -> Receiv
     rx
 }
 
-fn image_at(u: &Ui, tex: &TextureHandle, r: Rect, radius: f32) {
-    let ratio = (tex.aspect_ratio() / r.aspect_ratio()).max(0.01);
-    let size = vec2((1. / ratio).min(1.), ratio.min(1.));
-    let uv = Rect::from_center_size(pos2(0.5, 0.5), size);
-    egui::Image::new(tex)
-        .uv(uv)
-        .corner_radius(radius)
-        .paint_at(u, r);
-}
-
 impl Dock {
     pub(super) fn stop_previews(&mut self) {
         self.walls.load = None;
@@ -205,7 +195,7 @@ impl Dock {
         if !path.is_empty()
             && let Some(image) = self.icons.get(u.ctx(), path, true)
         {
-            image_at(u, image, r.shrink(1.5 * s), self.cfg.style.radius as f32);
+            tiles::image_at(u, image, r.shrink(1.5 * s), self.cfg.style.radius as f32);
         } else {
             let at = r.center();
             u.painter()
@@ -388,7 +378,7 @@ impl Dock {
                             );
                             let r = r.shrink(2. - 2. * hover);
                             if let Some(img) = tex {
-                                image_at(u, img, r, 14.);
+                                tiles::image_at(u, img, r, 14.);
                             } else {
                                 u.painter().rect_filled(
                                     r,
