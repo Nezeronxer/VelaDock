@@ -1,6 +1,19 @@
 use super::*;
 use std::{env, fs, path::PathBuf};
 
+pub(super) fn thumbnail(ctx: &Context, name: &str) -> Option<TextureHandle> {
+    let mut reader = image::ImageReader::open(name).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 << 20);
+    reader.limits(limits);
+    let thumb = reader.decode().ok()?.thumbnail(144, 88).to_rgba8();
+    Some(ctx.load_texture(
+        name,
+        ColorImage::from_rgba_unmultiplied([thumb.width() as _, thumb.height() as _], &thumb),
+        TextureOptions::LINEAR,
+    ))
+}
+
 pub(super) fn installed() -> Vec<String> {
     fn scan(dir: PathBuf, out: &mut Vec<String>, depth: u8) {
         if depth > 8 {
@@ -106,6 +119,12 @@ impl Dock {
         match id {
             "Apps" => {
                 ui.label("Перетащите ярлык или файл на панель для закрепления.");
+                if !self.cfg.hidden_pins.is_empty()
+                    && ui.button("Показать скрытые ярлыки Windows").clicked()
+                {
+                    self.cfg.hidden_pins.clear();
+                    self.regroup();
+                }
                 let mut remove = None;
                 for (i, path) in self.cfg.pins.iter().enumerate() {
                     ui.horizontal(|u| {
@@ -135,11 +154,44 @@ impl Dock {
                 }
             }
             "Recently Opened" => {
-                for path in &self.recent {
-                    if ui.button(stem(path)).clicked() {
-                        shell::open(path);
-                        self.page.clear();
+                ui.horizontal(|u| {
+                    u.strong(format!("Сегодня  •  {}", self.cfg.recent.len()));
+                    if u.button("Очистить").clicked() {
+                        self.cfg.recent.clear();
                     }
+                });
+                let mut remove = None;
+                for (i, (path, ts)) in self.cfg.recent.iter().enumerate() {
+                    let age = (Local::now().timestamp() - ts).max(0) / 60;
+                    ui.horizontal(|ui| {
+                        if let Some(icon) = self.icons.entry(path.clone()).or_insert_with(|| {
+                            shell::icon(path)
+                                .map(|im| ui.ctx().load_texture(path, im, TextureOptions::LINEAR))
+                        }) {
+                            ui.image((icon.id(), Vec2::splat(24.)));
+                        }
+                        if ui.button(stem(path)).clicked() {
+                            if let Some(app) = self.apps.iter().find(|a| a.path == *path) {
+                                shell::activate(app.handle, HWND::default());
+                            } else if shell::local_path(path) && Path::new(path).is_file() {
+                                shell::open(path);
+                            }
+                            self.page.clear();
+                        }
+                        ui.weak(if age == 0 {
+                            "Только что".into()
+                        } else if age < 60 {
+                            format!("{age} мин назад")
+                        } else {
+                            format!("{} ч назад", age / 60)
+                        });
+                        if ui.button("×").clicked() {
+                            remove = Some(i)
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    self.cfg.recent.remove(i);
                 }
             }
             "Recycle Bin" => {
@@ -157,7 +209,14 @@ impl Dock {
                 }
             }
             "Storage" => {
-                ui.text_edit_singleline(&mut self.cfg.drive);
+                ui.horizontal(|u| {
+                    if u.text_edit_singleline(&mut self.cfg.drive).changed() {
+                        self.scan = None;
+                    }
+                    if u.button("Диски").clicked() {
+                        shell::open("shell:MyComputerFolder");
+                    }
+                });
                 if let Some((free, total)) = self.storage {
                     ui.add(
                         ProgressBar::new(1. - free as f32 / total as f32).text(format!(
@@ -167,49 +226,113 @@ impl Dock {
                         )),
                     );
                 }
-                if ui.button("Открыть диск").clicked() && Path::new(&self.cfg.drive).is_dir()
-                {
-                    shell::open(&self.cfg.drive);
-                }
-                if ui.button("Разобрать занятое место").clicked() {
-                    shell::open("ms-settings:storagesense");
+                let local = shell::local_path(&self.cfg.drive);
+                ui.horizontal(|u| {
+                    if u.add_enabled(local, Button::new("Открыть")).clicked()
+                        && Path::new(&self.cfg.drive).is_dir()
+                    {
+                        shell::open(&self.cfg.drive);
+                    }
+                    if u.add_enabled(local, Button::new("Крупные файлы и папки"))
+                        .clicked()
+                    {
+                        self.scan = Some(veladock::storage::Scan::start(PathBuf::from(
+                            &self.cfg.drive,
+                        )));
+                    }
+                    if u.button("Хранилище Windows").clicked() {
+                        shell::open("ms-settings:storagesense");
+                    }
+                });
+                if let Some(scan) = self.scan.as_mut() {
+                    scan.update();
+                    if !scan.done && ui.button("Идёт подсчёт…  Остановить").clicked()
+                    {
+                        self.scan = None;
+                        return;
+                    }
+                    if scan.skipped > 0 || scan.largest.iter().any(|i| i.incomplete) {
+                        ui.weak(format!("Часть папок недоступна. Пропущено в корне — {}. ≥ означает неполный размер.",scan.skipped));
+                    }
+                    for item in &scan.largest {
+                        let unit = if item.bytes >= 1 << 30 {
+                            "ГБ"
+                        } else {
+                            "МБ"
+                        };
+                        let amount = item.bytes as f64
+                            / if unit == "ГБ" {
+                                1073741824.
+                            } else {
+                                1048576.
+                            };
+                        ui.horizontal(|u| {
+                            u.monospace(format!(
+                                "{}{amount:>7.1} {unit}",
+                                if item.incomplete { "≥" } else { " " }
+                            ));
+                            let name = item.path.file_name().unwrap_or_default().to_string_lossy();
+                            if item.folder {
+                                if u.button(short(&name, 34)).clicked() {
+                                    shell::open(&item.path.to_string_lossy());
+                                }
+                            } else {
+                                u.label(short(&name, 36));
+                            }
+                        });
+                    }
+                } else {
+                    ui.weak("Подсчёт идёт в фоне. Символические ссылки и точки подключения пропускаются.");
                 }
             }
             "Search" | "Commands" => self.search(ui, id),
             _ => self.wallpapers(ui),
         }
     }
+    pub(super) fn search_field(&mut self, ui: &mut Ui, command: bool, rect: Option<Rect>) {
+        let input = if command {
+            &mut self.command
+        } else {
+            &mut self.query
+        };
+        let edit = TextEdit::singleline(input).hint_text(if command {
+            "Команда"
+        } else {
+            "Поиск или папка"
+        });
+        let (response, clicked) = if let Some(rect) = rect {
+            (
+                ui.put(
+                    rect,
+                    edit.id_salt(("inline", command))
+                        .vertical_align(Align::Center),
+                ),
+                false,
+            )
+        } else {
+            (ui.add(edit), ui.button("Открыть").clicked())
+        };
+        if clicked || response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            let q = input.trim();
+            let target = if command {
+                self.cfg.commands.get(&q.to_lowercase()).cloned()
+            } else {
+                veladock::launcher::search_target(q, shell::local_path(q) && Path::new(q).is_dir())
+            };
+            if target.as_deref().is_some_and(shell::open) {
+                input.clear();
+                self.page.clear()
+            } else {
+                if rect.is_some() {
+                    self.go(if command { "Commands" } else { "Search" });
+                }
+                self.err = "Не удалось открыть. Проверьте команду или путь.".into();
+            }
+        }
+    }
     fn search(&mut self, ui: &mut Ui, id: &str) {
         let command = id == "Commands";
-        ui.horizontal(|u| {
-            let response = u.add(TextEdit::singleline(&mut self.query).hint_text(if command {
-                "Короткая команда"
-            } else {
-                "Поиск в Google или путь к папке"
-            }));
-            if u.button("Открыть").clicked()
-                || response.lost_focus() && u.input(|i| i.key_pressed(Key::Enter))
-            {
-                let q = self.query.trim();
-                let target = if command {
-                    self.cfg.commands.get(&q.to_lowercase()).cloned()
-                } else if q.is_empty() {
-                    None
-                } else if Path::new(q).is_absolute() && Path::new(q).is_dir() {
-                    Some(q.into())
-                } else {
-                    let mut url = url::Url::parse("https://www.google.com/search").unwrap();
-                    url.query_pairs_mut().append_pair("q", q);
-                    Some(url.to_string())
-                };
-                if target.as_deref().is_some_and(shell::open) {
-                    self.query.clear();
-                    self.page.clear()
-                } else {
-                    self.err = "Не удалось открыть. Проверьте команду.".into()
-                }
-            }
-        });
+        ui.horizontal(|u| self.search_field(u, command, None));
         if !command {
             return;
         }
@@ -225,12 +348,12 @@ impl Dock {
                     .iter()
                     .filter(|p| stem(p).to_lowercase().contains(&needle))
                 {
-                    if u.add_enabled(!self.query.trim().is_empty(), Button::new(stem(path)))
+                    if u.add_enabled(!self.command.trim().is_empty(), Button::new(stem(path)))
                         .clicked()
                     {
                         self.cfg
                             .commands
-                            .insert(self.query.trim().to_lowercase(), path.clone());
+                            .insert(self.command.trim().to_lowercase(), path.clone());
                         self.err.clear();
                     }
                 }
@@ -256,6 +379,10 @@ impl Dock {
         }
         ui.label("Папка с изображениями");
         ui.text_edit_singleline(&mut self.cfg.wall_dir);
+        if !shell::local_path(&self.cfg.wall_dir) {
+            ui.weak("Выберите локальную папку.");
+            return;
+        }
         ui.horizontal_wrapped(|u| {
             for item in fs::read_dir(&self.cfg.wall_dir)
                 .into_iter()
@@ -275,21 +402,10 @@ impl Dock {
                     continue;
                 }
                 let name = path.to_string_lossy().to_string();
-                let preview = self.icons.entry(name.clone()).or_insert_with(|| {
-                    let mut reader = image::ImageReader::open(&path).ok()?;
-                    let mut limits = image::Limits::default();
-                    limits.max_alloc = Some(96 << 20);
-                    reader.limits(limits);
-                    let thumb = reader.decode().ok()?.thumbnail(144, 88).to_rgba8();
-                    Some(u.ctx().load_texture(
-                        &name,
-                        ColorImage::from_rgba_unmultiplied(
-                            [thumb.width() as _, thumb.height() as _],
-                            &thumb,
-                        ),
-                        TextureOptions::LINEAR,
-                    ))
-                });
+                let preview = self
+                    .icons
+                    .entry(name.clone())
+                    .or_insert_with(|| thumbnail(u.ctx(), &name));
                 if let Some(im) = preview
                     && u.add(Button::image((im.id(), im.size_vec2())))
                         .on_hover_text(stem(&name))

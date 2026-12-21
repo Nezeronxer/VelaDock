@@ -1,5 +1,7 @@
 pub mod feeds;
+pub mod launcher;
 pub mod revenue;
+pub mod storage;
 pub mod timer;
 use chrono::{Datelike, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
@@ -201,6 +203,8 @@ pub struct Settings {
     pub focus: u64,
     pub rest: u64,
     pub pins: Vec<String>,
+    pub hidden_pins: Vec<String>,
+    pub recent: Vec<(String, i64)>,
     pub commands: BTreeMap<String, String>,
     pub track: bool,
     pub days: BTreeMap<String, Day>,
@@ -250,6 +254,8 @@ impl Default for Settings {
             focus: 25,
             rest: 5,
             pins: vec![],
+            hidden_pins: vec![],
+            recent: vec![],
             commands: BTreeMap::new(),
             track: true,
             days: BTreeMap::new(),

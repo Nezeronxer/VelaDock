@@ -24,6 +24,7 @@ struct Frame {
     last: [i32; 7],
     visible: bool,
     next: Instant,
+    repaint: Instant,
 }
 #[derive(Default)]
 struct Runner(Option<Frame>);
@@ -92,6 +93,7 @@ impl Frame {
             last: [-1; 7],
             visible: false,
             next: Instant::now(),
+            repaint: Instant::now(),
         };
         frame.dock.warp = frame.graphics.warp;
         frame.layout();
@@ -157,6 +159,11 @@ impl Frame {
             bar + bar.signum() * (lift + 3)
         };
         self.area.reserve(dock.hwnd, self.bounds, edge);
+        let (x, y, width, height, alpha, panel, bar) = if dock.picker.is_some() {
+            (p.x, p.y, sw, sh, 255, 0, 0)
+        } else {
+            (x, y, width, height, alpha, panel, bar)
+        };
         let key = [x, y, width, height, alpha as i32, panel, bar];
         if key != self.last {
             let _ = self
@@ -167,7 +174,11 @@ impl Frame {
                 dock.hwnd,
                 width,
                 height,
-                (32. * scale) as _,
+                if dock.picker.is_some() {
+                    0
+                } else {
+                    (32. * scale) as _
+                },
                 alpha,
                 panel,
                 bar,
@@ -185,6 +196,7 @@ impl Frame {
                 mouse.y > y - 10
             };
         let visible = popup
+            || dock.picker.is_some()
             || (!shell::fullscreen(self.bounds)
                 && (!dock.cfg.autohide || near || !dock.alarm.is_empty()));
         if visible != self.visible {
@@ -198,6 +210,13 @@ impl Frame {
     fn render(&mut self, el: &ActiveEventLoop) {
         let input = self.input.take_egui_input(&self.window);
         let out = self.ctx.run(input, |ctx| self.dock.ui(ctx));
+        let delay = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|o| o.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        self.repaint =
+            Instant::now() + delay.clamp(Duration::from_millis(15), Duration::from_secs(1));
         let (paint, platform, _) = egui_directx11::split_output(out);
         self.input.handle_platform_output(&self.window, platform);
         if let Err(e) = self.graphics.draw(&self.window, &self.ctx, paint) {
@@ -233,7 +252,7 @@ impl ApplicationHandler for Runner {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => f.render(el),
             WindowEvent::DroppedFile(path) => f.dock.pin(path.to_string_lossy().into_owned()),
-            WindowEvent::Focused(false) if f.dock.page == "menu" => f.dock.page.clear(),
+            WindowEvent::Focused(false) if f.dock.page != "preview" => f.dock.dismiss(),
             _ => {}
         }
         if response.repaint {
@@ -245,9 +264,12 @@ impl ApplicationHandler for Runner {
         if Instant::now() >= f.next {
             let changed = f.dock.tick();
             f.layout();
-            let busy = f.ctx.is_using_pointer() || !f.dock.page.is_empty();
-            let glass = f.dock.cfg.theme == 0 && f.visible && !busy;
-            if f.visible && (changed || busy || glass) {
+            let busy = f.ctx.is_using_pointer();
+            let glass = f.dock.cfg.theme == 0
+                && f.visible
+                && f.dock.page.is_empty()
+                && f.dock.picker.is_none();
+            if f.visible && (changed || busy || glass || f.dock.page == "preview") {
                 f.window.request_redraw();
             }
             f.next = Instant::now()
@@ -255,13 +277,21 @@ impl ApplicationHandler for Runner {
                     32
                 } else if glass {
                     f.dock.glass.interval()
-                } else if f.dock.cfg.autohide {
+                } else if f.dock.cfg.autohide || f.dock.page == "preview" {
                     100
                 } else {
                     200
                 });
         }
-        el.set_control_flow(ControlFlow::WaitUntil(f.next));
+        if f.visible && Instant::now() >= f.repaint {
+            f.repaint = Instant::now() + Duration::from_secs(1);
+            f.window.request_redraw();
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(if f.visible {
+            f.next.min(f.repaint)
+        } else {
+            f.next
+        }));
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.0.take();

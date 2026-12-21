@@ -13,7 +13,9 @@ use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
 pub struct Dock {
     pub glass: crate::screen::Glass,
-    capture: Option<bool>,
+    capture: Option<crate::screen::Capture>,
+    pub picker: Option<crate::screen::Picker>,
+    shots: Vec<String>,
     hover: Option<(HWND, Instant)>,
     previews: Vec<(HWND, Rect, shell::Thumbnail)>,
     preview_time: Instant,
@@ -30,6 +32,10 @@ pub struct Dock {
     last: HWND,
     apps: Vec<shell::App>,
     pins: Vec<String>,
+    resolved: HashMap<String, String>,
+    launchers: Vec<veladock::launcher::Item>,
+    app_menu: Option<(String, Option<HWND>, bool)>,
+    recent_window: HWND,
     icons: HashMap<String, Option<TextureHandle>>,
     since: Instant,
     now: u64,
@@ -49,8 +55,9 @@ pub struct Dock {
     err: String,
     brightness: Option<f32>,
     storage: Option<(u64, u64)>,
+    scan: Option<veladock::storage::Scan>,
     bin: Option<(i64, i64)>,
-    recent: Vec<String>,
+    command: String,
     programs: Vec<String>,
     pub feeds: net::Feeds,
     token: String,
@@ -63,6 +70,8 @@ impl Dock {
         let mut d = Self {
             glass: Default::default(),
             capture: None,
+            picker: None,
+            shots: vec![],
             hover: None,
             previews: vec![],
             preview_time: Instant::now(),
@@ -78,7 +87,11 @@ impl Dock {
             m: Metrics::default(),
             last: shell::foreground(),
             apps: vec![],
-            pins: shell::links(false),
+            pins: shell::pinned(),
+            resolved: HashMap::new(),
+            launchers: vec![],
+            app_menu: None,
+            recent_window: HWND::default(),
             icons: HashMap::new(),
             since: Instant::now(),
             now: 0,
@@ -98,8 +111,9 @@ impl Dock {
             err: String::new(),
             brightness: None,
             storage: None,
+            scan: None,
             bin: None,
-            recent: vec![],
+            command: String::new(),
             programs: vec![],
             feeds: net::Feeds::default(),
             token: String::new(),
@@ -118,12 +132,40 @@ impl Dock {
         }
     }
     pub fn pin(&mut self, path: String) {
+        self.cfg.hidden_pins.retain(|p| p != &path);
         if !self.cfg.pins.contains(&path) && !self.pins.contains(&path) {
             self.cfg.pins.push(path);
         }
         if !self.cfg.layout.iter().any(|w| w == "Apps") {
             self.cfg.insert("Apps", 0)
         }
+    }
+    fn regroup(&mut self) {
+        let pins = self
+            .pins
+            .iter()
+            .filter(|p| !self.cfg.hidden_pins.contains(p))
+            .chain(&self.cfg.pins);
+        let resolved = &mut self.resolved;
+        for path in pins.clone() {
+            if !resolved.contains_key(path) {
+                resolved.insert(
+                    path.clone(),
+                    shell::link_target(path).unwrap_or_else(|| path.clone()),
+                );
+            }
+        }
+        self.launchers = veladock::launcher::group(
+            pins.map(|p| (p.as_str(), resolved[p].as_str())),
+            self.apps.iter().map(|a| a.path.as_str()),
+        );
+    }
+    fn launcher_window(&self, i: usize) -> Option<&shell::App> {
+        let item = self.launchers.get(i.checked_sub(1)?)?;
+        let mut apps = item.windows.iter().filter_map(|idx| self.apps.get(*idx));
+        apps.clone()
+            .find(|a| a.handle == self.last)
+            .or_else(|| apps.next())
     }
     fn refresh(&mut self) {
         let apps = shell::windows();
@@ -136,15 +178,35 @@ impl Dock {
                 self.apps.push(a)
             }
         }
+        if self.now.is_multiple_of(15) && self.layout_has("Apps") {
+            self.pins = shell::pinned();
+        }
+        self.regroup();
         self.taskbar.refresh();
         if self.layout_has("Storage") {
             self.storage = shell::storage(&self.cfg.drive);
         }
+        if self.layout_has("Screenshot Capture") && self.now.is_multiple_of(10) {
+            self.shots = crate::screen::recent();
+        }
         if self.layout_has("Recycle Bin") {
             self.bin = shell::trash();
         }
-        if self.layout_has("Recently Opened") && self.now.is_multiple_of(5) {
-            self.recent = shell::links(true);
+        if self.layout_has("Recently Opened") {
+            let front = shell::foreground();
+            let path = if self.recent_window != front && front != self.hwnd {
+                self.apps
+                    .iter()
+                    .find(|a| a.handle == front)
+                    .map(|a| a.path.as_str())
+                    .filter(|p| shell::local_path(p))
+            } else {
+                None
+            };
+            if path.is_some() {
+                self.recent_window = front;
+            }
+            veladock::launcher::record(&mut self.cfg.recent, path, Local::now());
         }
         self.feeds.tick(&self.cfg);
     }
@@ -242,14 +304,19 @@ impl Dock {
         let h = self.height();
         let ratio = match id {
             "Apps" => {
-                return (self.pins.len() + self.cfg.pins.len() + self.apps.len() + 1) as f32
-                    * (h - 9.)
-                    + 8.;
+                return (self.launchers.len() + 1) as f32 * (h - 9.) + 8.;
             }
             "CPU" | "RAM" | "Battery" | "Battery Ring" | "Battery Gauge" | "Battery Core"
             | "Day Number" | "Analog Minimal" | "Now Playing Mini" | "Recycle Bin" | "Language"
             | "Tray" | "Keyboard" | "Notifications" | "Show Desktop" | "Theme Toggle"
             | "Do Not Disturb" => 1.,
+            "Screenshot Capture" => {
+                if self.shots.is_empty() {
+                    2.55
+                } else {
+                    4.9
+                }
+            }
             "Now Playing" | "7 Days" | "Hourly" | "Today & Forecast" => 4.2,
             "Clock" if self.cfg.seconds || self.cfg.use12 => 2.55,
             "Clock" | "Date" | "Flip Clock" | "World Time" | "Weather" | "Timer" | "Stopwatch"
@@ -280,7 +347,9 @@ impl Dock {
         match self.page.as_str() {
             "widgets" => 640.,
             "menu" => {
-                if self.context.is_empty() {
+                if self.context == "Apps" && self.app_menu.is_some() {
+                    385.
+                } else if self.context.is_empty() {
                     198.
                 } else {
                     271.
@@ -289,6 +358,15 @@ impl Dock {
             "settings" => 505.,
             "preview" => 185.,
             _ => 350.,
+        }
+    }
+    pub fn dismiss(&mut self) {
+        self.token.clear();
+        self.hover = None;
+        self.drag = None;
+        if !self.page.is_empty() {
+            self.page.clear();
+            self.save();
         }
     }
     fn go(&mut self, id: &str) {
@@ -303,9 +381,7 @@ impl Dock {
         if id == "Brightness" {
             self.brightness = metrics::brightness(self.hwnd, None)
         }
-        if id == "Recently Opened" {
-            self.recent = shell::links(true)
-        }
+
         if id == "Commands" {
             self.programs = files::installed()
         }
@@ -320,15 +396,43 @@ impl Dock {
         }
     }
 
+    fn finish_shot(&mut self, ctx: &Context, img: image::RgbaImage) {
+        match crate::screen::save(ctx, &img) {
+            Ok(_) => {
+                self.shots = crate::screen::recent();
+                self.alert("Снимок сохранён");
+            }
+            Err(e) => self.alert(&short(&e, 26)),
+        }
+    }
     pub fn ui(&mut self, ctx: &Context) {
-        if let Some(window) = self.capture.take() {
-            match crate::screen::capture(ctx, self.hwnd, self.bounds, window.then_some(self.last)) {
-                Ok(_) => self.alert("Снимок сохранён"),
+        use crate::screen::{self, Capture, Selection};
+        if let Some(picker) = self.picker.as_mut() {
+            if let Some(result) = picker.show(ctx) {
+                self.picker = None;
+                if let Selection::Save(img) = result {
+                    self.finish_shot(ctx, img);
+                }
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if let Some(kind) = self.capture.take() {
+            match screen::grab(self.hwnd, self.bounds) {
+                Ok(img) if kind == Capture::Screen => self.finish_shot(ctx, img),
+                Ok(img) => {
+                    self.picker = Some(screen::Picker::new(ctx, img, kind, self.bounds));
+                    ctx.request_repaint();
+                    return;
+                }
                 Err(e) => self.alert(&short(&e, 26)),
             }
         }
         if self.page != "preview" {
             self.previews.clear();
+        }
+        if self.page != "Storage" {
+            self.scan = None;
         }
         let light = self.cfg.theme == 3;
         if ctx.style().visuals.dark_mode == light {
@@ -339,10 +443,8 @@ impl Dock {
             })
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.page.clear();
-            self.drag = None;
+            self.dismiss();
             self.alarm.clear();
-            self.save();
         }
         self.apply_taskbar();
         let bg = [
@@ -487,15 +589,20 @@ impl Dock {
                 continue;
             }
             let resp = ui.interact(rect, Id::new(("tile", id)), Sense::click_and_drag());
-            self.paint(ui, rect, id, resp.hovered());
+            let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
+            self.paint(ui, rect, id, resp.hovered(), inline);
+            if inline {
+                let mut field = rect.shrink2(vec2(7., rect.height() * 0.18));
+                field.min.x += 21.;
+                self.search_field(ui, id == "Commands", Some(field));
+            }
             if id == "Apps"
                 && (self.page.is_empty() || self.page == "preview")
                 && resp.hovered()
                 && let Some(pos) = pointer
             {
                 let i = ((pos.x - rect.left() - 4.) / (self.height() - 9.)) as usize;
-                let first = self.pins.len() + self.cfg.pins.len() + 1;
-                if let Some(app) = i.checked_sub(first).and_then(|i| self.apps.get(i)) {
+                if let Some(app) = self.launcher_window(i) {
                     if let Some((h, since)) = self.hover
                         && h == app.handle
                     {
@@ -505,6 +612,8 @@ impl Dock {
                         }
                     } else {
                         self.hover = Some((app.handle, Instant::now()));
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(430));
                     }
                 } else {
                     self.hover = None;
@@ -514,6 +623,19 @@ impl Dock {
             }
             if resp.secondary_clicked() {
                 self.context = id.clone();
+                self.app_menu = if id == "Apps" {
+                    resp.interact_pointer_pos().and_then(|pos| {
+                        let i = ((pos.x - rect.left() - 4.) / (self.height() - 9.)) as usize;
+                        let item = self.launchers.get(i.checked_sub(1)?)?;
+                        Some((
+                            item.path.clone(),
+                            self.launcher_window(i).map(|a| a.handle),
+                            item.pinned,
+                        ))
+                    })
+                } else {
+                    None
+                };
                 self.go("menu");
             }
             if resp.drag_started() {
@@ -609,13 +731,14 @@ impl Dock {
                 let i = ((p.x - r.left() - 4.) / (self.height() - 9.)) as usize;
                 if i == 0 {
                     shell::shortcut(&[VK_LWIN])
-                } else if let Some(path) = self.pins.iter().chain(&self.cfg.pins).nth(i - 1) {
-                    shell::open(path);
-                } else if let Some(a) = self.apps.get(i - 1 - self.pins.len() - self.cfg.pins.len())
-                {
+                } else if let Some(a) = self.launcher_window(i) {
+                    let h = a.handle;
                     self.page.clear();
                     self.hover = None;
-                    shell::activate(a.handle, self.last);
+                    shell::activate(h, self.last);
+                } else if let Some(item) = self.launchers.get(i - 1) {
+                    shell::open(&item.path);
+                    self.page.clear();
                 }
             }
             "Audio Output" => {
@@ -678,13 +801,22 @@ impl Dock {
                 }
             }
             "Screenshot Capture" => {
+                use crate::screen::Capture;
                 self.page.clear();
-                match (portion * 4.) as usize {
-                    0 => self.capture = Some(false),
-                    1 => self.capture = Some(true),
-                    2 => shell::shortcut(&[VK_LWIN, VK_SHIFT, VK_S]),
+                let i = (portion * if self.shots.is_empty() { 4. } else { 7. }) as usize;
+                match i {
+                    0 => self.capture = Some(Capture::Screen),
+                    1 => self.capture = Some(Capture::Window),
+                    2 => self.capture = Some(Capture::Area),
                     _ => {
-                        shell::open(&crate::screen::folder().to_string_lossy());
+                        if let Some(path) = i.checked_sub(4).and_then(|idx| self.shots.get(idx)) {
+                            shell::open(path);
+                        } else {
+                            let path = crate::screen::folder();
+                            if std::fs::create_dir_all(&path).is_ok() {
+                                shell::open(&path.to_string_lossy());
+                            }
+                        }
                     }
                 }
             }
@@ -711,6 +843,40 @@ impl Dock {
     fn menu(&mut self, ui: &mut Ui) {
         ui.spacing_mut().button_padding = vec2(8., 3.);
         let id = self.context.clone();
+        if id == "Apps"
+            && let Some((path, h, pinned)) = self.app_menu.clone()
+        {
+            ui.strong(short(stem(&path), 28));
+            if !path.is_empty()
+                && ui
+                    .button(if pinned {
+                        "Открепить в VelaDock"
+                    } else {
+                        "Закрепить"
+                    })
+                    .clicked()
+            {
+                if pinned {
+                    self.cfg.pins.retain(|p| p != &path);
+                    if self.pins.contains(&path) {
+                        self.cfg.hidden_pins.push(path.clone());
+                    }
+                } else {
+                    self.pin(path.clone());
+                }
+                self.regroup();
+                self.save();
+                self.page.clear();
+            }
+            if let Some(h) = h
+                && self.apps.iter().any(|a| a.handle == h)
+                && ui.button("Закрыть окно").clicked()
+            {
+                shell::close_window(h);
+                self.page.clear();
+            }
+            ui.separator();
+        }
         if !id.is_empty() {
             if ui.button(format!("Открыть   {id}")).clicked() {
                 self.go(&id)
@@ -780,6 +946,12 @@ impl Dock {
             "Считать экранное время на этом компьютере",
         );
         ui.checkbox(&mut self.cfg.default_alert, "Звук таймера");
+        ui.horizontal(|u| {
+            u.label("Часы");
+            u.selectable_value(&mut self.cfg.use12, false, "24 часа");
+            u.selectable_value(&mut self.cfg.use12, true, "12 часов");
+            u.checkbox(&mut self.cfg.seconds, "Секунды");
+        });
         let mut a = shell::startup();
         if ui
             .checkbox(&mut a, "Запускать при входе в Windows")
@@ -800,13 +972,13 @@ impl Dock {
                 shell::open(&shell::home().to_string_lossy());
             }
             if ui.button("Обновления").clicked() {
-                shell::open("https://github.com/Nezeronxer/VelaDock/releases/latest");
+                shell::open("https://github.com/Nezeronxer/VelaDock/releases");
             }
         });
         ui.small(format!(
             "VelaDock {}   •   Direct3D 11   •   {}",
             env!("CARGO_PKG_VERSION"),
-            if self.warp { "WARP" } else { "GPU" }
+            if self.warp { "WARP" } else { "DXGI" }
         ));
         if ui.button("Завершить работу").clicked() {
             self.quit = true;
@@ -896,7 +1068,7 @@ impl Dock {
                                         rect.center(),
                                         vec2(self.tile_width(name).min(w - 3.), 58.),
                                     );
-                                    self.paint(u, tile, name, resp.hovered());
+                                    self.paint(u, tile, name, resp.hovered(), false);
                                     if resp.clicked() {
                                         self.cfg.insert(name, 0);
                                         self.offset = 0.;
@@ -930,7 +1102,7 @@ impl Dock {
             });
     }
 
-    fn paint(&mut self, ui: &mut Ui, r: Rect, id: &str, hover: bool) {
+    fn paint(&mut self, ui: &mut Ui, r: Rect, id: &str, hover: bool, inline: bool) {
         if !ui.is_rect_visible(r) {
             return;
         }
@@ -1016,15 +1188,9 @@ impl Dock {
                         );
                     }
                 }
-                let pins = self
-                    .pins
-                    .iter()
-                    .chain(&self.cfg.pins)
-                    .map(|k| (k.as_str(), None));
-                for (i, (path, app)) in pins
-                    .chain(self.apps.iter().map(|a| (a.path.as_str(), Some(a))))
-                    .enumerate()
-                {
+                for (i, item) in self.launchers.iter().enumerate() {
+                    let path = item.path.as_str();
+                    let app = item.windows.first().and_then(|n| self.apps.get(*n));
                     let pt = center(i + 1);
                     let rect = Rect::from_center_size(pt, Vec2::splat(31. * s));
                     if !ui.is_rect_visible(rect) {
@@ -1045,8 +1211,18 @@ impl Dock {
                         let name = app.map_or(path, |a| &a.title);
                         text(ui, pt, &short(name, 2), 14., fg);
                     }
-                    if let Some(a) = app {
-                        let width = if a.handle == self.last { 15. } else { 4. };
+                    if app.is_some() {
+                        let width = if item
+                            .windows
+                            .iter()
+                            .any(|i| self.apps[*i].handle == self.last)
+                        {
+                            15.
+                        } else if item.windows.len() > 1 {
+                            9.
+                        } else {
+                            4.
+                        };
                         p.rect_filled(
                             Rect::from_center_size(pos2(pt.x, r.bottom() - 4.), vec2(width, 3.)),
                             2,
@@ -1411,13 +1587,83 @@ impl Dock {
                 }
             }
             "Recycle Bin" => symbol(&self.bin.map_or("♲".into(), |(n, _)| format!("♲ {n}"))),
-            "Recently Opened" => label(
-                "Недавние",
-                self.recent.first().map_or("Открыть", |x| stem(x)),
+            "Recently Opened" => {
+                text(ui, pos2(r.left() + 16. * s, c.y), "↶", 20. * s, sub);
+                for (i, (path, _)) in self.cfg.recent.iter().take(4).enumerate() {
+                    if let Some(icon) = self.icons.entry(path.clone()).or_insert_with(|| {
+                        shell::icon(path)
+                            .map(|im| ui.ctx().load_texture(path, im, TextureOptions::LINEAR))
+                    }) {
+                        let rect = Rect::from_center_size(
+                            pos2(r.left() + (46. + 33. * i as f32) * s, c.y),
+                            Vec2::splat(25. * s),
+                        );
+                        p.image(
+                            icon.id(),
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                if self.cfg.recent.is_empty() {
+                    text(ui, c, "Недавние", 13. * s, sub);
+                }
+            }
+            "Search" | "Commands" if inline => text(
+                ui,
+                pos2(r.left() + 14., c.y),
+                if id == "Search" { "⌕" } else { "›" },
+                21.,
+                if id == "Search" { sub } else { GREEN },
             ),
             "Search" => label("Поиск", "Сеть или папка"),
             "Commands" => label("Команды", ">_   Запуск"),
-            "Screenshot Capture" => symbol("▣    ▤    +    …"),
+            "Screenshot Capture" => {
+                let w = r.width() / if self.shots.is_empty() { 4. } else { 7. };
+                for (i, (glyph, tone, title)) in [
+                    ("▣", BLUE, "Экран"),
+                    ("▤", GREEN, "Окно"),
+                    ("✛", rgb(140, 90, 247), "Зона"),
+                    ("…", sub, "Папка"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let at = pos2(r.left() + w * (i as f32 + 0.5), c.y);
+                    let focused = hover
+                        && ui.input(|i| {
+                            i.pointer
+                                .hover_pos()
+                                .is_some_and(|pos| (pos.x - at.x).abs() < w * 0.5)
+                        });
+                    if focused {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    p.circle_filled(
+                        at - vec2(0., 6. * s),
+                        0.33 * w,
+                        tone.gamma_multiply(if focused { 0.30 } else { 0.13 }),
+                    );
+                    text(ui, at - vec2(0., 6. * s), glyph, 17. * s, *tone);
+                    text(ui, at + vec2(0., 15. * s), title, 9. * s, fg);
+                }
+                for (i, name) in self.shots.iter().enumerate() {
+                    if let Some(tex) = self
+                        .icons
+                        .entry(name.clone())
+                        .or_insert_with(|| files::thumbnail(ui.ctx(), name))
+                    {
+                        let pt = pos2(r.left() + w * (4.5 + i as f32), c.y);
+                        p.image(
+                            tex.id(),
+                            Rect::from_center_size(pt, vec2(w - 3., w * 0.72)),
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+            }
             "Tray" => symbol("⌃"),
             "Language" => symbol(&shell::language(self.last)),
             "Theme Toggle" => symbol("◐"),
@@ -1432,7 +1678,11 @@ impl Dock {
                     if !data.points.is_empty() {
                         chart(ui, r.shrink(7.), &data.points, GREEN.gamma_multiply(0.55));
                     }
-                    label(&data.title, &data.value);
+                    if matches!(id, "Clock & Weather" | "Today") {
+                        label(&format!("{date}   {}", data.value), &time);
+                    } else {
+                        label(&data.title, &data.value);
+                    }
                 } else {
                     label(id, "Подключить")
                 }

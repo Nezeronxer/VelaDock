@@ -202,7 +202,10 @@ pub fn needs_key(id: &str) -> bool {
 fn get(id: &str, cfg: &Settings) -> Result<Card> {
     let invalid = "Нет данных";
     let opt = cfg.source.get(id).map(String::as_str).unwrap_or("").trim();
-    if opt.to_lowercase().ends_with(".json") && std::path::Path::new(opt).is_absolute() {
+    if opt.to_lowercase().ends_with(".json") {
+        if !crate::shell::local_path(opt) {
+            return Err("Укажите локальный файл".into());
+        }
         use std::io::Read;
         let mut data = Vec::new();
         std::fs::File::open(opt)

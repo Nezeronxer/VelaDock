@@ -124,8 +124,7 @@ pub fn weather(city: &str, id: &str, v: &Value) -> Option<Card> {
                 .join(" ");
         }
         "Today" | "Clock & Weather" => {
-            c.title = chrono::Local::now().format("%a   %d.%m").to_string();
-            c.value = format!("{}    {temp:.0}°", chrono::Local::now().format("%H:%M"));
+            c.value = format!("{temp:.0}°");
         }
         _ => {}
     }

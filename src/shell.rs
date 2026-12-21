@@ -257,10 +257,8 @@ impl Taskbar {
             let _ = fs::remove_file(&self.marker);
             return Ok(());
         }
-        if self.mode == 0 {
-            fs::create_dir_all(home())?;
-            fs::write(&self.marker, b"restore")?;
-        }
+        fs::create_dir_all(home())?;
+        fs::write(&self.marker, b"restore")?;
         if self
             .guard
             .as_mut()
@@ -365,16 +363,13 @@ pub fn activate(h: HWND, last: HWND) {
         }
     }
 }
-pub fn links(recent: bool) -> Vec<String> {
+pub fn pinned() -> Vec<String> {
     let Some(base) = env::var_os("APPDATA") else {
         return vec![];
     };
-    let path = PathBuf::from(base).join(if recent {
-        r"Microsoft\Windows\Recent"
-    } else {
-        r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
-    });
-    let mut links: Vec<_> = fs::read_dir(path)
+    let path =
+        PathBuf::from(base).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    fs::read_dir(path)
         .into_iter()
         .flatten()
         .flatten()
@@ -383,15 +378,40 @@ pub fn links(recent: bool) -> Vec<String> {
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
         })
-        .collect();
-    if recent {
-        links.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
-        links.truncate(20)
-    }
-    links
-        .into_iter()
+        .take(128)
         .map(|p| p.path().to_string_lossy().to_string())
         .collect()
+}
+pub fn link_target(path: &str) -> Option<String> {
+    use windows::Win32::System::Com::*;
+    if !path.to_ascii_lowercase().ends_with(".lnk") {
+        return None;
+    }
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(&HSTRING::from(path), STGM_READ)
+            .ok()?;
+        let mut buf = [0u16; 2048];
+        link.GetPath(&mut buf, ptr::null_mut(), 0).ok()?;
+        let n = buf.iter().position(|c| *c == 0)?;
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+    }
+}
+pub fn local_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    if b.len() < 3
+        || !b[0].is_ascii_alphabetic()
+        || b[1] != b':'
+        || !matches!(b[2], b'\\' | b'/')
+        || path.contains('\0')
+    {
+        return false;
+    }
+    let root = format!("{}:\\", b[0] as char);
+    // Win32 drive types 2, 3 and 6 are removable, fixed and RAM disks.
+    matches!(unsafe { GetDriveTypeW(&HSTRING::from(root)) }, 2 | 3 | 6)
 }
 pub fn icon(path: &str) -> Option<egui::ColorImage> {
     unsafe {
@@ -455,6 +475,9 @@ pub fn language(h: HWND) -> String {
     }
 }
 pub fn storage(drive: &str) -> Option<(u64, u64)> {
+    if !local_path(drive) {
+        return None;
+    }
     let mut free = 0;
     let mut total = 0;
     unsafe {

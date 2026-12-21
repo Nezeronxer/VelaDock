@@ -62,34 +62,25 @@ pub fn folder() -> PathBuf {
     }
     PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r"Pictures\Screenshots")
 }
-pub fn capture(
-    ctx: &Context,
-    hwnd: HWND,
-    bounds: [i32; 4],
-    window: Option<HWND>,
-) -> Result<PathBuf, String> {
-    let mut b = bounds;
-    if let Some(h) = window {
-        let mut r = RECT::default();
-        unsafe {
-            GetWindowRect(h, &mut r).map_err(|e| e.to_string())?;
-        }
-        b = [
-            b[0].max(r.left),
-            b[1].max(r.top),
-            b[2].min(r.right),
-            b[3].min(r.bottom),
-        ];
-    }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Capture {
+    Screen,
+    Window,
+    Area,
+}
+
+pub fn grab(hwnd: HWND, bounds: [i32; 4]) -> Result<image::RgbaImage, String> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = windows::Win32::Graphics::Dwm::DwmFlush();
     }
-    let img = pixels(b);
+    let img = pixels(bounds);
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNA);
+        let _ = ShowWindow(hwnd, SW_SHOW);
     }
-    let img = img.ok_or("Не удалось захватить экран")?;
+    img.ok_or("Не удалось захватить экран".into())
+}
+pub fn save(ctx: &Context, img: &image::RgbaImage) -> Result<PathBuf, String> {
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let name = dir.join(
@@ -100,9 +91,162 @@ pub fn capture(
     img.save(&name).map_err(|e| e.to_string())?;
     ctx.copy_image(ColorImage::from_rgba_unmultiplied(
         [img.width() as _, img.height() as _],
-        &img,
+        img,
     ));
     Ok(name)
+}
+
+pub enum Selection {
+    Cancel,
+    Save(image::RgbaImage),
+}
+
+pub struct Picker {
+    pixels: image::RgbaImage,
+    texture: TextureHandle,
+    windows: Option<Vec<Rect>>,
+    origin: Option<egui::Pos2>,
+}
+impl Picker {
+    pub fn new(ctx: &Context, img: image::RgbaImage, kind: Capture, b: [i32; 4]) -> Self {
+        let texture = ctx.load_texture(
+            "select-shot",
+            ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img),
+            TextureOptions::LINEAR,
+        );
+        let windows = (kind == Capture::Window).then(|| {
+            crate::shell::windows()
+                .into_iter()
+                .filter_map(|app| unsafe {
+                    use windows::Win32::Graphics::Dwm::*;
+                    if IsIconic(app.handle).as_bool() {
+                        return None;
+                    }
+                    let mut rect = RECT::default();
+                    if DwmGetWindowAttribute(
+                        app.handle,
+                        DWMWA_EXTENDED_FRAME_BOUNDS,
+                        ptr::from_mut(&mut rect).cast(),
+                        size_of::<RECT>() as _,
+                    )
+                    .is_err()
+                    {
+                        GetWindowRect(app.handle, &mut rect).ok()?;
+                    }
+                    Some(Rect::from_min_max(
+                        pos2((rect.left - b[0]) as _, (rect.top - b[1]) as _),
+                        pos2((rect.right - b[0]) as _, (rect.bottom - b[1]) as _),
+                    ))
+                })
+                .collect()
+        });
+        Self {
+            pixels: img,
+            texture,
+            windows,
+            origin: None,
+        }
+    }
+    pub fn show(&mut self, ctx: &Context) -> Option<Selection> {
+        use egui::{Align2, CursorIcon, FontId, Key, LayerId, Stroke, StrokeKind};
+        if ctx.input(|i| i.key_pressed(Key::Escape) || i.pointer.secondary_clicked()) {
+            return Some(Selection::Cancel);
+        }
+        let panel = ctx.screen_rect();
+        let scale = ctx.pixels_per_point();
+        let p = ctx.layer_painter(LayerId::background());
+        let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+        p.image(self.texture.id(), panel, uv, Color32::WHITE);
+        p.rect_filled(panel, 0, Color32::from_black_alpha(114));
+        ctx.set_cursor_icon(if self.windows.is_some() {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::Crosshair
+        });
+        let pos = ctx.input(|i| i.pointer.interact_pos());
+        let mut selection = None;
+        if let Some(pos) = pos {
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                self.origin = Some(pos);
+            }
+            selection = if let Some(windows) = &self.windows {
+                windows
+                    .iter()
+                    .find(|r| r.contains(pos * scale))
+                    .map(|r| Rect::from_min_max(r.min / scale, r.max / scale))
+            } else {
+                self.origin.map(|a| Rect::from_two_pos(a, pos))
+            };
+        }
+        if let Some(r) = selection
+            .map(|r| r.intersect(panel))
+            .filter(|r| r.is_positive())
+        {
+            p.with_clip_rect(r)
+                .image(self.texture.id(), panel, uv, Color32::WHITE);
+            p.rect_stroke(r, 0, Stroke::new(1_f32, Color32::WHITE), StrokeKind::Inside);
+            if self.origin.is_some() && ctx.input(|i| i.pointer.primary_released()) {
+                let (width, height) = self.pixels.dimensions();
+                let x = ((r.left() * scale) as u32).min(width);
+                let y = ((r.top() * scale) as u32).min(height);
+                let w = ((r.right() * scale).ceil() as u32)
+                    .min(width)
+                    .saturating_sub(x);
+                let h = ((r.bottom() * scale).ceil() as u32)
+                    .min(height)
+                    .saturating_sub(y);
+                if w > 1 && h > 1 {
+                    return Some(Selection::Save(
+                        image::imageops::crop_imm(&self.pixels, x, y, w, h).to_image(),
+                    ));
+                }
+            }
+        }
+        if ctx.input(|i| i.pointer.primary_released()) {
+            self.origin = None;
+        }
+        let label = if self.windows.is_some() {
+            "Выберите окно     •     Esc для отмены"
+        } else {
+            "Выделите область     •     Esc для отмены"
+        };
+        let center = panel.center_bottom() - vec2(0., 34.);
+        p.rect_filled(
+            Rect::from_center_size(center, vec2(336., 34.)),
+            17,
+            Color32::from_black_alpha(210),
+        );
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(14.),
+            Color32::WHITE,
+        );
+        None
+    }
+}
+
+pub fn recent() -> Vec<String> {
+    let mut paths: Vec<_> = std::fs::read_dir(folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_type().is_ok_and(|s| s.is_file())
+                && e.file_name().to_string_lossy().starts_with("VelaDock-")
+                && e.path()
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("png") || s.eq_ignore_ascii_case("jpg"))
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    paths.sort_unstable_by_key(|p| std::cmp::Reverse(p.0));
+    paths
+        .into_iter()
+        .take(3)
+        .map(|(_, p)| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[derive(Default)]
