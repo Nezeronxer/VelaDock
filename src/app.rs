@@ -26,6 +26,7 @@ struct View {
     frame_interval: Duration,
     born: Instant,
     reveal: veladock::motion::Tween,
+    width: veladock::motion::Tween,
     sliding: bool,
 }
 struct Frame {
@@ -141,6 +142,7 @@ impl View {
             frame_interval: Duration::from_secs_f64(1. / 60.),
             born: Instant::now(),
             reveal: veladock::motion::Tween::new(1.),
+            width: veladock::motion::Tween::new(0.),
             sliding: false,
         })
     }
@@ -173,6 +175,19 @@ impl View {
             } else {
                 sw - 8
             });
+        let resizing = self.last[2] > 0
+            && dock.animate
+            && self.last[6].abs() == (dock.height() * scale).round() as i32;
+        let current = self.width.update(
+            self.born.elapsed().as_secs_f64(),
+            strip as f32,
+            if resizing { 0.25 } else { 0. },
+            veladock::motion::Curve(0.25, 0.1, 0.25, 1.),
+        );
+        let strip = current.round().min(sw as f32) as i32;
+        if current != self.width.goal() {
+            self.repaint = self.repaint.min(Instant::now() + self.frame_interval);
+        }
         let panel = if popup {
             ((dock.popup_width() * scale).round() as i32).min(sw - 8)
         } else {
@@ -246,16 +261,15 @@ impl View {
             (x, y, width, height, alpha, panel, bar)
         };
         let mouse = shell::cursor();
-        let near = mouse.x >= x - 5
-            && mouse.x <= x + width + 5
-            && mouse.y >= p.y
-            && mouse.y < p.y + sh
+        let near = mouse.x >= x + start - 5
+            && mouse.x <= x + start + strip + 5
+            && (p.y..p.y + sh).contains(&mouse.y)
             && if dock.cfg.top {
                 mouse.y
-                    < y + if self.visible {
-                        height + 10
+                    < if self.visible {
+                        y + height + 10
                     } else {
-                        3 - (y - p.y)
+                        p.y + 3
                     }
             } else {
                 mouse.y > if self.visible { y - 10 } else { p.y + sh - 4 }
@@ -474,14 +488,13 @@ impl Frame {
         self.dock.taskbar.limit_to(keep.then_some(self.dock.bounds));
     }
 
-    fn render(&mut self, idx: usize, el: &ActiveEventLoop) {
+    fn pass(&mut self, idx: usize) -> egui::FullOutput {
         let active = idx == self.active;
         let count = self.views.len();
         let view = &mut self.views[idx];
-        let started = Instant::now();
         let input = view.input.take_egui_input(&view.window);
         self.dock.composed = view.surface.transparent();
-        let out = self.ctx.run(input, |ctx| {
+        self.ctx.run(input, |ctx| {
             if idx == 0 {
                 for child in 1..count {
                     ctx.show_viewport_deferred(viewport_id(child), Default::default(), |_, _| {});
@@ -493,7 +506,25 @@ impl Frame {
                 self.dock
                     .mirror(ctx, &mut view.glass, shell::hwnd(&view.window));
             }
-        });
+        })
+    }
+    fn render(&mut self, idx: usize, el: &ActiveEventLoop) {
+        let started = Instant::now();
+        let before = self.views[idx].last;
+        let mut out = self.pass(idx);
+        if self.dock.quit {
+            el.exit();
+            return;
+        }
+        if idx == self.active {
+            self.layout(el);
+        }
+        // A click can replace a tall popup with a short strip. Never present the old menu in it.
+        let idx = idx.min(self.views.len() - 1);
+        if before[2..] != self.views[idx].last[2..] {
+            out.append(self.pass(idx));
+        }
+        let view = &mut self.views[idx];
         let delay = out
             .viewport_output
             .get(&viewport_id(idx))
@@ -509,12 +540,6 @@ impl Frame {
             let _ = self.dock.taskbar.apply(0);
             shell::show_error(&e.to_string());
             el.exit();
-            return;
-        }
-        if self.dock.quit {
-            el.exit();
-        } else if active {
-            self.layout(el);
         }
     }
 }

@@ -157,6 +157,92 @@ impl Magnifier {
     }
 }
 
+#[derive(Default)]
+pub struct Row {
+    ready: bool,
+    items: std::collections::HashMap<String, Slot>,
+}
+
+struct Slot {
+    x: Tween,
+    opacity: Tween,
+    width: f32,
+    live: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Position {
+    pub x: f32,
+    pub opacity: f32,
+    pub width: f32,
+}
+
+impl Row {
+    pub fn layout<'a>(
+        &mut self,
+        now: f64,
+        widths: impl Iterator<Item = (&'a str, f32)>,
+        animate: bool,
+    ) -> bool {
+        let mut x = 0.;
+        let mut moving = false;
+        let play = animate && self.ready;
+        for item in self.items.values_mut() {
+            item.live = false;
+        }
+        for (key, width) in widths {
+            let slot = self.items.entry(key.to_owned()).or_insert_with(|| Slot {
+                x: Tween::new(x),
+                width,
+                opacity: Tween::new(if play { 0. } else { 1. }),
+                live: true,
+            });
+            slot.live = true;
+            slot.width = width;
+            let previous = slot.x.update(
+                now,
+                x,
+                if play { 0.25 } else { 0. },
+                Curve(0.25, 0.1, 0.25, 1.),
+            );
+            moving |= previous != x;
+            x += width;
+        }
+        self.items.retain(|_, slot| {
+            let duration = if !play {
+                0.
+            } else if slot.live {
+                0.12
+            } else {
+                0.2
+            };
+            let opacity = slot
+                .opacity
+                .update(now, f32::from(slot.live), duration, RISE);
+            moving |= opacity != f32::from(slot.live);
+            slot.live || opacity > 0.
+        });
+        self.ready = true;
+        moving
+    }
+
+    pub fn position(&self, key: &str, now: f64) -> Option<Position> {
+        self.items.get(key).map(|slot| Position {
+            x: slot.x.value(now),
+            opacity: slot.opacity.value(now),
+            width: slot.width,
+        })
+    }
+
+    pub fn departing(&self, now: f64) -> Vec<(String, Position)> {
+        self.items
+            .iter()
+            .filter(|(_, v)| !v.live)
+            .filter_map(|(k, _)| Some((k.clone(), self.position(k, now)?)))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +285,24 @@ mod tests {
             }
         }
         assert_eq!(row.extra, 0.);
+    }
+
+    #[test]
+    fn removed_tiles_fade_once_and_neighbors_fill_the_gap() {
+        let mut row = Row::default();
+        assert!(!row.layout(0., [("a", 75.), ("b", 24.)].into_iter(), true));
+        assert!(row.layout(1., [("b", 24.), ("c", 20.)].into_iter(), true));
+        assert_eq!(row.position("c", 1.).unwrap().opacity, 0.);
+        assert_eq!(row.position("c", 1.12).unwrap().opacity, 1.);
+        let alpha = row.departing(1.05)[0].1.opacity;
+        assert!(alpha > 0. && alpha < 1.);
+        assert!((0. ..75.).contains(&row.position("b", 1.12).unwrap().x));
+        assert!(!row.layout(1.26, [("b", 24.), ("c", 20.)].into_iter(), true));
+        assert!(row.departing(1.26).is_empty());
+        assert_eq!(row.position("b", 1.26).unwrap().x, 0.);
+        assert!(!row.layout(2., [("a", 24.)].into_iter(), false));
+        assert_eq!(row.position("a", 2.).unwrap().opacity, 1.);
+        assert!(row.departing(2.).is_empty());
     }
 
     #[test]

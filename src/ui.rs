@@ -50,6 +50,7 @@ pub struct Dock {
     launchers: Vec<veladock::launcher::Item>,
     launch: apps::State,
     pub lens: veladock::motion::Magnifier,
+    tiles: veladock::motion::Row,
     pub raised: [f32; 3],
     app_menu: Option<(String, Option<HWND>, bool)>,
     recent_window: HWND,
@@ -138,6 +139,7 @@ impl Dock {
             launchers: vec![],
             launch: Default::default(),
             lens: Default::default(),
+            tiles: Default::default(),
             raised: [0.; 3],
             app_menu: None,
             recent_window: HWND::default(),
@@ -951,18 +953,60 @@ impl Dock {
             self.offset -= ui.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x)
         }
         self.offset = self.offset.clamp(0., overflow);
-        let mut x = area.left() - self.offset + self.cfg.style.offset(r.width() - content);
-        let pin = self.update_apps(ui, area, x);
-        x -= pin;
+        let time = ui.input(|i| i.time);
+        let layout = self.cfg.layout.clone();
+        let widths = layout
+            .iter()
+            .map(|name| {
+                (
+                    name.as_str(),
+                    self.tile_width(name) + self.cfg.style.spacing as f32,
+                )
+            })
+            .collect::<Vec<_>>();
+        if self.tiles.layout(
+            time,
+            widths.into_iter(),
+            self.animate && self.resizing.is_none(),
+        ) {
+            ui.ctx().request_repaint();
+        }
+        // The right edge of the last moving tile already includes the closing gap.
+        let occupied = layout
+            .last()
+            .and_then(|key| self.tiles.position(key, time))
+            .map_or(content, |slot| {
+                slot.x + slot.width + 44. + self.profile_width()
+            });
+        let base = area.left() - self.offset + self.cfg.style.offset(r.width() - occupied);
+        let mut x = base - self.update_apps(ui, area, base);
+        for (id, slot) in self.tiles.departing(time) {
+            let w = (slot.width - self.cfg.style.spacing as f32).max(1.);
+            let rect = Rect::from_min_size(pos2(x + slot.x, r.top() + 4.), vec2(w, h - 8.));
+            ui.with_visual_transform(
+                effects::around(rect.center(), 0.5 + slot.opacity * 0.5, 0.),
+                |u| {
+                    u.multiply_opacity(slot.opacity);
+                    self.paint(u, rect, &id, false, false);
+                },
+            );
+        }
         self.launch.bar = None;
         self.launch.hit = None;
         self.launch.bin = None;
         let mut dest = self.cfg.layout.len();
         let pointer = ui.input(|i| i.pointer.interact_pos());
-        for (index, id) in self.cfg.layout.clone().iter().enumerate() {
-            let w = self.tile_width(id) + if id == "Apps" { self.lens.extra } else { 0. };
-            let rect = Rect::from_min_size(pos2(x, r.top() + 4.), vec2(w, h - 8.));
-            x += w + f32::from(self.cfg.style.spacing);
+        for (index, id) in layout.iter().enumerate() {
+            let Some(slot) = self.tiles.position(id, time) else {
+                continue;
+            };
+            let mut w = self.tile_width(id);
+            let left = x + slot.x;
+            if id == "Apps" {
+                w += self.lens.extra;
+                x += self.lens.extra;
+            }
+            let rect = Rect::from_min_size(pos2(left, r.top() + 4.), vec2(w, h - 8.));
             if pointer.is_some_and(|p| p.x < rect.center().x) {
                 dest = dest.min(index);
             }
@@ -996,7 +1040,9 @@ impl Dock {
                 self.launch.bin = Some(rect.intersect(area));
             }
             let inline = matches!(id.as_str(), "Search" | "Commands") && self.page != "widgets";
+            ui.set_opacity(slot.opacity);
             self.paint(ui, rect, id, resp.hovered(), inline);
+            ui.set_opacity(1.);
             if id == "Apps" {
                 ui.set_clip_rect(area);
             }
@@ -1767,7 +1813,7 @@ impl Dock {
             text(ui, c + vec2(0., 9. * s), title, 8. * s, sub);
         };
         match id {
-            "Apps" => self.paint_apps(ui, r, fg, hover),
+            "Apps" => self.paint_apps(&mut child, r, fg, hover),
             "CPU" => ring(m.cpu, "CPU"),
             "RAM" => ring(m.ram, "RAM"),
             "Top CPU" | "Top RAM" => {

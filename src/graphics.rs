@@ -96,6 +96,7 @@ impl Graphics {
             let compose = || -> Result<Surface> {
                 let dxgi: IDXGIDevice = self.device.cast()?;
                 let dc: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+                dxgi.cast::<IDXGIDevice1>()?.SetMaximumFrameLatency(1)?;
                 let flip = DXGI_SWAP_CHAIN_DESC1 {
                     Width: 1,
                     Height: 1,
@@ -140,7 +141,8 @@ impl Graphics {
             return Ok(());
         }
         unsafe {
-            if surface.size != (size.width, size.height) {
+            let resize = surface.size != (size.width, size.height);
+            if resize {
                 self.context.ClearState();
                 surface.swap.ResizeBuffers(
                     0,
@@ -159,7 +161,10 @@ impl Graphics {
             self.context.ClearRenderTargetView(&target, &[0.; 4]);
             self.painter
                 .render(&self.context, &target, ctx, out, ctx.pixels_per_point())?;
-            surface.swap.Present(1, DXGI_PRESENT(0)).ok()
+            surface
+                .swap
+                .Present(u32::from(!resize), DXGI_PRESENT(0))
+                .ok()
         }
     }
 }

@@ -19,6 +19,7 @@ pub(super) struct State {
     pub(super) external: bool,
     front: Option<(HWND, Instant)>,
     shift: f32,
+    row: veladock::motion::Row,
 }
 impl Dock {
     pub(super) fn icon_at(&mut self, u: &Ui, target: &str, r: Rect) -> bool {
@@ -60,19 +61,17 @@ impl Dock {
     }
 
     pub(super) fn update_apps(&mut self, ui: &Ui, area: Rect, origin: f32) -> f32 {
-        let Some(index) = self.cfg.layout.iter().position(|id| id == "Apps") else {
+        if !self.cfg.layout.iter().any(|id| id == "Apps") {
             self.lens = Default::default();
             self.raised = [0.; 3];
+            self.launch.row = Default::default();
             return 0.;
-        };
+        }
         if self.hold_icons() {
             return self.launch.shift;
         }
-        let x = origin
-            + self.cfg.layout[..index]
-                .iter()
-                .map(|name| self.tile_width(name) + self.cfg.style.spacing as f32)
-                .sum::<f32>();
+        let time = ui.input(|i| i.time);
+        let x = origin + self.tiles.position("Apps", time).map_or(0., |slot| slot.x);
         let step = self.height() - 9.;
         let count = self.launchers.len() + usize::from(self.cfg.style.start);
         let width = self.tile_width("Apps");
@@ -105,7 +104,20 @@ impl Dock {
             (icon, gain),
             speed,
         );
-        if busy {
+        let keys = self.launchers.iter().map(Item::key).collect::<Vec<_>>();
+        let moving =
+            self.launch
+                .row
+                .layout(time, keys.iter().map(|k| (k.as_str(), step)), self.animate);
+        if moving {
+            for (i, key) in keys.iter().enumerate() {
+                if let Some(item) = self.launch.row.position(key, time) {
+                    self.lens.slots[i + usize::from(self.cfg.style.start)].0 +=
+                        item.x - i as f32 * step;
+                }
+            }
+        }
+        if busy || moving {
             ui.ctx().request_repaint();
         }
         let length = width + self.lens.extra;
@@ -130,10 +142,10 @@ impl Dock {
         self.launch.shift = shift;
         shift
     }
-    pub(super) fn paint_apps(&mut self, u: &Ui, r: Rect, fg: Color32, hover: bool) {
+    pub(super) fn paint_apps(&mut self, u: &mut Ui, r: Rect, fg: Color32, hover: bool) {
         let s = r.height() / 52.;
         let step = self.height() - 9.;
-        let p = u.painter();
+        let p = u.painter().clone();
         let start = usize::from(self.cfg.style.start);
         let live = self.launch.bar == Some(r);
         let pressed = u.input(|i| {
@@ -143,6 +155,23 @@ impl Dock {
         });
         let cursor = u.input(|i| i.pointer.hover_pos()).filter(|_| hover);
         let count = self.launchers.len() + start;
+        let time = u.input(|i| i.time);
+        if live {
+            for (key, slot) in self.launch.row.departing(time) {
+                let size = self.icon_size() * (0.5 + 0.5 * slot.opacity);
+                let pt = pos2(
+                    r.left() + 4. + (start as f32 + 0.5) * step + slot.x,
+                    r.center().y,
+                );
+                let mut ghost = u.new_child(UiBuilder::new().max_rect(r));
+                ghost.multiply_opacity(slot.opacity);
+                self.icon_at(
+                    &ghost,
+                    key.split('|').next().unwrap_or_default(),
+                    Rect::from_center_size(pt, Vec2::splat(size)),
+                );
+            }
+        }
         if count == 0 {
             text(u, r.center(), "+", 22. * s, fg);
         }
@@ -224,6 +253,12 @@ impl Dock {
                 continue;
             }
             let item = self.launchers[i - start].clone();
+            let mut icon_ui = u.new_child(UiBuilder::new().max_rect(cell));
+            if live && let Some(slot) = self.launch.row.position(&item.key(), time) {
+                icon_ui.multiply_opacity(slot.opacity);
+            }
+            let u = &icon_ui;
+            let p = u.painter();
             if !item.members.is_empty() {
                 p.rect_filled(icon, self.cfg_radius(8. * s), fg.gamma_multiply(0.12));
                 for (j, member) in item.members.iter().take(4).enumerate() {
@@ -243,7 +278,19 @@ impl Dock {
                     .first()
                     .and_then(|idx| self.apps.get(*idx))
                     .map_or_else(|| stem(&item.path), |a| &a.title);
-                text(u, pt, &short(name, 2), 14. * s, fg);
+                p.rect_filled(icon, self.cfg_radius(8. * s), rgb(73, 116, 189));
+                text(
+                    u,
+                    icon.center(),
+                    &name
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_uppercase()
+                        .to_string(),
+                    pixels * 0.54,
+                    Color32::WHITE,
+                );
             }
             if !item.windows.is_empty() {
                 let active = item
@@ -256,8 +303,20 @@ impl Dock {
                     _ if active => (12., 3.),
                     _ => (4., 3.5),
                 };
+                let width =
+                    effects::tween(u, key.with("indicator"), w, 0.15, veladock::motion::OUT);
                 p.rect_filled(
-                    Rect::from_center_size(pos2(pt.x, r.bottom() - 3.6 * s), vec2(w, h) * s),
+                    Rect::from_center_size(
+                        pos2(
+                            pt.x,
+                            if self.cfg.top {
+                                r.top() + 3.6 * s
+                            } else {
+                                r.bottom() - 3.6 * s
+                            },
+                        ),
+                        vec2(width, h) * s,
+                    ),
                     3,
                     self.accent(),
                 );
