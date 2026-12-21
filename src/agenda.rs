@@ -46,6 +46,39 @@ pub fn period_hour(hour: u32, pm: bool) -> u32 {
     hour % 12 + 12 * u32::from(pm)
 }
 
+fn split(line: &str) -> (Option<NaiveTime>, &str) {
+    line.split_once(' ')
+        .and_then(|(t, title)| {
+            Some((
+                Some(NaiveTime::parse_from_str(t, "%H:%M").ok()?),
+                title.trim_start(),
+            ))
+        })
+        .unwrap_or((None, line))
+}
+
+pub fn day<'a>(
+    local: Option<&'a String>,
+    external: Option<&'a String>,
+) -> Vec<(Option<NaiveTime>, &'a str, Option<usize>)> {
+    let mut events = Vec::new();
+    for (source, rows) in [local, external].into_iter().enumerate() {
+        for (i, line) in rows
+            .into_iter()
+            .flat_map(|v| v.lines())
+            .map(str::trim)
+            .enumerate()
+        {
+            if !line.is_empty() {
+                let (time, title) = split(line);
+                events.push((time, title, (source == 0).then_some(i)));
+            }
+        }
+    }
+    events.sort_by_key(|v| v.0);
+    events
+}
+
 pub fn next<'a>(
     local: &'a Events,
     external: Option<&'a Events>,
@@ -62,11 +95,8 @@ pub fn next<'a>(
                 break;
             }
             for item in items.lines().map(str::trim).filter(|s| !s.is_empty()) {
-                let time = item.split_once(' ').and_then(|(t, text)| {
-                    Some((NaiveTime::parse_from_str(t, "%H:%M").ok()?, text))
-                });
-                let (at, label) = time.unwrap_or((NaiveTime::from_hms_opt(23, 59, 0)?, item));
-                let when = day.and_time(at);
+                let (time, label) = split(item);
+                let when = day.and_time(time.unwrap_or(NaiveTime::from_hms_opt(23, 59, 0)?));
                 if when >= now && first.is_none_or(|(old, _, _)| when < old) {
                     first = Some((when, time.is_some(), label));
                 }
@@ -398,6 +428,24 @@ mod tests {
         assert_eq!(period_hour(12, false), 0);
         assert_eq!(period_hour(12, true), 12);
         assert_eq!(period_hour(3, true), 15);
+    }
+    #[test]
+    fn daily_list_keeps_local_row_numbers_after_sorting() {
+        let local = " 21:44 Встреча\n\nСобытие\n14:30  Обед".into();
+        let remote = "11:30 Планёрка".into();
+        let entries = day(Some(&local), Some(&remote));
+        assert_eq!(
+            entries
+                .iter()
+                .map(|&(_, title, i)| (title, i))
+                .collect::<Vec<_>>(),
+            [
+                ("Событие", Some(2)),
+                ("Планёрка", None),
+                ("Обед", Some(3)),
+                ("Встреча", Some(0))
+            ]
+        );
     }
     #[test]
     fn upcoming() {

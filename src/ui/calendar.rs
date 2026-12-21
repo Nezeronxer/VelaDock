@@ -220,10 +220,14 @@ impl Dock {
         let fg = u.visuals().text_color();
         let p = u.painter();
         let x = |i: usize| r.left() + (i as f32 + 0.5) * (r.width() / 7.);
-        let h = ((r.height() - 205.) / 6.).clamp(24., 40.);
+        let h = ((r.height() - 231.) / 6.).clamp(23., 40.);
         for (i, day) in clocks::WEEK.iter().enumerate() {
             text(u, pos2(x(i), top + 29.), day, 11., soft);
         }
+        let event_time = |time: Option<NaiveTime>| {
+            time.map(|t| t.format(veladock::clock(self.cfg.use12, false)).to_string())
+                .unwrap_or_else(|| "Весь день".into())
+        };
         let remote = self.feeds.values.get("Calendar").map(|v| &v.events);
         let small = h * 0.38;
         for (i, d) in agenda::grid(self.selected).into_iter().enumerate() {
@@ -279,16 +283,75 @@ impl Dock {
                         BLUE,
                     );
                 }
-                b.on_hover_ui(|ui| {
-                    for event in [local, external]
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|lines| lines.lines())
-                        .take(5)
-                    {
-                        ui.label(short(event, 60));
+                let id = b.id.with("peek");
+                if b.hovered() && !b.clicked() {
+                    let start = u.input(|i| i.time);
+                    let elapsed =
+                        u.data_mut(|d| start - *d.get_temp_mut_or_insert_with(id, || start));
+                    if elapsed < 0.2 {
+                        u.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs_f64(
+                                0.2 - elapsed,
+                            ));
+                    } else {
+                        let k = if effects::enabled(u) {
+                            OUT.at(((elapsed - 0.2) / 0.14) as f32)
+                        } else {
+                            1.
+                        };
+                        if k < 1. {
+                            u.ctx().request_repaint();
+                        }
+                        let mut lines = agenda::day(local, external);
+                        lines.truncate(5);
+                        let size = vec2(227_f32.min(r.width()), 17. + lines.len() as f32 * 19.);
+                        let x = (at.x - size.x / 2.)
+                            .clamp(r.left(), (r.right() - size.x).max(r.left()));
+                        let y = if cell.top() - size.y - 6. >= r.top() {
+                            cell.top() - size.y - 6.
+                        } else {
+                            cell.bottom() + 6.
+                        };
+                        let rect = Rect::from_min_size(pos2(x, y + 3. * (1. - k)), size);
+                        let mut tip = u
+                            .ctx()
+                            .layer_painter(LayerId::new(Order::Tooltip, id))
+                            .with_clip_rect(r);
+                        tip.multiply_opacity(k);
+                        tip.rect_filled(
+                            rect.translate(vec2(0., 2.)),
+                            10,
+                            Color32::from_black_alpha(25),
+                        );
+                        tip.rect_filled(
+                            rect,
+                            10,
+                            if u.visuals().dark_mode {
+                                rgb(51, 51, 57)
+                            } else {
+                                Color32::WHITE
+                            },
+                        );
+                        tip.rect_stroke(
+                            rect,
+                            10,
+                            Stroke::new(1_f32, fg.gamma_multiply(0.12)),
+                            StrokeKind::Inside,
+                        );
+                        for (j, (time, title, _)) in lines.into_iter().enumerate() {
+                            tiles::line(
+                                &tip,
+                                rect.min + vec2(10., 18. + j as f32 * 19.),
+                                size.x - 20.,
+                                &format!("{}  {title}", event_time(time)),
+                                FontId::proportional(12.),
+                                fg,
+                            );
+                        }
                     }
-                });
+                } else {
+                    u.data_mut(|d| d.remove::<f64>(id));
+                }
             }
         }
         let split = top + 49. + h * 6.;
@@ -306,23 +369,7 @@ impl Dock {
             fg,
         );
         let key = self.selected.to_string();
-        let mut events = Vec::new();
-        for (source, rows) in [self.cfg.events.get(&key), remote.and_then(|e| e.get(&key))]
-            .into_iter()
-            .enumerate()
-        {
-            for (i, line) in rows.into_iter().flat_map(|v| v.lines()).enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let (t, title) = line
-                    .split_once(' ')
-                    .and_then(|(a, b)| Some((Some(NaiveTime::parse_from_str(a, "%H:%M").ok()?), b)))
-                    .unwrap_or((None, line));
-                events.push((t, title, (source == 0).then_some(i)));
-            }
-        }
-        events.sort_by_key(|v| v.0);
+        let events = agenda::day(self.cfg.events.get(&key), remote.and_then(|e| e.get(&key)));
         p.text(
             pos2(r.right() - 3., split + 18.),
             Align2::RIGHT_CENTER,
@@ -365,9 +412,7 @@ impl Dock {
                         strong(12.),
                         fg,
                     );
-                    let clock = time
-                        .map(|t| t.format(veladock::clock(self.cfg.use12, false)).to_string())
-                        .unwrap_or("Весь день".into());
+                    let clock = event_time(time);
                     tiles::line(
                         p,
                         start + vec2(0., 8.),
