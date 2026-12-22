@@ -6,6 +6,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use veladock::i18n::tr;
 use windows::Win32::{Media::Audio::*, System::Com::*, UI::Shell::FOLDERID_Documents};
 
 const RATE: u32 = 24000;
@@ -50,9 +51,9 @@ impl Recording {
         let _ = self.stop.send(());
         self.worker
             .take()
-            .ok_or("Запись уже завершена")?
+            .ok_or(tr("Запись уже завершена"))?
             .join()
-            .map_err(|_| "Не удалось закрыть запись")?
+            .map_err(|_| tr("Не удалось закрыть запись"))?
     }
 }
 impl Drop for Recording {
@@ -101,7 +102,7 @@ fn record(stop: mpsc::Receiver<()>) -> std::result::Result<PathBuf, Box<dyn std:
         drop(file);
         let _ = fs::remove_file(&path);
         data?;
-        return Err("Нет данных от микрофона".into());
+        return Err(tr("Нет данных от микрофона").into());
     }
     file.rewind()?;
     file.write_all(&veladock::wave::header(RATE, len as u32))?;
@@ -137,13 +138,13 @@ fn capture(
                 }
                 if frames > frames_max || frames > RATE || bytes > u32::MAX - 36 - frames * 2 {
                     stream.ReleaseBuffer(frames)?;
-                    return Err("Превышен размер записи WAV".into());
+                    return Err(tr("Превышен размер записи WAV").into());
                 }
                 let n = frames as usize * 2;
                 let wrote = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
                     file.write_all(&vec![0; n])
                 } else if p.is_null() {
-                    Err(std::io::Error::other("Микрофон недоступен"))
+                    Err(std::io::Error::other(tr("Микрофон недоступен")))
                 } else {
                     // WASAPI owns exactly this packet until ReleaseBuffer on this thread.
                     file.write_all(std::slice::from_raw_parts(p, n))

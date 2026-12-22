@@ -1,4 +1,5 @@
 use crate::feeds::{Card, ticker};
+use crate::i18n::tr;
 
 // Search is local. The quote service only receives the symbols the user picks.
 const STOCKS: &[(&str, &str)] = &[
@@ -80,7 +81,7 @@ pub fn choices<'a>(query: &'a str, selected: &[&'a str]) -> Vec<(&'a str, &'a st
             s.to_ascii_lowercase().contains(&term) || name.to_ascii_lowercase().contains(&term)
         });
         if ticker(query) && !stocks.iter().any(|(s, _)| s.eq_ignore_ascii_case(query)) {
-            stocks.push((query, "Свой тикер"));
+            stocks.push((query, tr("Свой тикер")));
         }
     }
     stocks
@@ -111,12 +112,12 @@ pub fn update(previous: Option<&Card>, incoming: Result<Card, String>) -> Card {
         Ok(card) => card,
         Err(reason) => {
             let Some(last) = previous.filter(|c| !c.points.is_empty()) else {
-                return Card::new("Котировка", reason);
+                return Card::new(tr("Котировка"), reason);
             };
             let mut stale = last.clone();
             stale.stale = true;
             if let Some((ticker, _)) = stale.title.split_once(' ') {
-                stale.title = format!("{ticker}  ранее");
+                stale.title = crate::local_format!("{ticker}  ранее", "{ticker}  earlier");
             }
             return stale;
         }

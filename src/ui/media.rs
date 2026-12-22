@@ -78,7 +78,7 @@ impl Dock {
         ui.horizontal(|u| {
             let level = self.m.volume.unwrap_or_default();
             let mut v = (level * 100.).round();
-            u.strong("Громкость");
+            u.strong(tr("Громкость"));
             u.spacing_mut().slider_width = 214.;
             if u.add_enabled(
                 self.m.volume.is_some(),
@@ -97,12 +97,12 @@ impl Dock {
         });
         ui.horizontal_wrapped(|u| {
             for (mic, title, muted) in [
-                (false, "Выход", self.m.muted),
-                (true, "Микрофон", self.m.mic_muted.unwrap_or(false)),
+                (false, tr("Выход"), self.m.muted),
+                (true, tr("Микрофон"), self.m.mic_muted.unwrap_or(false)),
             ] {
                 if u.selectable_label(
                     !muted,
-                    format!("{title}   {}", if muted { "выкл" } else { "вкл" }),
+                    format!("{title}   {}", if muted { tr("выкл") } else { tr("вкл") }),
                 )
                 .clicked()
                 {
@@ -113,7 +113,7 @@ impl Dock {
                     }
                 }
             }
-            if u.link("Настройки Windows").clicked() {
+            if u.link(tr("Настройки Windows")).clicked() {
                 shell::open("ms-settings:sound");
             }
         });
@@ -121,7 +121,7 @@ impl Dock {
             return;
         };
         ui.separator();
-        ui.strong("Устройства вывода");
+        ui.strong(tr("Устройства вывода"));
         let mut change = None;
         for output in &mixer.outputs {
             if ui
@@ -134,9 +134,9 @@ impl Dock {
             }
         }
         ui.separator();
-        ui.strong("Громкость приложений");
+        ui.strong(tr("Громкость приложений"));
         if mixer.channels.is_empty() {
-            ui.weak("Сейчас нет звуковых сеансов");
+            ui.weak(tr("Сейчас нет звуковых сеансов"));
         }
         for channel in &mut mixer.channels {
             ui.horizontal(|u| {
@@ -150,9 +150,9 @@ impl Dock {
                     self.err = e.to_string();
                 }
                 if u.button(if channel.muted {
-                    "Включить"
+                    tr("Включить")
                 } else {
-                    "Без звука"
+                    tr("Без звука")
                 })
                 .clicked()
                     && let Err(e) = channel.toggle()
@@ -167,7 +167,12 @@ impl Dock {
                     self.err.clear();
                     self.refresh_mixer();
                 }
-                Err(e) => self.err = format!("Выберите устройство в настройках Windows. {e}"),
+                Err(e) => {
+                    self.err = veladock::local_format!(
+                        "Выберите устройство в настройках Windows. {e}",
+                        "Choose a device in Windows Settings. {e}"
+                    )
+                }
             }
         }
     }
@@ -272,7 +277,7 @@ impl Dock {
         };
         line(
             if song.title.is_empty() {
-                "Нет трека"
+                tr("Нет трека")
             } else {
                 &song.title
             },

@@ -2,6 +2,7 @@ use std::{
     ptr,
     sync::mpsc::{self, Receiver},
 };
+use veladock::i18n::tr;
 use veladock::quick::*;
 use windows::{
     Devices::Radios::*,
@@ -361,7 +362,7 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
-            let _ = tx.send(Err("Не удалось подключиться к Windows".into()));
+            let _ = tx.send(Err(tr("Не удалось подключиться к Windows").into()));
             return;
         }
         let run = || -> Result<State> {
@@ -369,19 +370,19 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
             match action {
                 Action::Change(r, on) => {
                     let access = permission
-                        .ok_or("Нет разрешения")?
+                        .ok_or(tr("Нет разрешения"))?
                         .map_err(err)?
                         .join()
                         .map_err(err)?;
                     if access != RadioAccessStatus::Allowed {
-                        return Err("Windows запретила переключение".into());
+                        return Err(tr("Windows запретила переключение").into());
                     }
                     let r = if let Some(r) = r {
                         r
                     } else {
                         let mut state = status(tab)?;
                         if state.controls.len() != 1 {
-                            return Err("Выберите доступный адаптер в переключателях".into());
+                            return Err(tr("Выберите доступный адаптер в переключателях").into());
                         }
                         state.controls.remove(0).0
                     };
@@ -389,7 +390,7 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
                     if r.SetStateAsync(value).map_err(err)?.join().map_err(err)?
                         != RadioAccessStatus::Allowed
                     {
-                        return Err("Не удалось изменить состояние радиомодуля".into());
+                        return Err(tr("Не удалось изменить состояние радиомодуля").into());
                     }
                 }
                 Action::Join(p) => {
@@ -407,8 +408,9 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
                     .join()
                     .map_err(err)?;
                     if result.Status().map_err(err)? != TetheringOperationStatus::Success {
-                        return Err(format!(
+                        return Err(veladock::local_format!(
                             "Точка доступа недоступна. {}",
+                            "Hotspot unavailable. {}",
                             result.AdditionalErrorMessage().map_err(err)?
                         ));
                     }
@@ -418,7 +420,7 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
                         || desired != Some(crate::shell::desktop_icons(false).map_err(err)?)
                     {
                         crate::shell::desktop_icons(true)
-                            .map_err(|_| "Проводник не переключил значки рабочего стола")?;
+                            .map_err(|_| tr("Проводник не переключил значки рабочего стола"))?;
                     }
                 }
                 Action::Read => {}

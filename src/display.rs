@@ -1,4 +1,5 @@
 use std::sync::mpsc::{self, Receiver};
+use veladock::i18n::tr;
 use windows::{
     Win32::{
         Devices::Display::*,
@@ -22,7 +23,7 @@ pub enum Night {
 }
 impl Night {
     pub fn start() -> Result<Self, String> {
-        let unavailable = "Тёплый фильтр недоступен на этом экране";
+        let unavailable = tr("Тёплый фильтр недоступен на этом экране");
         unsafe {
             if cfg!(target_arch = "x86") {
                 use windows::Win32::System::Threading::*;
@@ -44,7 +45,7 @@ impl Night {
                 .any(|(i, &v)| (v - f32::from(i % 6 == 0)).abs() > 0.0001)
             {
                 let _ = MagUninitialize();
-                return Err("На экране уже используется цветовой фильтр".into());
+                return Err(tr("На экране уже используется цветовой фильтр").into());
             }
             let mut warm = original;
             warm.transform[6] = 0.86;

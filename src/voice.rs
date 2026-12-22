@@ -3,6 +3,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
+use veladock::i18n::tr;
 use veladock::{layout::Profile, search};
 use windows::{
     Media::SpeechRecognition::*,
@@ -154,8 +155,9 @@ impl Keys {
                 if *enabled {
                     if RegisterHotKey(None, id, MOD_ALT | MOD_NOREPEAT, key.0.into()).is_err() {
                         *enabled = false;
-                        *err = format!(
-                            "Не удалось назначить {caption}. Сочетание уже занято или недоступно."
+                        *err = veladock::local_format!(
+                            "Не удалось назначить {caption}. Сочетание уже занято или недоступно.",
+                            "Could not assign {caption}. Shortcut busy or unavailable."
                         );
                     }
                 } else {
@@ -186,7 +188,7 @@ impl Keys {
             } else {
                 self.register_apps(0);
                 settings.apps.keys = 0;
-                *err = "Горячие клавиши Win отключены. F24 занята.".into();
+                *err = tr("Горячие клавиши Win отключены. F24 занята.").into();
             }
         }
         key
@@ -252,9 +254,11 @@ fn recognize(
     let lang = recognizer.CurrentLanguage()?.LanguageTag()?.to_string();
     let russian = lang.starts_with("ru");
     if !russian && !lang.starts_with("en") {
-        return Err(
-            format!("Выберите русский или английский пакет речи Windows. Сейчас {lang}.").into(),
-        );
+        return Err(veladock::local_format!(
+            "Выберите русский или английский пакет речи Windows. Сейчас {lang}.",
+            "Select a Russian or English Windows speech pack. Current language is {lang}."
+        )
+        .into());
     }
     let words: Vec<_> = search::grammar(russian, programs, profiles)
         .into_iter()
@@ -266,10 +270,10 @@ fn recognize(
     if recognizer.CompileConstraintsAsync()?.join()?.Status()?
         != SpeechRecognitionResultStatus::Success
     {
-        return Err("Не удалось загрузить словарь команд Windows.".into());
+        return Err(tr("Не удалось загрузить словарь команд Windows.").into());
     }
     if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-        return Err("Удерживайте Alt+Space во время команды.".into());
+        return Err(tr("Удерживайте Alt+Space во время команды.").into());
     }
     let task = recognizer.RecognizeAsync()?;
     let t = Instant::now();
@@ -281,7 +285,7 @@ fn recognize(
             }
             _ => {
                 let _ = task.Cancel();
-                return Err("Прослушивание остановлено.".into());
+                return Err(tr("Прослушивание остановлено.").into());
             }
         }
     }
@@ -293,7 +297,7 @@ fn recognize(
             SpeechRecognitionConfidence::High | SpeechRecognitionConfidence::Medium
         )
     {
-        return Err("Команда не распознана. Повторите ещё раз.".into());
+        return Err(tr("Команда не распознана. Повторите ещё раз.").into());
     }
     Ok(result.Text()?.to_string())
 }

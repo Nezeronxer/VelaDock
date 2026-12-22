@@ -1,4 +1,5 @@
 //! Gmail metadata only. A page and its search terms live for the duration of the open card.
+use crate::i18n::tr;
 use chrono::{DateTime, Local};
 use serde_json::Value;
 
@@ -81,7 +82,7 @@ pub fn page(
     }
     let doc = get(&format!("messages?{}", args.finish()))?;
     if !doc.is_object() || doc.get("messages").is_some_and(|v| !v.is_array()) {
-        return Err("Нет списка писем".into());
+        return Err(tr("Нет списка писем").into());
     }
     let mut result = Page {
         next: doc["nextPageToken"]
@@ -94,12 +95,12 @@ pub fn page(
         let id = row["id"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-            .ok_or("Некорректный ID письма")?;
+            .ok_or(tr("Некорректный ID письма"))?;
         let data = get(&format!(
             "messages/{id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,internalDate,labelIds,payload(headers)"
         ))?;
         if data["id"] != id {
-            return Err("Ответ не совпал с выбранным письмом".into());
+            return Err(tr("Ответ не совпал с выбранным письмом").into());
         }
         let labels = |key: &str| {
             data["labelIds"]

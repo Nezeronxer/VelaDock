@@ -62,7 +62,7 @@ impl Dock {
             Saver => self.control(Control::Saver(Some(on))),
             Wifi | Bluetooth | Hotspot | Icons => {
                 if self.updating.is_some() {
-                    return Err("Дождитесь ответа Windows".into());
+                    return Err(tr("Дождитесь ответа Windows").into());
                 }
                 let (tab, action) = match key {
                     Wifi => (quick::WIFI, radio::Action::Change(None, on)),
@@ -118,7 +118,7 @@ impl Dock {
                 }
             }
             Action::Top(top) if !self.cfg.style.locked => self.cfg.top = top,
-            Action::Top(_) => self.alert("Панель закреплена"),
+            Action::Top(_) => self.alert(tr("Панель закреплена")),
             Action::Page(page) => {
                 if page == "Recycle Bin" {
                     self.bin = shell::trash();
@@ -131,7 +131,7 @@ impl Dock {
                 }
             }
             Action::Session(cmd) => {
-                if !shell::confirm(self.hwnd, cmd.prompt()) {
+                if !shell::confirm(self.hwnd, tr(cmd.prompt())) {
                     return;
                 }
                 self.save();
@@ -180,7 +180,7 @@ impl Dock {
             },
             Action::Widget(id, add) => {
                 if self.cfg.style.locked {
-                    self.alert("Панель закреплена");
+                    self.alert(tr("Панель закреплена"));
                 } else if add {
                     if !self.cfg.layout.iter().any(|v| v == id) {
                         self.cfg.insert(id, 0);
@@ -197,7 +197,7 @@ impl Dock {
             }
             Action::App(i) => {
                 if self.programs.get(i).is_none_or(|p| !shell::open(p)) {
-                    self.alert("Не удалось открыть приложение");
+                    self.alert(tr("Не удалось открыть приложение"));
                 }
             }
             Action::Taskbar(mode) => self.cfg.mode = mode,
@@ -247,7 +247,7 @@ impl Dock {
             }
             Action::Settings(uri) => {
                 if !shell::open(uri) {
-                    self.alert("Не удалось открыть");
+                    self.alert(tr("Не удалось открыть"));
                 }
             }
         }
@@ -261,7 +261,7 @@ impl Dock {
         self.dismiss();
         self.go("Talk");
         if self.recording.is_some() {
-            self.err = "Сначала завершите запись диктофона.".into();
+            self.err = tr("Сначала завершите запись диктофона.").into();
             return;
         }
         if self.programs.is_empty() {
@@ -313,12 +313,21 @@ impl Dock {
                         .or_else(|| search::named(&q, &self.programs, &self.cfg.profiles))
                     {
                         if !a.confirm_speech()
-                            || shell::confirm(self.hwnd, &format!("Распознано «{q}». Выполнить?"))
+                            || shell::confirm(
+                                self.hwnd,
+                                &veladock::local_format!(
+                                    "Распознано «{q}». Выполнить?",
+                                    "Heard “{q}”. Run command?"
+                                ),
+                            )
                         {
                             self.execute(a);
                         }
                     } else {
-                        self.err = format!("Неизвестная команда «{q}».");
+                        self.err = veladock::local_format!(
+                            "Неизвестная команда «{q}».",
+                            "Unknown command “{q}”."
+                        );
                     }
                 }
                 Ok(Err(e)) => {
@@ -326,7 +335,7 @@ impl Dock {
                     self.smart.listening = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.err = "Нет ответа от службы речи Windows.".into();
+                    self.err = tr("Нет ответа от службы речи Windows.").into();
                     self.smart.listening = None;
                 }
                 _ => {}
@@ -338,23 +347,26 @@ impl Dock {
         ui.horizontal(|u| {
             if active {
                 u.spinner();
-                u.strong("Слушаю…");
+                u.strong(tr("Слушаю…"));
             }
             if u.button(if active {
-                "Отменить"
+                tr("Отменить")
             } else {
-                "Сказать команду"
+                tr("Сказать команду")
             })
             .clicked()
             {
                 self.talk(false);
             }
-            if u.link("Параметры речи").clicked() {
+            if u.link(tr("Параметры речи")).clicked() {
                 shell::open("ms-settings:speech");
             }
         });
-        ui.switch(&mut self.cfg.talk_key, "Слушать при удержании Alt+Space");
-        ui.weak("Команды на языке речи Windows. Например, «таймер на 5», «яркость 40», «включи автоскрытие», «добавь виджет Таймер» или «открой» и название приложения.");
+        ui.switch(
+            &mut self.cfg.talk_key,
+            tr("Слушать при удержании Alt+Space"),
+        );
+        ui.weak(tr("Команды на языке речи Windows. Например, «таймер на 5», «яркость 40», «включи автоскрытие», «добавь виджет Таймер» или «открой» и название приложения."));
         for (en, ru, action) in search::PHRASES {
             if ui.link(format!("{ru}   /   {en}")).clicked() {
                 self.execute(*action);
@@ -365,7 +377,7 @@ impl Dock {
         let field = ui.add(
             TextEdit::singleline(&mut self.smart.query)
                 .desired_width(f32::INFINITY)
-                .hint_text("Что найти, посчитать или сделать?")
+                .hint_text(tr("Что найти, посчитать или сделать?"))
                 .char_limit(2000),
         );
         if std::mem::take(&mut self.smart.focus) {
@@ -380,19 +392,27 @@ impl Dock {
         if let Some(n) = search::calculate(&q) {
             ui.horizontal(|u| {
                 u.heading(format!("= {n}"));
-                if u.button("Копировать").clicked() {
+                if u.button(tr("Копировать")).clicked() {
                     u.ctx().copy_text(n.to_string());
                 }
             });
         } else if let Some(a) = action.take() {
-            if enter || ui.button(format!("Выполнить   {q}")).clicked() {
+            if enter
+                || ui
+                    .button(veladock::local_format!("Выполнить   {q}", "Run   {q}"))
+                    .clicked()
+            {
                 self.execute(a);
                 return;
             }
         } else if let Some(result) = search::lookup(&q) {
             match result {
                 Ok(url) => {
-                    if enter || ui.button(format!("Искать   {q}")).clicked() {
+                    if enter
+                        || ui
+                            .button(veladock::local_format!("Искать   {q}", "Search   {q}"))
+                            .clicked()
+                    {
                         target = Some(url)
                     }
                 }
@@ -401,7 +421,11 @@ impl Dock {
                 }
             }
         } else if shell::local_path(&q) && Path::new(&q).is_dir() {
-            if enter || ui.button(format!("Открыть   {q}")).clicked() {
+            if enter
+                || ui
+                    .button(veladock::local_format!("Открыть   {q}", "Open   {q}"))
+                    .clicked()
+            {
                 target = Some(q.clone());
             }
         } else if !q.is_empty() {
@@ -418,18 +442,18 @@ impl Dock {
             }
         }
         ui.horizontal_wrapped(|u| {
-            if u.button("Буфер обмена").clicked() {
+            if u.button(tr("Буфер обмена")).clicked() {
                 action = Some(Action::Clipboard);
             }
-            if u.button("Параметры Windows").clicked() {
+            if u.button(tr("Параметры Windows")).clicked() {
                 action = Some(Action::Settings("ms-settings:"));
             }
             if !q.is_empty() {
-                if u.button("Файлы").clicked() {
+                if u.button(tr("Файлы")).clicked() {
                     let term: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
                     target = Some(format!("search-ms:query={term}"));
                 }
-                if u.button("В интернете").clicked() {
+                if u.button(tr("В интернете")).clicked() {
                     target = veladock::launcher::search_target(&q, false);
                 }
             }
@@ -445,7 +469,7 @@ impl Dock {
                 }
                 _ => {
                     self.smart.pending = None;
-                    self.err = "Запрос прерван".into();
+                    self.err = tr("Запрос прерван").into();
                 }
             }
         }
@@ -453,15 +477,17 @@ impl Dock {
             ui.label(&self.smart.answer);
         }
         if q.is_empty() {
-            ui.weak("Поиск по названию • «найди файл отчёт» или «включи на ютубе джаз».");
+            ui.weak(tr(
+                "Поиск по названию • «найди файл отчёт» или «включи на ютубе джаз».",
+            ));
         }
-        ui.collapsing("Спросить ИИ", |u| {
-            u.weak(
+        ui.collapsing(tr("Спросить ИИ"), |u| {
+            u.weak(tr(
                 "Кнопка отправит текст запроса в OpenRouter и выбранной им модели openrouter/free.",
-            );
+            ));
             if u.add_enabled(
                 !q.is_empty() && self.smart.pending.is_none(),
-                Button::new("Отправить запрос"),
+                Button::new(tr("Отправить запрос")),
             )
             .clicked()
             {
@@ -472,12 +498,12 @@ impl Dock {
                 u.add(
                     TextEdit::singleline(&mut self.token)
                         .password(true)
-                        .hint_text("Ключ OpenRouter"),
+                        .hint_text(tr("Ключ OpenRouter")),
                 );
                 let save = u
-                    .add_enabled(!self.token.trim().is_empty(), Button::new("Сохранить"))
+                    .add_enabled(!self.token.trim().is_empty(), Button::new(tr("Сохранить")))
                     .clicked();
-                let clear = u.button("Удалить ключ").clicked();
+                let clear = u.button(tr("Удалить ключ")).clicked();
                 if save || clear {
                     if clear {
                         self.token.clear();
@@ -506,7 +532,7 @@ impl Dock {
             if shell::open(&t) {
                 self.dismiss();
             } else {
-                self.err = "Не удалось открыть выбранный объект.".into();
+                self.err = tr("Не удалось открыть выбранный объект.").into();
             }
         }
     }

@@ -1,5 +1,6 @@
 //! Read aggregate counters from a user-selected OpenCode database via the system SQLite library.
 use crate::feeds::Card;
+use crate::i18n::tr;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     ptr,
@@ -116,8 +117,8 @@ unsafe extern "system" fn read_row(
 }
 
 pub fn read(path: &str, plan: bool) -> Result<Card, String> {
-    let dll = library().ok_or("В Windows нет системной SQLite")?;
-    let name = CString::new(path).map_err(|_| "Путь к opencode.db")?;
+    let dll = library().ok_or(tr("В Windows нет системной SQLite"))?;
+    let name = CString::new(path).map_err(|_| tr("Путь к opencode.db"))?;
     let mut db = ptr::null_mut();
     let mut totals = Totals::default();
     // SQLITE_OPEN_READONLY. No query text or path is taken from the database.
@@ -154,19 +155,27 @@ pub fn read(path: &str, plan: bool) -> Result<Card, String> {
         }
     }
     if !ok {
-        return Err("Нет счётчиков OpenCode или база недоступна".into());
+        return Err(tr("Нет счётчиков OpenCode или база недоступна").into());
     }
     let session = totals.session.unwrap_or_default();
     let mut card = Card::new(
         "OpenCode",
-        format!("{} ток.", if plan { totals.week } else { session }),
+        crate::local_format!(
+            "{} ток.",
+            "{} tokens",
+            if plan { totals.week } else { session }
+        ),
     );
     card.rows = vec![
-        format!("Последняя сессия   {session}"),
-        format!("7 дней   {}", totals.week),
+        crate::local_format!("Последняя сессия   {session}", "Latest session   {session}"),
+        crate::local_format!("7 дней   {}", "7 days   {}", totals.week),
     ];
     if !totals.model.is_empty() {
-        card.rows.push(format!("Чаще всего   {}", totals.model));
+        card.rows.push(crate::local_format!(
+            "Чаще всего   {}",
+            "Most used   {}",
+            totals.model
+        ));
     }
     Ok(card)
 }

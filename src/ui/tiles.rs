@@ -32,9 +32,9 @@ pub(super) fn query(u: &mut Ui, value: &mut String, hint: &str) -> Response {
 pub(super) fn close(u: &mut Ui) -> bool {
     let (r, response) = u.allocate_exact_size(Vec2::splat(28.), Sense::click());
     let response = response
-        .on_hover_text("Закрыть")
+        .on_hover_text(tr("Закрыть"))
         .on_hover_cursor(CursorIcon::PointingHand);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Закрыть"));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Закрыть")));
     let fg = u.visuals().text_color();
     if response.hovered() || response.has_focus() {
         u.painter()
@@ -90,11 +90,11 @@ pub(super) fn note(u: &Ui, r: Rect, raw: &str, fg: Color32) {
         p,
         pos2(x, c.y - 9. * s),
         w,
-        lines.next().unwrap_or("Заметки"),
+        lines.next().unwrap_or(tr("Заметки")),
         strong(11.5 * s),
         fg,
     );
-    let body = lines.next().unwrap_or("Новая заметка");
+    let body = lines.next().unwrap_or(tr("Новая заметка"));
     line(
         p,
         pos2(x, c.y + 7. * s),
@@ -131,7 +131,7 @@ pub(super) fn calendar(
     p.text(
         c - vec2(0., 8.) * s,
         Align2::CENTER_CENTER,
-        clocks::WEEK[date.weekday().num_days_from_monday() as usize].to_uppercase(),
+        clocks::week()[date.weekday().num_days_from_monday() as usize].to_uppercase(),
         strong(8. * s),
         RED,
     );
@@ -142,7 +142,8 @@ pub(super) fn calendar(
         strong(15. * s),
         fg,
     );
-    let (when, name) = next.unwrap_or_else(|| (date.format("%d.%m.%Y").to_string(), "Нет событий"));
+    let (when, name) =
+        next.unwrap_or_else(|| (date.format("%d.%m.%Y").to_string(), tr("Нет событий")));
     let at = c + vec2(23., 0.) * s;
     let w = r.right() - at.x - 8. * s;
     glyph(u, at + vec2(6., -8.) * s, '\u{e787}', "▤", 11. * s, BLUE);
@@ -193,11 +194,11 @@ pub(super) fn screen_time(
     p.text(
         pos2(x, c.y - 9. * s),
         Align2::LEFT_CENTER,
-        "Экранное время",
+        tr("Экранное время"),
         FontId::proportional(9. * s),
         fg.gamma_multiply(0.7),
     );
-    let reading = format!("{} ч {} м", total / 3600, total / 60 % 60);
+    let reading = veladock::local_format!("{} ч {} м", "{} h {} m", total / 3600, total / 60 % 60);
     line(
         p,
         pos2(x, c.y + 8. * s),
@@ -222,11 +223,11 @@ pub(super) fn storage(u: &Ui, r: Rect, free: u64, total: u64, fg: Color32) {
     let used = 1. - free as f32 / total.max(1) as f32;
     let at = r.left_center() + vec2(15., -8.) * s;
     let value = if free >= 1 << 40 {
-        format!("{:.1} ТБ", free as f64 / (1_u64 << 40) as f64)
+        veladock::local_format!("{:.1} ТБ", "{:.1} TB", free as f64 / (1_u64 << 40) as f64)
     } else if free >= 1 << 30 {
-        format!("{:.0} ГБ", free as f64 / 1073741824.)
+        veladock::local_format!("{:.0} ГБ", "{:.0} GB", free as f64 / 1073741824.)
     } else {
-        format!("{:.0} МБ", free as f64 / 1048576.)
+        veladock::local_format!("{:.0} МБ", "{:.0} MB", free as f64 / 1048576.)
     };
     let size = p.text(at, Align2::LEFT_CENTER, value, strong(17. * s), fg);
     let next = size.right_center() + vec2(5., 0.) * s;
@@ -234,7 +235,7 @@ pub(super) fn storage(u: &Ui, r: Rect, free: u64, total: u64, fg: Color32) {
         p,
         next,
         r.right() - next.x - 6. * s,
-        "свободно",
+        tr("свободно"),
         FontId::proportional(11. * s),
         fg.gamma_multiply(0.7),
     );
@@ -291,9 +292,9 @@ impl Dock {
                     format!("{n:.1}%")
                 }
             } else if n > 1023. {
-                format!("{:.1} ГБ", n / 1024.)
+                veladock::local_format!("{:.1} ГБ", "{:.1} GB", n / 1024.)
             } else {
-                format!("{n:.0} МБ")
+                veladock::local_format!("{n:.0} МБ", "{n:.0} MB")
             };
             let bounds = p.text(
                 pos2(r.right() - 7. * s, y),

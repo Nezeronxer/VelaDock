@@ -1,4 +1,5 @@
 use crate::Settings;
+use crate::i18n::tr;
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 
 #[derive(Default, Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -104,7 +105,7 @@ impl Reminders {
                 *was = minutes[i];
                 *next = now + 60 * u64::from(*was);
             } else if *was != 0 && now >= *next {
-                notify(BREAKS[i]);
+                notify(tr(BREAKS[i]));
                 *next = now + 60 * u64::from(*was);
             }
         }

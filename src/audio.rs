@@ -1,4 +1,5 @@
 use std::ptr;
+use veladock::i18n::tr;
 use windows::{
     Win32::{Foundation::*, Media::Audio::*, System::Com::*},
     core::{GUID, HRESULT, HSTRING, IUnknown_Vtbl, Interface, PCWSTR, Result},
@@ -74,7 +75,8 @@ impl Mixer {
                 outputs.push(Output {
                     selected: id == selected,
                     id,
-                    name: name(&device).unwrap_or_else(|| format!("Выход {}", i + 1)),
+                    name: name(&device)
+                        .unwrap_or_else(|| veladock::local_format!("Выход {}", "Output {}", i + 1)),
                 });
             }
             let manager: IAudioSessionManager2 = default.Activate(CLSCTX_ALL, None)?;
@@ -92,11 +94,11 @@ impl Mixer {
                 let pid = metadata.GetProcessId().unwrap_or_default();
                 let path = crate::shell::process_path(pid);
                 let name = if metadata.IsSystemSoundsSession() == S_OK {
-                    "Системные звуки".to_string()
+                    tr("Системные звуки").to_string()
                 } else if let Some(s) = std::path::Path::new(&path).file_stem() {
                     s.to_string_lossy().to_string()
                 } else {
-                    format!("Процесс {pid}")
+                    veladock::local_format!("Процесс {pid}", "Process {pid}")
                 };
                 channels.push(Channel {
                     pid,

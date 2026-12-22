@@ -12,12 +12,17 @@ const COLORS: [Color32; 7] = [
 ];
 
 pub(super) fn size(bytes: u64) -> String {
-    for (shift, unit) in [(40, "ТБ"), (30, "ГБ"), (20, "МБ"), (10, "КБ")] {
+    for (shift, unit) in [
+        (40, tr("ТБ")),
+        (30, tr("ГБ")),
+        (20, tr("МБ")),
+        (10, tr("КБ")),
+    ] {
         if bytes >= 1u64 << shift {
             return format!("{:.1} {unit}", bytes as f64 / (1u64 << shift) as f64);
         }
     }
-    format!("{bytes} Б")
+    veladock::local_format!("{bytes} Б", "{bytes} B")
 }
 fn badge(u: &Ui, rect: Rect, icon: char, color: Color32) {
     u.painter()
@@ -64,24 +69,24 @@ impl Dock {
                 Some((_, total)) => format!("{}   ·   {}", self.cfg.drive, size(total)),
                 None => self.cfg.drive.clone(),
             };
-            files::badge_title(u, '\u{eda2}', ORANGE, "Хранилище", &caption);
+            files::badge_title(u, '\u{eda2}', ORANGE, tr("Хранилище"), &caption);
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if tiles::close(u) {
                     self.dismiss();
                 }
-                if u.button("Очистка…")
-                    .on_hover_text("Выбрать временные файлы в окне очистки диска Windows")
+                if u.button(tr("Очистка…"))
+                    .on_hover_text(tr("Выбрать временные файлы в окне очистки диска Windows"))
                     .clicked()
                 {
                     if shell::cleanup(&self.cfg.drive) {
                         self.dismiss();
                     } else if !shell::open("ms-settings:storagesense") {
-                        self.err = "Не удалось открыть очистку диска".into();
+                        self.err = tr("Не удалось открыть очистку диска").into();
                     }
                 }
                 if self.scan.as_ref().is_some_and(Scan::done)
                     && u.button("↻")
-                        .on_hover_text("Повторить сканирование")
+                        .on_hover_text(tr("Повторить сканирование"))
                         .clicked()
                 {
                     again = true;
@@ -113,7 +118,12 @@ impl Dock {
             let other = u.painter().text(
                 summary.right_center(),
                 Align2::RIGHT_CENTER,
-                format!("{} занято   ·   {:.0}%", size(used), fraction * 100.),
+                veladock::local_format!(
+                    "{} занято   ·   {:.0}%",
+                    "{} used   ·   {:.0}%",
+                    size(used),
+                    fraction * 100.
+                ),
                 FontId::proportional(11.),
                 sub,
             );
@@ -121,7 +131,7 @@ impl Dock {
                 u.painter(),
                 label.right_center() + vec2(7., 3.),
                 other.left() - label.right() - 14.,
-                "свободно",
+                tr("свободно"),
                 FontId::proportional(11.),
                 sub,
             );
@@ -241,16 +251,16 @@ impl Dock {
                             }
                         }
                         if scan.done() && scan.largest.is_empty() {
-                            u.weak("Нет доступных файлов.");
+                            u.weak(tr("Нет доступных файлов."));
                         }
                     });
                 let stop=u.horizontal(|u|{
                     let done=scan.done();
-                    let status=if done{"Проверено"}else{"Подсчёт"};
-                    let skipped=if scan.skipped>0||scan.largest.iter().any(|s|s.incomplete){"  ·  частично"}else{""};
-                    let tip=format!("Пропущено в корне — {}. Знак ≥ означает неполный размер. Доли приблизительные. Жёсткие ссылки NTFS учитываются один раз.",scan.skipped);
-                    u.weak(format!("{status} {}   ·   {:.1} с{skipped}",scan.count,scan.elapsed())).on_hover_text(tip);
-                    !done && u.button("Остановить").clicked()
+                    let status=if done{tr("Проверено")}else{tr("Подсчёт")};
+                    let skipped=if scan.skipped>0||scan.largest.iter().any(|s|s.incomplete){tr("  ·  частично")}else{""};
+                    let tip=veladock::local_format!("Пропущено в корне — {}. Знак ≥ означает неполный размер. Доли приблизительные. Жёсткие ссылки NTFS учитываются один раз.", "Skipped at root — {}. The ≥ sign indicates an incomplete size. Percentages are estimates. NTFS hard links count once.",scan.skipped);
+                    u.weak(veladock::local_format!("{status} {}   ·   {:.1} с{skipped}", "{status} {}   ·   {:.1} s{skipped}",scan.count,scan.elapsed())).on_hover_text(tip);
+                    !done && u.button(tr("Остановить")).clicked()
                 }).inner;
                 if stop {
                     self.scan = None;
@@ -265,9 +275,9 @@ impl Dock {
                         u.add_space(((height - 168.) / 2.).max(0.));
                         let (r, _) = u.allocate_exact_size(Vec2::splat(48.), Sense::hover());
                         badge(u, r, '\u{eda2}', ORANGE);
-                        u.strong("Что занимает место на диске?");
-                        u.weak("Подсчёт файлов и папок может занять несколько минут.");
-                        u.weak("Результат сохранится в памяти на 5 минут.");
+                        u.strong(tr("Что занимает место на диске?"));
+                        u.weak(tr("Подсчёт файлов и папок может занять несколько минут."));
+                        u.weak(tr("Результат сохранится в памяти на 5 минут."));
                         u.add_space(3.);
                         let width = 224.;
                         u.allocate_ui_with_layout(
@@ -277,7 +287,9 @@ impl Dock {
                                 if u.add_sized(
                                     [118., 34.],
                                     Button::new(
-                                        RichText::new("Сканировать").strong().color(rgb(55, 29, 0)),
+                                        RichText::new(tr("Сканировать"))
+                                            .strong()
+                                            .color(rgb(55, 29, 0)),
                                     )
                                     .corner_radius(18)
                                     .fill(ORANGE),
@@ -286,8 +298,11 @@ impl Dock {
                                 {
                                     again = true;
                                 }
-                                if u.add_sized([95., 34.], Button::new("Позже").corner_radius(18))
-                                    .clicked()
+                                if u.add_sized(
+                                    [95., 34.],
+                                    Button::new(tr("Позже")).corner_radius(18),
+                                )
+                                .clicked()
                                 {
                                     self.dismiss();
                                 }
@@ -297,7 +312,7 @@ impl Dock {
                 );
             }
         } else {
-            u.label("Выберите доступный локальный диск или папку.");
+            u.label(tr("Выберите доступный локальный диск или папку."));
         }
 
         if again && self.storage.is_some() && shell::local_path(&self.cfg.drive) {
@@ -319,16 +334,19 @@ impl Dock {
                     }
                 });
             files::browse(u, self.hwnd, &mut self.cfg.drive, &mut self.err, true);
-            if u.button("Открыть").clicked()
+            if u.button(tr("Открыть")).clicked()
                 && shell::local_path(&self.cfg.drive)
                 && Path::new(&self.cfg.drive).is_dir()
             {
                 shell::open(&self.cfg.drive);
             }
-            if u.button("Этот ПК").clicked() {
+            if u.button(tr("Этот ПК")).clicked() {
                 shell::open("shell:MyComputerFolder");
             }
-            if u.button("⚙").on_hover_text("Хранилище Windows").clicked() {
+            if u.button("⚙")
+                .on_hover_text(tr("Хранилище Windows"))
+                .clicked()
+            {
                 shell::open("ms-settings:storagesense");
             }
         });

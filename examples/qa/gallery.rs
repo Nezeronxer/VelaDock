@@ -369,6 +369,7 @@ pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     let path = root.join("VelaDock/settings.json");
     for binary in ["vela.exe", "vela32.exe"] {
         let cfg = Settings {
+            english: binary == "vela32.exe",
             layout: vec!["Search".into(), "Smart Search".into()],
             mode: 0,
             track: false,
@@ -442,6 +443,7 @@ pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             || saved.style.switcher
             || saved.style.radius != 32
             || saved.timer != 1200
+            || saved.english != cfg.english
             || saved.layout != cfg.layout
         {
             return Err("Changes did not persist".into());
@@ -481,6 +483,7 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     for (binary, top, query) in [("vela.exe", false, "таймер"), ("vela32.exe", true, "timer")]
     {
         let cfg = Settings {
+            english: binary == "vela32.exe",
             layout: ["Notes", "CPU", "RAM", "Stopwatch"]
                 .map(str::to_owned)
                 .into(),

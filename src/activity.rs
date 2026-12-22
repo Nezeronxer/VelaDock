@@ -24,9 +24,17 @@ fn calendar(name: &str, counts: BTreeMap<NaiveDate, u32>) -> Option<Card> {
         .skip(usize::from(today == 0))
         .take_while(|v| **v > 0)
         .count();
-    let mut card = Card::new(name, format!("{today} за день • {week} за 7 дней"));
-    card.rows
-        .push(format!("Серия   {streak} дн.    •    {last}"));
+    let mut card = Card::new(
+        name,
+        crate::local_format!(
+            "{today} за день • {week} за 7 дней",
+            "{today} today • {week} in 7 days"
+        ),
+    );
+    card.rows.push(crate::local_format!(
+        "Серия   {streak} дн.    •    {last}",
+        "Streak   {streak} d    •    {last}"
+    ));
     for (date, n) in counts.iter().rev().take(7) {
         card.rows.push(format!("{date}    {n}"));
     }

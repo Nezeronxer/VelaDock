@@ -172,7 +172,7 @@ pub(super) fn sensors(ui: &mut Ui, m: &Metrics, fahrenheit: &mut bool) {
         u.selectable_value(fahrenheit, true, "°F");
     });
     if m.sensors.readings.is_empty() {
-        ui.weak("Датчики недоступны. Поддерживаются ACPI и запущенные LibreHardwareMonitor или OpenHardwareMonitor.");
+        ui.weak(tr("Датчики недоступны. Поддерживаются ACPI и запущенные LibreHardwareMonitor или OpenHardwareMonitor."));
     }
     if m.heat.len() > 1 {
         let values: Vec<_> = m
@@ -182,14 +182,17 @@ pub(super) fn sensors(ui: &mut Ui, m: &Metrics, fahrenheit: &mut bool) {
             .collect();
         let lo = values.iter().copied().fold(f32::MAX, f32::min);
         let hi = values.iter().copied().fold(f32::MIN, f32::max);
-        ui.label(format!("За последние 10 мин    {lo:.0}° – {hi:.0}°"));
+        ui.label(veladock::local_format!(
+            "За последние 10 мин    {lo:.0}° – {hi:.0}°",
+            "Last 10 minutes    {lo:.0}° – {hi:.0}°"
+        ));
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
         plot_series(ui, r, &values, BLUE, lo - 3., hi + 3.);
     }
     for (label, t) in &m.sensors.readings {
         ui.label(format!("{label}    {:.1}°", degrees(*t, *fahrenheit)));
     }
-    if ui.button("Диспетчер задач").clicked() {
+    if ui.button(tr("Диспетчер задач")).clicked() {
         shell::shortcut(&[VK_CONTROL, VK_SHIFT, VK_ESCAPE]);
     }
 }
@@ -216,7 +219,7 @@ pub(super) fn temperature(ui: &Ui, r: Rect, fg: Color32, m: &Metrics, fahrenheit
             );
             (format!("{:.0}°", degrees(t, fahrenheit)), label)
         }
-        None => ("—".to_string(), "нет"),
+        None => ("—".to_string(), tr("нет")),
     };
     p.text(
         c - vec2(0., 4. * s),

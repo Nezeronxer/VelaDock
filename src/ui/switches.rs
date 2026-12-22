@@ -37,7 +37,7 @@ impl Dock {
         if let Some(job) = &self.updating {
             let result = match job.try_recv() {
                 Err(TryRecvError::Empty) => return false,
-                Err(_) => Err("Нет ответа от Windows".into()),
+                Err(_) => Err(tr("Нет ответа от Windows").into()),
                 Ok(result) => result,
             };
             self.updating = None;
@@ -87,13 +87,13 @@ impl Dock {
             self.switches.by_command = enable && by_command;
             if by_command {
                 self.alert(if enable {
-                    "Режим сна приостановлен"
+                    tr("Режим сна приостановлен")
                 } else {
-                    "Обычный режим сна"
+                    tr("Обычный режим сна")
                 });
             }
         } else {
-            self.alert("Режим сна не изменён");
+            self.alert(tr("Режим сна не изменён"));
         }
     }
     fn switch_action(&mut self, tab: usize, details: bool) {
@@ -142,12 +142,12 @@ impl Dock {
     pub(super) fn switch_settings(&mut self, u: &mut Ui) {
         u.horizontal_wrapped(|u| {
             for (enabled, label) in self.cfg.switches.iter_mut().zip(LABELS) {
-                if u.switch(enabled, label).changed() {
+                if u.switch(enabled, tr(label)).changed() {
                     self.switches.next = 0;
                 }
             }
         });
-        u.weak("Wi-Fi, Ethernet и извлечение показаны при наличии устройства. Значок переключает, стрелка открывает список.");
+        u.weak(tr("Wi-Fi, Ethernet и извлечение показаны при наличии устройства. Значок переключает, стрелка открывает список."));
     }
     pub(super) fn quick(&mut self, ui: &mut Ui) {
         use radio::Action;
@@ -158,7 +158,9 @@ impl Dock {
         let mut action = None;
         ui.horizontal_wrapped(|u| {
             for (i, label) in LABELS.iter().enumerate() {
-                if u.selectable_value(&mut self.radio_tab, i, *label).changed() {
+                if u.selectable_value(&mut self.radio_tab, i, tr(label))
+                    .changed()
+                {
                     self.radios = Default::default();
                     self.switches.next = 0;
                     action = Some(Action::Read);
@@ -168,17 +170,25 @@ impl Dock {
         let show = match self.radio_tab {
             EJECT => {
                 if self.switches.live.usb.is_empty() {
-                    ui.weak("Съёмных дисков нет");
+                    ui.weak(tr("Съёмных дисков нет"));
                 }
                 for disk in self.switches.live.usb.clone() {
-                    if ui.button(format!("Извлечь {}", disk.root)).clicked() {
+                    if ui
+                        .button(veladock::local_format!("Извлечь {}", "Eject {}", disk.root))
+                        .clicked()
+                    {
                         match disk.eject(self.hwnd) {
                             Ok(()) => {
                                 self.dismiss();
                                 self.switches.next = 0;
-                                self.alert("Дождитесь ответа Windows");
+                                self.alert(tr("Дождитесь ответа Windows"));
                             }
-                            Err(e) => self.err = format!("Накопитель не извлечён. {e}"),
+                            Err(e) => {
+                                self.err = veladock::local_format!(
+                                    "Накопитель не извлечён. {e}",
+                                    "Could not eject drive. {e}"
+                                )
+                            }
                         }
                         return;
                     }
@@ -187,29 +197,29 @@ impl Dock {
             }
             ETHERNET => {
                 if self.switches.live.ethernet.is_empty() {
-                    ui.weak("Нет проводного соединения");
+                    ui.weak(tr("Нет проводного соединения"));
                 }
                 for (name, online) in &self.switches.live.ethernet {
                     ui.label(format!(
                         "{}  •  {}",
                         name,
                         if *online {
-                            "Есть интернет"
+                            tr("Есть интернет")
                         } else {
-                            "Локальная сеть"
+                            tr("Локальная сеть")
                         }
                     ));
                 }
                 false
             }
             CAMERA => {
-                ui.weak("Разрешение для приложений этой учётной записи. Камера остаётся подключённой. Windows Hello и некоторые программы могут работать независимо.");
+                ui.weak(tr("Разрешение для приложений этой учётной записи. Камера остаётся подключённой. Windows Hello и некоторые программы могут работать независимо."));
                 if let Some(allowed) = self.switches.live.camera {
                     if ui
                         .button(if allowed {
-                            "Запретить приложениям доступ к камере"
+                            tr("Запретить приложениям доступ к камере")
                         } else {
-                            "Разрешить приложениям доступ к камере"
+                            tr("Разрешить приложениям доступ к камере")
                         })
                         .clicked()
                     {
@@ -218,21 +228,21 @@ impl Dock {
                         return;
                     }
                 } else {
-                    ui.label("Проверьте разрешение в параметрах Windows.");
+                    ui.label(tr("Проверьте разрешение в параметрах Windows."));
                 }
                 false
             }
             MIC | DESKTOP | AWAKE | DISPLAY => {
                 let label = match self.radio_tab {
-                    MIC if self.m.mic_muted == Some(true) => "Включить микрофон",
-                    MIC => "Отключить микрофон",
+                    MIC if self.m.mic_muted == Some(true) => tr("Включить микрофон"),
+                    MIC => tr("Отключить микрофон"),
                     DESKTOP if self.switches.live.icons == Some(false) => {
-                        "Показать значки рабочего стола"
+                        tr("Показать значки рабочего стола")
                     }
-                    DESKTOP => "Скрыть значки рабочего стола",
-                    AWAKE if self.switches.awake => "Вернуть обычный режим сна",
-                    AWAKE => "Оставить компьютер и экран включёнными",
-                    _ => "Выбрать режим экрана…",
+                    DESKTOP => tr("Скрыть значки рабочего стола"),
+                    AWAKE if self.switches.awake => tr("Вернуть обычный режим сна"),
+                    AWAKE => tr("Оставить компьютер и экран включёнными"),
+                    _ => tr("Выбрать режим экрана…"),
                 };
                 if ui
                     .add_enabled(
@@ -245,26 +255,30 @@ impl Dock {
                     return;
                 }
                 if self.radio_tab == AWAKE {
-                    ui.weak("Режим работает, пока кнопка есть на панели и VelaDock запущен. Ручное выключение и блокировка остаются доступны.");
+                    ui.weak(tr("Режим работает, пока кнопка есть на панели и VelaDock запущен. Ручное выключение и блокировка остаются доступны."));
                 }
                 false
             }
             FLIGHT | QUIET | SAVER => {
                 if self.radio_tab == SAVER {
                     ui.weak(if self.saver {
-                        "Экономия активна"
+                        tr("Экономия активна")
                     } else {
-                        "Обычный режим"
+                        tr("Обычный режим")
                     });
                 }
                 if ui
-                    .button(format!("Переключить • {}", LABELS[self.radio_tab]))
+                    .button(veladock::local_format!(
+                        "Переключить • {}",
+                        "Toggle • {}",
+                        tr(LABELS[self.radio_tab])
+                    ))
                     .clicked()
                 {
                     self.switch_action(self.radio_tab, false);
                     return;
                 }
-                ui.weak("Если кнопка недоступна, откроется страница Windows.");
+                ui.weak(tr("Если кнопка недоступна, откроется страница Windows."));
                 false
             }
             _ => true,
@@ -291,26 +305,26 @@ impl Dock {
                         u.strong(format!("{n}%"));
                     }
                     u.weak(if *on {
-                        "Подключено"
+                        tr("Подключено")
                     } else {
-                        "Сопряжено"
+                        tr("Сопряжено")
                     });
                 });
             }
             if let Some(mut on) = self.radios.hotspot
-                && ui.switch(&mut on, "Мобильная точка доступа").changed()
+                && ui.switch(&mut on, tr("Мобильная точка доступа")).changed()
             {
                 action = Some(Action::Hotspot(on));
             }
             if self.radio_tab == 0 && !self.radios.profiles.is_empty() {
-                ui.label("Сохранённые сети поблизости");
+                ui.label(tr("Сохранённые сети поблизости"));
                 for profile in &self.radios.profiles {
                     ui.horizontal(|u| {
                         u.label(format!("{}   {} %", profile.name, profile.quality));
                         if u.button(if profile.connected {
-                            "Отключиться"
+                            tr("Отключиться")
                         } else {
-                            "Подключиться"
+                            tr("Подключиться")
                         })
                         .clicked()
                         {
@@ -320,33 +334,33 @@ impl Dock {
                 }
             }
             if self.radios.controls.is_empty() && self.radios.hotspot.is_none() {
-                ui.weak("Windows не предоставила доступный адаптер.");
+                ui.weak(tr("Windows не предоставила доступный адаптер."));
             }
             if self.radio_tab == WIFI {
                 ui.weak(if self.switches.live.internet {
-                    "Есть доступ в интернет"
+                    tr("Есть доступ в интернет")
                 } else {
-                    "Доступ в интернет по Wi-Fi не подтверждён"
+                    tr("Доступ в интернет по Wi-Fi не подтверждён")
                 });
-                if ui.button("Управление известными сетями…").clicked()
+                if ui.button(tr("Управление известными сетями…")).clicked()
                 {
                     shell::open("ms-settings:network-wifisettings");
                 }
-                if ui.button("Все доступные сети…").clicked() {
+                if ui.button(tr("Все доступные сети…")).clicked() {
                     shell::open("ms-availablenetworks:");
                 }
             }
         }
         ui.horizontal(|u| {
-            if u.button("Обновить").clicked() {
+            if u.button(tr("Обновить")).clicked() {
                 self.switches.next = 0;
                 action = Some(Action::Read);
             }
-            if u.button("Открыть настройки Windows").clicked() {
+            if u.button(tr("Открыть настройки Windows")).clicked() {
                 shell::open(radio::SETTINGS[self.radio_tab]);
             }
         });
-        ui.collapsing("Кнопки на панели", |u| {
+        ui.collapsing(tr("Кнопки на панели"), |u| {
             self.switch_settings(u)
         });
         if let Some(a) = action {

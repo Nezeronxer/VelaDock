@@ -53,9 +53,9 @@ pub(super) fn browse(
 ) {
     if ui
         .button(if folder {
-            "Папка…"
+            tr("Папка…")
         } else {
-            "Файл…"
+            tr("Файл…")
         })
         .clicked()
     {
@@ -64,7 +64,7 @@ pub(super) fn browse(
                 *field = path;
                 error.clear();
             }
-            Ok(Some(_)) => *error = "Выберите путь на локальном диске".into(),
+            Ok(Some(_)) => *error = tr("Выберите путь на локальном диске").into(),
             Ok(None) => {}
             Err(e) => *error = e.to_string(),
         }
@@ -240,7 +240,8 @@ impl Dock {
                     u.horizontal(|u| {
                         u.label(short(&title, ((width - 45.) / 8.) as usize));
                         u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                            if u.button("×").on_hover_text("Закрыть окно").clicked() {
+                            if u.button("×").on_hover_text(tr("Закрыть окно")).clicked()
+                            {
                                 shell::close_window(h);
                                 self.page.clear();
                                 self.hover = None;
@@ -287,28 +288,31 @@ impl Dock {
     pub(super) fn bin_panel(&mut self, u: &mut Ui) {
         let empty = self.bin.is_some_and(|(n, _)| n == 0);
         let title = if empty {
-            "Уже пусто"
+            tr("Уже пусто")
         } else {
-            "Очистить корзину?"
+            tr("Очистить корзину?")
         };
         badge_title(u, '\u{e74d}', RED, title, "");
         u.add_space(7.);
         match self.bin {
             Some((0, _)) => {
-                u.weak("Корзина Windows уже пуста.");
+                u.weak(tr("Корзина Windows уже пуста."));
             }
             Some((n, bytes)) => {
-                u.strong(format!(
+                u.strong(veladock::local_format!(
                     "Объектов — {n}  ·  {}",
+                    "Items — {n}  ·  {}",
                     disk::size(bytes.max(0) as u64)
                 ));
-                u.label("После очистки восстановить файлы из корзины будет нельзя.");
+                u.label(tr(
+                    "После очистки восстановить файлы из корзины будет нельзя.",
+                ));
             }
             None => {
-                u.weak("Не удалось прочитать содержимое корзины.");
+                u.weak(tr("Не удалось прочитать содержимое корзины."));
             }
         }
-        if u.link("Открыть корзину").clicked() {
+        if u.link(tr("Открыть корзину")).clicked() {
             shell::open("shell:RecycleBinFolder");
             self.dismiss();
             return;
@@ -319,7 +323,7 @@ impl Dock {
         u.add_space((u.available_height() - 78.).max(0.));
         let width = u.available_width();
         let clear = Button::new(
-            RichText::new("Очистить корзину…")
+            RichText::new(tr("Очистить корзину…"))
                 .strong()
                 .color(Color32::WHITE),
         )
@@ -341,7 +345,7 @@ impl Dock {
         }
         if u.add_sized(
             [width, 35.],
-            Button::new(RichText::new("Отмена").strong()).corner_radius(10),
+            Button::new(RichText::new(tr("Отмена")).strong()).corner_radius(10),
         )
         .clicked()
         {
@@ -354,14 +358,14 @@ impl Dock {
                 u,
                 '\u{e81c}',
                 rgb(96, 88, 222),
-                "Недавние приложения",
-                &format!("Сегодня  ·  {}", self.cfg.recent.len()),
+                tr("Недавние приложения"),
+                &veladock::local_format!("Сегодня  ·  {}", "Today  ·  {}", self.cfg.recent.len()),
             );
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if tiles::close(u) {
                     self.dismiss();
                 }
-                if u.link("Очистить").clicked() {
+                if u.link(tr("Очистить")).clicked() {
                     self.cfg.recent.clear();
                     self.save();
                 }
@@ -373,7 +377,7 @@ impl Dock {
         if self.cfg.recent.is_empty() {
             u.add_space(28.);
             u.vertical_centered(|u| {
-                u.weak("Здесь появятся открытые сегодня приложения.");
+                u.weak(tr("Здесь появятся открытые сегодня приложения."));
             });
             return;
         }
@@ -402,7 +406,7 @@ impl Dock {
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Убрать из списка");
+                    .on_hover_text(tr("Убрать из списка"));
                 let over = open.hovered() || del.hovered() || open.has_focus() || del.has_focus();
                 let k = effects::tween(
                     u,
@@ -438,9 +442,9 @@ impl Dock {
                 );
                 let age = now.saturating_sub(*when).max(0) / 60;
                 let age = match age {
-                    0 => "Только что".into(),
-                    1..60 => format!("{age} мин назад"),
-                    _ => format!("{} ч назад", age / 60),
+                    0 => tr("Только что").into(),
+                    1..60 => veladock::local_format!("{age} мин назад", "{age} min ago"),
+                    _ => veladock::local_format!("{} ч назад", "{} h ago", age / 60),
                 };
                 tiles::line(
                     u.painter(),
@@ -463,7 +467,10 @@ impl Dock {
                     WidgetInfo::labeled(
                         WidgetType::Button,
                         true,
-                        format!("Убрать {name} из списка"),
+                        veladock::local_format!(
+                            "Убрать {name} из списка",
+                            "Remove {name} from list"
+                        ),
                     )
                 });
                 if del.clicked() {
@@ -489,7 +496,7 @@ impl Dock {
                 || !Path::new(&path).is_file()
                 || !shell::open(&path)
             {
-                self.err = "Не удалось открыть приложение".into();
+                self.err = tr("Не удалось открыть приложение").into();
                 return;
             }
             self.dismiss();
@@ -499,9 +506,10 @@ impl Dock {
         match id {
             "Apps" => {
                 ui.horizontal(|u| {
-                    for (caption, folder) in
-                        [("Закрепить файл…", false), ("Закрепить папку…", true)]
-                    {
+                    for (caption, folder) in [
+                        (tr("Закрепить файл…"), false),
+                        (tr("Закрепить папку…"), true),
+                    ] {
                         if u.button(caption).clicked() {
                             match shell::choose(self.hwnd, folder) {
                                 Ok(Some(path)) if shell::local_path(&path) => {
@@ -510,7 +518,7 @@ impl Dock {
                                     self.save();
                                 }
                                 Ok(Some(_)) => {
-                                    self.err = "Выберите локальный файл или папку".into()
+                                    self.err = tr("Выберите локальный файл или папку").into()
                                 }
                                 Ok(None) => {}
                                 Err(e) => self.err = e.to_string(),
@@ -518,9 +526,9 @@ impl Dock {
                         }
                     }
                 });
-                ui.label("Перетащите ярлык или файл на панель для закрепления.");
+                ui.label(tr("Перетащите ярлык или файл на панель для закрепления."));
                 if !self.cfg.hidden_pins.is_empty()
-                    && ui.button("Показать скрытые ярлыки Windows").clicked()
+                    && ui.button(tr("Показать скрытые ярлыки Windows")).clicked()
                 {
                     self.cfg.hidden_pins.clear();
                     self.regroup();
@@ -531,7 +539,7 @@ impl Dock {
                         if u.button(stem(path)).clicked() {
                             shell::open(path);
                         }
-                        if u.button("Открепить").clicked() {
+                        if u.button(tr("Открепить")).clicked() {
                             remove = Some(i)
                         }
                     });
@@ -547,7 +555,7 @@ impl Dock {
                             shell::activate(app.handle, self.last);
                         }
                         if !app.path.is_empty()
-                            && u.button("Закрепить").clicked()
+                            && u.button(tr("Закрепить")).clicked()
                             && !self.cfg.pins.contains(&app.path)
                         {
                             self.cfg.pins.push(app.path.clone())
@@ -566,9 +574,9 @@ impl Dock {
             &mut self.query
         };
         let edit = TextEdit::singleline(input).hint_text(if command {
-            "Команда"
+            tr("Команда")
         } else {
-            "Поиск или папка"
+            tr("Поиск или папка")
         });
         let (response, clicked) = if let Some(rect) = rect {
             (
@@ -580,7 +588,7 @@ impl Dock {
                 false,
             )
         } else {
-            (ui.add(edit), ui.button("Открыть").clicked())
+            (ui.add(edit), ui.button(tr("Открыть")).clicked())
         };
         if clicked || response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             let q = input.trim();
@@ -598,7 +606,7 @@ impl Dock {
                         input.clear();
                         self.dismiss();
                     }
-                    Ok(_) => self.alert("Не удалось открыть поиск"),
+                    Ok(_) => self.alert(tr("Не удалось открыть поиск")),
                     Err(msg) => self.alert(msg),
                 }
                 return;
@@ -621,7 +629,7 @@ impl Dock {
                 if rect.is_some() {
                     self.go(if command { "Commands" } else { "Search" });
                 }
-                self.err = "Не удалось открыть. Проверьте команду или путь.".into();
+                self.err = tr("Не удалось открыть. Проверьте команду или путь.").into();
             }
         }
     }
@@ -631,8 +639,10 @@ impl Dock {
         if !command {
             return;
         }
-        ui.add(TextEdit::singleline(&mut self.edit).hint_text("Фильтр приложений"));
-        ui.small("Введите команду выше и выберите приложение для привязки.");
+        ui.add(TextEdit::singleline(&mut self.edit).hint_text(tr("Фильтр приложений")));
+        ui.small(tr(
+            "Введите команду выше и выберите приложение для привязки.",
+        ));
         let needle = self.edit.to_lowercase();
         ScrollArea::vertical()
             .id_salt("programs")

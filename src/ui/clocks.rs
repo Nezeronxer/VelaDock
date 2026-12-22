@@ -1,7 +1,9 @@
 use super::*;
 use veladock::{SEGMENTS, clock_digits};
 
-pub(super) const WEEK: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+pub(super) fn week() -> [&'static str; 7] {
+    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(tr)
+}
 const FULL: [&str; 7] = [
     "Понедельник",
     "Вторник",
@@ -152,7 +154,7 @@ impl Dock {
         let sub = fg.gamma_multiply(0.7);
         let x = r.left() + 9. * s;
         let weekday = now.weekday().num_days_from_monday() as usize;
-        let date = format!("{} {}", now.day(), MONTHS[now.month0() as usize]);
+        let date = format!("{} {}", now.day(), tr(MONTHS[now.month0() as usize]));
         let ampm = if !self.cfg.use12 {
             ""
         } else if now.hour() < 12 {
@@ -202,7 +204,11 @@ impl Dock {
                 p.text(
                     pos2(x, c.y + 14. * s),
                     Align2::LEFT_CENTER,
-                    format!("{}  {date}", WEEK[weekday]),
+                    if veladock::i18n::english() {
+                        now.format("%a %-d %b").to_string()
+                    } else {
+                        format!("{}  {date}", week()[weekday])
+                    },
                     FontId::proportional(11. * s),
                     sub,
                 );
@@ -211,23 +217,23 @@ impl Dock {
                 p.text(
                     pos2(x, c.y - 11. * s),
                     Align2::LEFT_CENTER,
-                    FULL[weekday],
+                    tr(FULL[weekday]),
                     strong(12. * s),
                     sub,
                 );
-                p.text(
-                    pos2(x, c.y + 7. * s),
-                    Align2::LEFT_CENTER,
-                    date,
-                    strong(20. * s),
-                    fg,
-                );
+                let mut font = strong(20. * s);
+                let width = p.layout_no_wrap(date.clone(), font.clone(), fg).size().x;
+                let available = (r.width() - 18. * s).max(1.);
+                if width > available {
+                    font.size *= available / width;
+                }
+                p.text(pos2(x, c.y + 7. * s), Align2::LEFT_CENTER, date, font, fg);
             }
             "Day Number" => {
                 p.text(
                     c - vec2(0., 13. * s),
                     Align2::CENTER_CENTER,
-                    WEEK[weekday].to_uppercase(),
+                    week()[weekday].to_uppercase(),
                     strong(11. * s),
                     RED,
                 );
@@ -265,7 +271,7 @@ impl Dock {
                 );
             }
             "Segment Clock" => {
-                let header = format!("{}   {date}    {ampm}", WEEK[weekday].to_uppercase());
+                let header = format!("{}   {date}    {ampm}", week()[weekday].to_uppercase());
                 p.text(
                     pos2(x, r.top() + 8. * s),
                     Align2::LEFT_CENTER,
@@ -360,7 +366,7 @@ impl Dock {
                     let minutes =
                         ((t - now.naive_local()).num_seconds() as f32 / 60.).round() as i32;
                     let offset = if minutes % 60 == 0 {
-                        format!("{:+} ч", minutes / 60)
+                        veladock::local_format!("{:+} ч", "{:+} h", minutes / 60)
                     } else {
                         format!(
                             "{}{}:{:02}",
@@ -398,7 +404,7 @@ impl Dock {
                 p.text(
                     pos2(x, c.y + 9. * s),
                     Align2::LEFT_CENTER,
-                    format!("{:+.1} ч", shift as f32 / 60.),
+                    veladock::local_format!("{:+.1} ч", "{:+.1} h", shift as f32 / 60.),
                     FontId::proportional(11. * s),
                     sub,
                 );
@@ -461,7 +467,7 @@ impl Dock {
                     strong(10. * s),
                     fg,
                 );
-                for (i, label) in WEEK.into_iter().enumerate() {
+                for (i, label) in week().into_iter().enumerate() {
                     let d = now.date_naive() + chrono::Duration::days(i as i64 - weekday as i64);
                     let pt = pos2(r.left() + 5. * s + w * (i as f32 + 0.5), c.y + 6. * s);
                     if i == weekday {
@@ -486,7 +492,7 @@ impl Dock {
                 p.text(
                     pos2(x, c.y - 10. * s),
                     Align2::LEFT_CENTER,
-                    WEEK[weekday].to_uppercase(),
+                    week()[weekday].to_uppercase(),
                     strong(11. * s),
                     RED,
                 );

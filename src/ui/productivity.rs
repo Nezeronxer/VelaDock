@@ -114,13 +114,13 @@ impl Dock {
         }
     }
     fn activity(&mut self, ui: &mut Ui, id: &str) {
-        ui.switch(&mut self.cfg.track, "Учитывать активное время");
+        ui.switch(&mut self.cfg.track, tr("Учитывать активное время"));
         ui.horizontal_wrapped(|u| {
             u.add_enabled_ui(self.cfg.track, |u| {
                 let mut collect = self.cfg.track_sites;
-                if u.switch(&mut collect, "Сайты в Edge и Firefox").changed()
+                if u.switch(&mut collect, tr("Сайты в Edge и Firefox")).changed()
                     && (!collect || shell::confirm(self.hwnd,
-                        "Учитывать время по сайтам?\n\nVelaDock получает адрес открытой страницы активного окна Edge или Firefox. В локальном файле до 365 дней активности хранятся только домены и время. Приватные окна могут распознаваться не во всех версиях браузера."))
+                        tr("Учитывать время по сайтам?\n\nVelaDock получает адрес открытой страницы активного окна Edge или Firefox. В локальном файле до 365 дней активности хранятся только домены и время. Приватные окна могут распознаваться не во всех версиях браузера.")))
                 {
                     self.cfg.track_sites = collect;
                     self.sites = None;
@@ -128,8 +128,8 @@ impl Dock {
                 }
             });
             if self.cfg.days.values().any(|d| !d.sites.is_empty())
-                && u.small_button("Стереть сайты").clicked()
-                && shell::confirm(self.hwnd, "Удалить статистику сайтов за все дни и отключить сбор?")
+                && u.small_button(tr("Стереть сайты")).clicked()
+                && shell::confirm(self.hwnd, tr("Удалить статистику сайтов за все дни и отключить сбор?"))
             {
                 self.cfg.clear_sites();
                 self.sites = None;
@@ -139,8 +139,8 @@ impl Dock {
         let today = Local::now().date_naive();
         let week = chrono::Duration::weeks(1);
         ui.horizontal(|u| {
-            u.selectable_value(&mut self.weekly, false, "День");
-            u.selectable_value(&mut self.weekly, true, "Неделя");
+            u.selectable_value(&mut self.weekly, false, tr("День"));
+            u.selectable_value(&mut self.weekly, true, tr("Неделя"));
             if u.add_enabled(
                 self.selected > today - chrono::Duration::days(364),
                 Button::new("‹"),
@@ -149,7 +149,7 @@ impl Dock {
             {
                 self.selected = (self.selected - week).max(today - chrono::Duration::days(364));
             }
-            if u.button("Сегодня").clicked() {
+            if u.button(tr("Сегодня")).clicked() {
                 self.selected = today;
             }
             if u.add_enabled(self.selected < today, Button::new("›"))
@@ -180,10 +180,10 @@ impl Dock {
             self.timeline(ui, r, self.selected);
             ui.horizontal_wrapped(|u| {
                 for (color, label) in COLORS.into_iter().zip(veladock::CATEGORIES) {
-                    u.colored_label(color, label);
+                    u.colored_label(color, tr(label));
                 }
             });
-            ui.small("Метки сверху — встречи, восход и закат при включённой погоде. Снизу — завершённые раунды.");
+            ui.small(tr("Метки сверху — встречи, восход и закат при включённой погоде. Снизу — завершённые раунды."));
         }
         let (numbers, apps, rounds): (Vec<_>, _, _) = if self.weekly {
             let (days, apps, n) = self.cfg.week(self.selected);
@@ -198,11 +198,15 @@ impl Dock {
                 u64::from(d.rounds),
             )
         } else {
-            ui.weak("За этот день данных нет.");
+            ui.weak(tr("За этот день данных нет."));
             return;
         };
         let total = numbers.iter().sum::<u64>();
-        ui.strong(format!("{}   •   Фокус × {rounds}", duration(total)));
+        ui.strong(veladock::local_format!(
+            "{}   •   Фокус × {rounds}",
+            "{}   •   Focus × {rounds}",
+            duration(total)
+        ));
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
         bars(ui, rect, &numbers, BLUE);
@@ -223,7 +227,7 @@ impl Dock {
             if self.weekly { monday } else { self.selected },
             self.weekly,
         );
-        for (label, items) in [("Сайты", sites), ("Приложения", apps)] {
+        for (label, items) in [(tr("Сайты"), sites), (tr("Приложения"), apps)] {
             if items.is_empty() {
                 continue;
             }
@@ -271,15 +275,15 @@ impl Dock {
                 });
                 ui.horizontal(|u| {
                     if u.button(if running {
-                        "II   Пауза"
+                        tr("II   Пауза")
                     } else {
-                        "▶   Старт"
+                        tr("▶   Старт")
                     })
                     .clicked()
                     {
                         self.toggle(id)
                     }
-                    if u.button("Сбросить").clicked() {
+                    if u.button(tr("Сбросить")).clicked() {
                         match id {
                             "Timer" => self.timer.reset(),
                             "Pomodoro" => {
@@ -289,11 +293,12 @@ impl Dock {
                             _ => self.watch.reset(),
                         }
                     }
-                    if id == "Stopwatch" && u.add_enabled(running, Button::new("Круг")).clicked()
+                    if id == "Stopwatch"
+                        && u.add_enabled(running, Button::new(tr("Круг"))).clicked()
                     {
                         self.clock_action(id)
                     }
-                    if id == "Pomodoro" && u.button("Пропустить").clicked() {
+                    if id == "Pomodoro" && u.button(tr("Пропустить")).clicked() {
                         self.advance()
                     }
                 });
@@ -304,7 +309,8 @@ impl Dock {
                         for (idx, n) in [1, 3, 5, 10, 15, 20, 30, 45, 60].into_iter().enumerate() {
                             if u.add_sized(
                                 [w, 32.],
-                                Button::new(format!("{n} мин")).selected(self.cfg.timer == n * 60),
+                                Button::new(veladock::local_format!("{n} мин", "{n} min"))
+                                    .selected(self.cfg.timer == n * 60),
                             )
                             .clicked()
                             {
@@ -321,34 +327,36 @@ impl Dock {
                     ui.label(format!(
                         "{}  {}/4",
                         if self.cycle.resting() {
-                            "Перерыв"
+                            tr("Перерыв")
                         } else {
-                            "Фокус"
+                            tr("Фокус")
                         },
                         self.cycle.index()
                     ));
-                    ui.add(Slider::new(&mut self.cfg.focus, 1..=180).text("Фокус, мин"));
-                    ui.add(Slider::new(&mut self.cfg.rest, 1..=60).text("Отдых, мин"));
+                    ui.add(Slider::new(&mut self.cfg.focus, 1..=180).text(tr("Фокус, мин")));
+                    ui.add(Slider::new(&mut self.cfg.rest, 1..=60).text(tr("Отдых, мин")));
                     ui.add(
-                        Slider::new(&mut self.cfg.long_rest, 1..=90).text("После 4 раундов, мин"),
+                        Slider::new(&mut self.cfg.long_rest, 1..=90)
+                            .text(tr("После 4 раундов, мин")),
                     );
                     ui.separator();
-                    ui.label("Открывать музыку в начале фокуса");
+                    ui.label(tr("Открывать музыку в начале фокуса"));
                     ui.add(
                         TextEdit::singleline(&mut self.cfg.focus_music)
-                            .hint_text("Ссылка YouTube или Spotify")
+                            .hint_text(tr("Ссылка YouTube или Spotify"))
                             .desired_width(f32::INFINITY),
                     );
                     if !self.cfg.focus_music.trim().is_empty()
                         && veladock::timer::music_url(&self.cfg.focus_music).is_none()
                     {
-                        ui.colored_label(RED, "Укажите HTTPS-ссылку на YouTube или Spotify.");
+                        ui.colored_label(RED, tr("Укажите HTTPS-ссылку на YouTube или Spotify."));
                     }
                 } else {
                     for (i, lap) in self.watch.laps.iter().enumerate().rev() {
                         let start = if i == 0 { 0 } else { self.watch.laps[i - 1] };
-                        ui.label(format!(
+                        ui.label(veladock::local_format!(
                             "Круг {}     {}     всего {}",
+                            "Lap {}     {}     total {}",
                             i + 1,
                             stopwatch(*lap - start),
                             stopwatch(*lap)
@@ -361,9 +369,10 @@ impl Dock {
                     TextEdit::multiline(&mut self.cfg.notes)
                         .desired_width(f32::INFINITY)
                         .desired_rows(3)
-                        .hint_text("Новая заметка"),
+                        .hint_text(tr("Новая заметка")),
                 );
-                if ui.button("Сохранить").clicked() && !self.cfg.notes.trim().is_empty() {
+                if ui.button(tr("Сохранить")).clicked() && !self.cfg.notes.trim().is_empty()
+                {
                     self.cfg
                         .notebook
                         .insert(0, std::mem::take(&mut self.cfg.notes));
@@ -385,8 +394,9 @@ impl Dock {
             "Todos" => {
                 let now = Local::now().naive_local();
                 let (streak, week) = self.cfg.streak(now.date());
-                ui.strong(format!(
+                ui.strong(veladock::local_format!(
                     "За неделю    {}    •    Дней подряд    {streak}",
+                    "This week    {}    •    Streak in days    {streak}",
                     week.iter().sum::<u64>()
                 ));
                 let (area, _) =
@@ -397,9 +407,17 @@ impl Dock {
                     &week,
                     GREEN,
                 );
-                for (i, label) in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
-                    .iter()
-                    .enumerate()
+                for (i, label) in [
+                    tr("Пн"),
+                    tr("Вт"),
+                    tr("Ср"),
+                    tr("Чт"),
+                    tr("Пт"),
+                    tr("Сб"),
+                    tr("Вс"),
+                ]
+                .iter()
+                .enumerate()
                 {
                     let x = area.left() + area.width() * (i as f32 + 0.5) / 7.;
                     let color = ui.visuals().text_color();
@@ -414,12 +432,17 @@ impl Dock {
                 }
                 let done = self.cfg.todos.iter().filter(|t| t.done).count();
                 ui.add(
-                    ProgressBar::new(done as f32 / self.cfg.todos.len().max(1) as f32)
-                        .text(format!("{done} из {}", self.cfg.todos.len())),
+                    ProgressBar::new(done as f32 / self.cfg.todos.len().max(1) as f32).text(
+                        veladock::local_format!(
+                            "{done} из {}",
+                            "{done} of {}",
+                            self.cfg.todos.len()
+                        ),
+                    ),
                 );
                 ui.horizontal(|u| {
                     let response =
-                        u.add(TextEdit::singleline(&mut self.edit).hint_text("Новая задача"));
+                        u.add(TextEdit::singleline(&mut self.edit).hint_text(tr("Новая задача")));
                     if (u.button("+").clicked()
                         || response.lost_focus() && u.input(|i| i.key_pressed(Key::Enter)))
                         && !self.edit.trim().is_empty()
@@ -444,20 +467,20 @@ impl Dock {
                             let label = task
                                 .due
                                 .map(|t| t.format("%d.%m %H:%M").to_string())
-                                .unwrap_or("Напомнить".into());
+                                .unwrap_or(tr("Напомнить").into());
                             u.menu_button(label, |u| {
                                 for (caption, n) in [
-                                    ("Через 5 минут", 5),
-                                    ("Через 15 минут", 15),
-                                    ("Через час", 60),
-                                    ("Через сутки", 1440),
+                                    (tr("Через 5 минут"), 5),
+                                    (tr("Через 15 минут"), 15),
+                                    (tr("Через час"), 60),
+                                    (tr("Через сутки"), 1440),
                                 ] {
                                     if u.button(caption).clicked() {
                                         task.due = Some(now + chrono::Duration::minutes(n));
                                         u.close();
                                     }
                                 }
-                                if u.button("Отменить").clicked() {
+                                if u.button(tr("Отменить")).clicked() {
                                     task.due = None;
                                     u.close();
                                 }
@@ -474,7 +497,7 @@ impl Dock {
                 if let Some(i) = remove {
                     self.cfg.todos.remove(i);
                 }
-                if done > 0 && ui.button("Убрать выполненные").clicked() {
+                if done > 0 && ui.button(tr("Убрать выполненные")).clicked() {
                     self.cfg.todos.retain(|t| !t.done)
                 }
             }

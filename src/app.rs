@@ -456,6 +456,7 @@ impl View {
 impl Frame {
     fn new(el: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
         let cfg = Settings::load(&shell::home().join("settings.json"))?;
+        veladock::i18n::set_english(cfg.english);
         let graphics = Graphics::new()?;
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);

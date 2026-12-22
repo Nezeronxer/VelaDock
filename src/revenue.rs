@@ -1,4 +1,5 @@
 use crate::feeds::Card;
+use crate::i18n::tr;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -84,7 +85,7 @@ struct Balance {
 
 impl Spending {
     pub fn observe(&mut self, doc: &Value, day: NaiveDate) -> Result<Card, String> {
-        let invalid = "Некорректный баланс DeepSeek";
+        let invalid = tr("Некорректный баланс DeepSeek");
         let balances = doc["balance_infos"].as_array().ok_or(invalid)?;
         if !(1..=2).contains(&balances.len()) {
             return Err(invalid.into());
@@ -149,15 +150,23 @@ impl Spending {
                 card.value = format!("{} {cur}", display(n));
                 first = cur;
             }
-            card.rows.push(format!("Баланс    {}", display(n)));
-            card.rows
-                .push(format!("Сегодня    {}", estimate(b.days[6])));
-            card.rows.push(format!(
+            card.rows.push(crate::local_format!(
+                "Баланс    {}",
+                "Balance    {}",
+                display(n)
+            ));
+            card.rows.push(crate::local_format!(
+                "Сегодня    {}",
+                "Today    {}",
+                estimate(b.days[6])
+            ));
+            card.rows.push(crate::local_format!(
                 "7 дней    {}",
+                "7 days    {}",
                 estimate(b.days.iter().any(Option::is_some).then_some(week))
             ));
         }
-        card.rows.push("≈ Снижение баланса между замерами в пределах дня. Пополнения, перерывы и сгорание бонусов влияют на оценку.".into());
+        card.rows.push(tr("≈ Снижение баланса между замерами в пределах дня. Пополнения, перерывы и сгорание бонусов влияют на оценку.").into());
         Ok(card)
     }
 }
@@ -188,10 +197,10 @@ pub struct Sales {
 fn sum(days: &[i64]) -> Result<i64, String> {
     days.iter()
         .try_fold(0i64, |a, b| a.checked_add(*b))
-        .ok_or_else(|| "Сумма за пределами диапазона".into())
+        .ok_or_else(|| tr("Сумма за пределами диапазона").into())
 }
 pub fn parse(provider: &str, doc: &Value, today: NaiveDate) -> Result<Sales, String> {
-    let service = store(provider).ok_or("Нет обработчика")?;
+    let service = store(provider).ok_or(tr("Нет обработчика"))?;
     let (list_key, time_key, cur_key) = match service {
         "Stripe" => ("data", "created", "currency"),
         "Polar" => ("items", "created_at", "currency"),
@@ -200,9 +209,9 @@ pub fn parse(provider: &str, doc: &Value, today: NaiveDate) -> Result<Sales, Str
         "Shopify" => ("orders", "created_at", "currency"),
         "Lemon Squeezy" => ("data", "created_at", "currency"),
         "Gumroad" => ("sales", "created_at", "currency"),
-        _ => return Err("Нет обработчика".into()),
+        _ => return Err(tr("Нет обработчика").into()),
     };
-    let invalid = "Неполные данные";
+    let invalid = tr("Неполные данные");
     let list = doc[list_key].as_array().ok_or(invalid)?;
     let mut totals = BTreeMap::<String, [i64; 30]>::new();
     for row in list {
@@ -279,7 +288,7 @@ pub fn parse(provider: &str, doc: &Value, today: NaiveDate) -> Result<Sales, Str
         }
         .ok_or(invalid)?;
         let a = &mut totals.entry(cur).or_insert([0; 30])[29 - age as usize];
-        *a = a.checked_add(n).ok_or("Сумма за пределами диапазона")?;
+        *a = a.checked_add(n).ok_or(tr("Сумма за пределами диапазона"))?;
     }
     let more = match service {
         "Stripe" => doc["has_more"].as_bool().unwrap_or(list.len() == 100),
@@ -293,7 +302,7 @@ pub fn parse(provider: &str, doc: &Value, today: NaiveDate) -> Result<Sales, Str
     };
     let mut notes = vec![];
     if service == "Dodo Payments" {
-        notes.push("Dodo • платежи до возвратов и комиссий.".into());
+        notes.push(tr("Dodo • платежи до возвратов и комиссий.").into());
     }
 
     Ok(Sales {
@@ -318,7 +327,7 @@ pub fn pages(
     let mut cursor = String::new();
     for page in 1..=10 {
         let mut doc = read(page, &cursor)?;
-        let rows = doc[key].as_array_mut().ok_or("Неполные данные")?;
+        let rows = doc[key].as_array_mut().ok_or(tr("Неполные данные"))?;
         let count = rows.len();
         let id = |item: &Value| {
             item["id"]
@@ -369,7 +378,9 @@ impl Sales {
                 .iter_mut()
                 .zip(days)
             {
-                *total = total.checked_add(n).ok_or("Сумма за пределами диапазона")?;
+                *total = total
+                    .checked_add(n)
+                    .ok_or(tr("Сумма за пределами диапазона"))?;
             }
         }
         Ok(())
@@ -379,23 +390,29 @@ impl Sales {
         let week = id.ends_with(" Chart")
             && matches!(service, "Shopify" | "Lemon Squeezy" | "Gumroad" | "Paddle");
         let label = if self.incomplete {
-            "часть данных"
+            tr("часть данных")
         } else if week {
-            "7 дн."
+            tr("7 дн.")
         } else {
-            "30 дн."
+            tr("30 дн.")
         };
-        let mut card = Card::new(&format!("{service} • {label}"), "Нет продаж");
+        let mut card = Card::new(&format!("{service} • {label}"), tr("Нет продаж"));
         let preferred = currency.trim().to_ascii_uppercase();
         let mut totals: Vec<_> = self.days.iter().collect();
         totals.sort_by_key(|(cur, _)| **cur != preferred);
         for (i, (cur, days)) in totals.into_iter().enumerate() {
             let value = money(sum(&days[if week { 23 } else { 0 }..])?, cur);
             if id == "Polar Overview" {
-                card.rows
-                    .push(format!("Сегодня    {}", money(days[29], cur)));
-                card.rows
-                    .push(format!("7 дн.    {}", money(sum(&days[23..])?, cur)));
+                card.rows.push(crate::local_format!(
+                    "Сегодня    {}",
+                    "Today    {}",
+                    money(days[29], cur)
+                ));
+                card.rows.push(crate::local_format!(
+                    "7 дн.    {}",
+                    "7 d    {}",
+                    money(sum(&days[23..])?, cur)
+                ));
             }
             card.rows.push(format!("{label}    {value}"));
             if i == 0 {
@@ -412,20 +429,23 @@ impl Sales {
                 let total = sum(days)?;
                 let pct = 100. * total as f64 / target as f64;
                 let pace = (sum(&days[23..])? as f64 / 7.).round() as i64;
-                card.rows.push(format!(
+                card.rows.push(crate::local_format!(
                     "Цель на 30 дней    {}    {pct:.1} %",
+                    "30-day goal    {}    {pct:.1} %",
                     money(target, &preferred)
                 ));
-                card.rows.push(format!(
+                card.rows.push(crate::local_format!(
                     "В среднем за последнюю неделю    {} в день",
+                    "Last week’s average    {} per day",
                     money(pace, &preferred)
                 ));
             } else {
-                card.rows.push("Проверьте сумму цели и код валюты.".into());
+                card.rows
+                    .push(tr("Проверьте сумму цели и код валюты.").into());
             }
         }
         if self.incomplete && id != "Total Revenue" {
-            card.rows.push("Получены не все страницы.".into());
+            card.rows.push(tr("Получены не все страницы.").into());
         }
         card.rows.extend(self.notes);
         Ok(card)
@@ -448,15 +468,16 @@ pub fn total(
                     detail.push(money(sum(days)?, cur));
                 }
                 if detail.is_empty() {
-                    detail.push("Нет продаж".into());
+                    detail.push(tr("Нет продаж").into());
                 }
                 combined
                     .notes
                     .push(format!("{name}    {}", detail.join(" • ")));
                 if sales.incomplete {
-                    combined
-                        .notes
-                        .push(format!("{name} • получены не все страницы."));
+                    combined.notes.push(crate::local_format!(
+                        "{name} • получены не все страницы.",
+                        "{name} • some pages are missing."
+                    ));
                 }
                 combined.merge(sales)?;
                 loaded += 1;
@@ -468,11 +489,11 @@ pub fn total(
         }
     }
     if loaded == 0 && combined.notes.is_empty() {
-        return Err("Выберите магазины".into());
+        return Err(tr("Выберите магазины").into());
     }
     let mut card = combined.card("Total Revenue", &cfg.revenue_goal, &cfg.goal_currency)?;
     if loaded == 0 {
-        card.value = "Нет данных".into();
+        card.value = tr("Нет данных").into();
     }
     Ok(card)
 }

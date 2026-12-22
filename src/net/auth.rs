@@ -1,5 +1,6 @@
 use super::{Result, request};
 use std::{net::TcpListener, sync::mpsc};
+use veladock::i18n::tr;
 use veladock::oauth::{self, Account, OUTLOOK};
 
 const PREFIX: &str = "VelaDock.OAuth.1/";
@@ -13,7 +14,7 @@ fn token(service: &str, account: &Account, grant: &[(&str, &str)]) -> Result<ser
     let mut form = url::form_urlencoded::Serializer::new(String::new());
     form.append_pair("client_id", &account.client_id);
     let (host, path) = if service == OUTLOOK {
-        form.append_pair("scope", oauth::scope(service).ok_or("Сервис OAuth")?);
+        form.append_pair("scope", oauth::scope(service).ok_or(tr("Сервис OAuth"))?);
         ("login.microsoftonline.com", "/common/oauth2/v2.0/token")
     } else {
         if !account.client_secret.is_empty() {
@@ -32,7 +33,7 @@ fn token(service: &str, account: &Account, grant: &[(&str, &str)]) -> Result<ser
     )
 }
 fn serialise(account: &Account) -> Result<String> {
-    let text = serde_json::to_string(account).map_err(|_| "Формат подключения")?;
+    let text = serde_json::to_string(account).map_err(|_| tr("Формат подключения"))?;
     Ok(format!("{PREFIX}{text}"))
 }
 impl Login {
@@ -45,23 +46,23 @@ impl Login {
             || secret.len() > 256
             || secret.chars().any(char::is_control)
         {
-            return Err("Укажите Client ID настольного приложения".into());
+            return Err(tr("Укажите Client ID настольного приложения").into());
         }
-        let listener =
-            TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "Не удалось открыть локальный порт")?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|_| tr("Не удалось открыть локальный порт"))?;
         let host = oauth::redirect_host(
             service,
-            listener.local_addr().map_err(|_| "Нет порта")?.port(),
+            listener.local_addr().map_err(|_| tr("Нет порта"))?.port(),
         );
         let redirect = format!("http://{host}/");
-        let nonce = || oauth::nonce().map_err(|_| "Генератор Windows недоступен");
+        let nonce = || oauth::nonce().map_err(|_| tr("Генератор Windows недоступен"));
         let state = nonce()?;
         let verifier = nonce()?;
-        let challenge = oauth::challenge(&verifier).map_err(|_| "PKCE недоступен")?;
+        let challenge = oauth::challenge(&verifier).map_err(|_| tr("PKCE недоступен"))?;
         let url = oauth::login_url(service, client, &redirect, &challenge, &state)
-            .ok_or("Сервис OAuth")?;
+            .ok_or(tr("Сервис OAuth"))?;
         if !crate::shell::open(url.as_str()) {
-            return Err("Нет браузера по умолчанию".into());
+            return Err(tr("Нет браузера по умолчанию").into());
         }
         let service = if service == oauth::GMAIL_READ {
             "Gmail"
@@ -100,7 +101,7 @@ impl Login {
                 account.refresh_token = doc["refresh_token"]
                     .as_str()
                     .filter(|v| !v.is_empty())
-                    .ok_or("Повторите вход с разрешением автономного доступа")?
+                    .ok_or(tr("Повторите вход с разрешением автономного доступа"))?
                     .to_owned();
                 Ok(account)
             });
@@ -111,7 +112,7 @@ impl Login {
     pub fn finish(&self) -> Option<Result<()>> {
         match self.result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(_) => Some(Err("Вход прерван".into())),
+            Err(_) => Some(Err(tr("Вход прерван").into())),
             Ok(result) => Some(result.and_then(|a| {
                 super::save_key(&self.service, &serialise(&a)?).map_err(|e| e.to_string())
             })),
@@ -123,8 +124,8 @@ pub(super) fn access(service: &str, raw: String) -> Result<String> {
     let Some(json) = raw.strip_prefix(PREFIX) else {
         return Ok(raw);
     };
-    oauth::scope(service).ok_or("Тип подключения")?;
-    let mut account: Account = serde_json::from_str(json).map_err(|_| "Подключите заново")?;
+    oauth::scope(service).ok_or(tr("Тип подключения"))?;
+    let mut account: Account = serde_json::from_str(json).map_err(|_| tr("Подключите заново"))?;
     let doc = token(
         service,
         &account,
@@ -136,13 +137,13 @@ pub(super) fn access(service: &str, raw: String) -> Result<String> {
     let access = doc["access_token"]
         .as_str()
         .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
-        .ok_or("Повторите вход")?;
+        .ok_or(tr("Повторите вход"))?;
     // A user may disconnect while token renewal is in progress.
     let _guard = super::CREDENTIALS
         .lock()
-        .map_err(|_| "Подключение занято")?;
+        .map_err(|_| tr("Подключение занято"))?;
     if super::stored(service).ok().as_deref() != Some(&raw) {
-        return Err("Подключение изменилось".into());
+        return Err(tr("Подключение изменилось").into());
     }
     if let Some(replacement) = doc["refresh_token"]
         .as_str()

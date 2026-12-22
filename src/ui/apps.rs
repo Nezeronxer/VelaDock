@@ -516,7 +516,7 @@ impl Dock {
         } else {
             self.dismiss();
             if !shell::open(&item.path) {
-                self.alert("Не удалось открыть");
+                self.alert(tr("Не удалось открыть"));
             }
         }
     }
@@ -546,7 +546,7 @@ impl Dock {
         .min(450.)
     }
     pub(super) fn stack(&mut self, ui: &mut Ui) {
-        if ui.button("Открыть в Проводнике").clicked() {
+        if ui.button(tr("Открыть в Проводнике")).clicked() {
             shell::open(&self.launch.stack);
             self.dismiss();
         }
@@ -569,10 +569,10 @@ impl Dock {
             self.dismiss();
         }
         if self.launch.files.is_empty() {
-            ui.weak("Папка пуста");
+            ui.weak(tr("Папка пуста"));
         }
         if self.launch.files.len() == 512 {
-            ui.weak("Все файлы доступны в Проводнике");
+            ui.weak(tr("Все файлы доступны в Проводнике"));
         }
     }
     pub(super) fn folder(&mut self, ui: &mut Ui) {
@@ -591,7 +591,7 @@ impl Dock {
         };
         ui.horizontal(|u| {
             u.add(TextEdit::singleline(&mut self.cfg.apps.groups[index].name).char_limit(40));
-            if u.button("Разгруппировать").clicked() {
+            if u.button(tr("Разгруппировать")).clicked() {
                 self.cfg.apps.groups.remove(index);
                 self.regroup();
                 self.dismiss();
@@ -605,9 +605,13 @@ impl Dock {
                     self.open_item(member, false);
                 }
                 if !member.windows.is_empty() {
-                    u.weak(format!("Окон • {}", member.windows.len()));
+                    u.weak(veladock::local_format!(
+                        "Окон • {}",
+                        "Windows • {}",
+                        member.windows.len()
+                    ));
                 }
-                if u.button("Извлечь").clicked() {
+                if u.button(tr("Извлечь из группы")).clicked() {
                     self.cfg.apps.detach(&member.path);
                     self.regroup();
                     self.dismiss();
@@ -746,21 +750,25 @@ impl Dock {
     }
     pub(super) fn app_actions(&mut self, u: &mut Ui, path: &str, h: Option<HWND>) {
         if let Some(idx) = self.group_index(path) {
-            if u.button(format!("Группа • {}", self.cfg.apps.groups[idx].name))
-                .clicked()
+            if u.button(veladock::local_format!(
+                "Группа • {}",
+                "Group • {}",
+                self.cfg.apps.groups[idx].name
+            ))
+            .clicked()
             {
                 self.launch.folder = path.into();
                 self.go("group");
             }
         } else {
-            if u.button("Открыть ещё одно окно").clicked() {
+            if u.button(tr("Открыть ещё одно окно")).clicked() {
                 if !shell::open(path) {
-                    self.alert("Не удалось открыть");
+                    self.alert(tr("Не удалось открыть"));
                 }
                 self.dismiss();
             }
             let location = self.resolved.get(path).map_or(path, String::as_str);
-            if shell::local_path(location) && u.button("Расположение файла").clicked()
+            if shell::local_path(location) && u.button(tr("Расположение файла")).clicked()
             {
                 if let Err(e) = shell::apps::reveal(location) {
                     self.err = e.to_string();
@@ -771,21 +779,21 @@ impl Dock {
             self.pick_icon(u, path);
             if let Some(hwnd) = h.filter(|h| shell::apps::hung(*h)) {
                 if let Some(process) = self.launch.hung {
-                    u.weak("Несохранённые изменения будут потеряны.");
-                    if u.button("Подтвердить завершение").clicked() {
+                    u.weak(tr("Несохранённые изменения будут потеряны."));
+                    if u.button(tr("Подтвердить завершение")).clicked() {
                         if let Err(e) = shell::apps::end_hung(hwnd, process) {
                             self.err = e.to_string();
                         } else {
                             self.dismiss();
                         }
                     }
-                } else if u.button("Завершить зависшую задачу…").clicked()
+                } else if u.button(tr("Завершить зависшую задачу…")).clicked()
                 {
                     self.launch.hung = Some(shell::pid(hwnd));
                 }
             }
             if !self.launch.docs.is_empty() {
-                u.strong("Недавние документы");
+                u.strong(tr("Недавние документы"));
                 for doc in self.launch.docs.clone() {
                     if u.button(short(stem(&doc), 30))
                         .on_hover_text(&doc)
@@ -800,11 +808,11 @@ impl Dock {
     }
     pub(super) fn pick_icon(&mut self, u: &mut Ui, target: &str) {
         if u.button(if target.is_empty() {
-            "Значок «Пуск»…"
+            tr("Значок «Пуск»…")
         } else {
-            "Сменить значок…"
+            tr("Сменить значок…")
         })
-        .on_hover_text("PNG, ICO, BMP или JPEG с локального диска")
+        .on_hover_text(tr("PNG, ICO, BMP или JPEG с локального диска"))
         .clicked()
         {
             match shell::choose(self.hwnd, false) {
@@ -813,15 +821,16 @@ impl Dock {
                         self.cfg.apps.icons.insert(target.into(), path);
                         self.save();
                     } else {
-                        self.err = "Поддерживаются PNG, JPEG, BMP и ICO".into();
+                        self.err = tr("Поддерживаются PNG, JPEG, BMP и ICO").into();
                     }
                 }
                 Ok(None) => {}
-                Ok(_) => self.err = "Выберите локальное изображение".into(),
+                Ok(_) => self.err = tr("Выберите локальное изображение").into(),
                 Err(e) => self.err = e.to_string(),
             }
         }
-        if self.cfg.apps.icons.contains_key(target) && u.button("Вернуть исходный значок").clicked()
+        if self.cfg.apps.icons.contains_key(target)
+            && u.button(tr("Вернуть исходный значок")).clicked()
         {
             self.cfg.apps.icons.remove(target);
         }
@@ -835,7 +844,7 @@ impl Dock {
             .collect::<Vec<_>>();
         let n = items.len();
         if n == 0 {
-            ui.label("Нет открытых окон");
+            ui.label(tr("Нет открытых окон"));
             return;
         }
         let mut activate = None;
@@ -863,7 +872,7 @@ impl Dock {
                 activate = Some(item.windows[*win]);
             }
         });
-        ui.weak("Стрелки • приложения    Tab • окна    Enter • открыть");
+        ui.weak(tr("Стрелки • приложения    Tab • окна    Enter • открыть"));
         for (i, item) in items.iter().enumerate() {
             let cur = if *selected == i { *win } else { 0 };
             let index = item.windows[cur];
@@ -893,37 +902,43 @@ impl Dock {
     }
     pub(super) fn app_settings(&mut self, u: &mut Ui) {
         u.horizontal_wrapped(|u| {
-            u.label("Сочетания для T и цифр 1–0");
-            for (i, label) in ["Выкл.", "Win", "Ctrl+Alt"].into_iter().enumerate() {
+            u.label(tr("Сочетания для T и цифр 1–0"));
+            for (i, label) in [tr("Выкл."), "Win", "Ctrl+Alt"].into_iter().enumerate() {
                 u.selectable_value(&mut self.cfg.apps.keys, i, label);
             }
         });
         if self.cfg.apps.keys == 1 {
-            u.weak("Win+T и Win+цифра управляют панелью VelaDock, пока она запущена. Для передачи команды временно требуется свободная F24.");
+            u.weak(tr("Win+T и Win+цифра управляют панелью VelaDock, пока она запущена. Для передачи команды временно требуется свободная F24."));
         }
         let busy = self.smart.keys.unavailable();
         if !busy.is_empty() {
-            u.colored_label(RED, format!("Заняты системой • {busy}"));
+            u.colored_label(
+                RED,
+                veladock::local_format!("Заняты системой • {busy}", "Reserved • {busy}"),
+            );
         }
 
         u.horizontal_wrapped(|u| {
-            u.switch(&mut self.cfg.style.start, "Кнопка «Пуск»");
-            u.switch(&mut self.cfg.style.previews, "Миниатюры окон");
-            if u.switch(&mut self.cfg.apps.grouped, "Группировать окна")
+            u.switch(&mut self.cfg.style.start, tr("Кнопка «Пуск»"));
+            u.switch(&mut self.cfg.style.previews, tr("Миниатюры окон"));
+            if u.switch(&mut self.cfg.apps.grouped, tr("Группировать окна"))
                 .changed()
             {
                 self.regroup();
             }
-            u.switch(&mut self.cfg.apps.cards, "Подложка");
-            u.switch(&mut self.cfg.style.badges, "Счётчики приложений");
-            if u.switch(&mut self.cfg.apps.windows_pins, "Закреплённые в Windows")
-                .changed()
+            u.switch(&mut self.cfg.apps.cards, tr("Подложка"));
+            u.switch(&mut self.cfg.style.badges, tr("Счётчики приложений"));
+            if u.switch(
+                &mut self.cfg.apps.windows_pins,
+                tr("Закреплённые в Windows"),
+            )
+            .changed()
             {
                 self.regroup();
             }
         });
         u.horizontal_wrapped(|u| {
-            u.label("Значки");
+            u.label(tr("Значки"));
             for (i, title) in ["S", "M", "L"].into_iter().enumerate() {
                 u.selectable_value(&mut self.cfg.apps.icon_size, i, title);
             }
@@ -931,8 +946,10 @@ impl Dock {
             self.pick_icon(u, "");
         });
         u.horizontal_wrapped(|u| {
-            u.label("Индикатор");
-            for (i, title) in ["Точка", "Крупная точка", "Линия"].into_iter().enumerate()
+            u.label(tr("Индикатор"));
+            for (i, title) in [tr("Точка"), tr("Крупная точка"), tr("Линия")]
+                .into_iter()
+                .enumerate()
             {
                 u.selectable_value(&mut self.cfg.apps.indicator, i, title);
             }
@@ -941,14 +958,16 @@ impl Dock {
             u.add(
                 Slider::new(&mut self.cfg.apps.zoom, 0..=200)
                     .suffix("%")
-                    .text("Увеличение"),
+                    .text(tr("Увеличение")),
             );
-            for (i, title) in ["Медленно", "Обычно", "Быстро"].into_iter().enumerate()
+            for (i, title) in [tr("Медленно"), tr("Обычно"), tr("Быстро")]
+                .into_iter()
+                .enumerate()
             {
                 u.selectable_value(&mut self.cfg.apps.speed, i, title);
             }
         });
-        u.weak("Чтобы создать группу, задержите один значок над другим. Сразу отпустите, чтобы переставить. Перетащите за панель, чтобы открепить.");
+        u.weak(tr("Чтобы создать группу, задержите один значок над другим. Сразу отпустите, чтобы переставить. Перетащите за панель, чтобы открепить."));
     }
     pub(super) fn start_menu(&mut self, i: usize) {
         self.launch.hung = None;
@@ -1000,7 +1019,7 @@ impl Dock {
     pub fn drop_file(&mut self, p: Pos2, path: String) {
         self.file_hover(false);
         if !shell::local_path(&path) {
-            self.alert("Только локальные файлы");
+            self.alert(tr("Только локальные файлы"));
             return;
         }
         if self.page == "recycle" || self.launch.bin.is_some_and(|r| r.contains(p)) {
@@ -1035,23 +1054,23 @@ impl Dock {
         self.save();
     }
     pub(super) fn show_recycle(&mut self, u: &mut Ui) {
-        u.label("Переместить выбранные объекты в корзину Windows?");
+        u.label(tr("Переместить выбранные объекты в корзину Windows?"));
         for file in &self.launch.pending {
             u.label(file);
         }
         u.horizontal(|u| {
-            if u.button("В корзину").clicked() {
+            if u.button(tr("В корзину")).clicked() {
                 match shell::apps::recycle(self.hwnd, &self.launch.pending) {
                     Ok(done) => {
                         self.dismiss();
                         if done {
-                            self.alert("Перемещено в корзину");
+                            self.alert(tr("Перемещено в корзину"));
                         }
                     }
                     Err(e) => self.err = e.to_string(),
                 }
             }
-            if u.button("Отмена").clicked() {
+            if u.button(tr("Отмена")).clicked() {
                 self.dismiss();
             }
         });

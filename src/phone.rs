@@ -1,4 +1,5 @@
 //! One short-lived local HTTP session. A phone only needs a browser.
+use crate::i18n::tr;
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, Write},
@@ -265,8 +266,9 @@ fn multipart(content_type: &str, mut body: Vec<u8>) -> Option<Incoming> {
 }
 
 fn page(stream: &mut TcpStream, code: &str, body: &str) -> io::Result<()> {
+    let lang = if crate::i18n::english() { "en" } else { "ru" };
     let html = format!(
-        r#"<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VelaDock</title><style>
+        r#"<!doctype html><html lang="{lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VelaDock</title><style>
     body{{max-width:30em;margin:12vh auto;padding:18px;background:#f2f4f8;color:#192331;font:17px system-ui}}
     form,section{{padding:18px;border-radius:18px;background:white;margin:16px 0;overflow-wrap:anywhere}}
     a,button{{display:block;background:#006de0;color:white;border:0;border-radius:11px;text-align:center;padding:12px;width:100%;box-sizing:border-box;font:inherit;text-decoration:none;margin-top:16px}}
@@ -300,7 +302,7 @@ fn serve(stream: &mut TcpStream, s: &State) -> io::Result<()> {
         if raw[..len].windows(4).any(|w| w == b"\r\n\r\n") {
             match req.parse(&raw[..len]) {
                 Ok(httparse::Status::Complete(offset)) => break offset,
-                _ => return page(stream, "400 Bad Request", "Неверный запрос"),
+                _ => return page(stream, "400 Bad Request", tr("Неверный запрос")),
             }
         }
     };
@@ -312,7 +314,7 @@ fn serve(stream: &mut TcpStream, s: &State) -> io::Result<()> {
         let result = std::str::from_utf8(matches.next()?.value).ok()?;
         matches.next().is_none().then_some(result)
     };
-    let miss = |f: &mut TcpStream| page(f, "404 Not Found", "Сессия недоступна");
+    let miss = |f: &mut TcpStream| page(f, "404 Not Found", tr("Сессия недоступна"));
     let Some(path) = req.path.and_then(|p| p.strip_prefix(&s.route)) else {
         return miss(stream);
     };
@@ -328,13 +330,17 @@ fn serve(stream: &mut TcpStream, s: &State) -> io::Result<()> {
         (Some("GET"), "") => {
             let offer=s.lock().offer.as_ref().map(|f|{
                 let name=f.name.replace('&',"&amp;").replace('\'',"&#39;");
-                format!("<section>С компьютера · {} байт<a href=\"get-{}\">Скачать {name}</a></section>",f.len,f.id)
+                crate::local_format!("<section>С компьютера · {} байт<a href=\"get-{}\">Скачать {name}</a></section>", "<section>From PC · {} bytes<a href=\"get-{}\">Download {name}</a></section>",f.len,f.id)
             }).unwrap_or_default();
             page(
                 stream,
                 "200 OK",
                 &format!(
-                    r#"{offer}<form method="post" enctype="multipart/form-data"><p>На компьютер · до 64 МБ</p><input type="file" name="file" required><button>Отправить</button></form><p>Только в доверенной сети. Сеанс HTTP без шифрования.</p><a href="./">Обновить</a>"#
+                    r#"{offer}<form method="post" enctype="multipart/form-data"><p>{}</p><input type="file" name="file" required><button>{}</button></form><p>{}</p><a href="./">{}</a>"#,
+                    tr("На компьютер · до 64 МБ"),
+                    tr("Отправить"),
+                    tr("Только в доверенной сети. Сеанс HTTP без шифрования."),
+                    tr("Обновить")
                 ),
             )
         }
@@ -377,7 +383,7 @@ fn serve(stream: &mut TcpStream, s: &State) -> io::Result<()> {
                 return page(
                     stream,
                     "409 Conflict",
-                    "Подтвердите предыдущий файл на компьютере.<a href=\"./\">Назад</a>",
+                    tr("Подтвердите предыдущий файл на компьютере.<a href=\"./\">Назад</a>"),
                 );
             }
             let Some(n) = header("Content-Length")
@@ -387,7 +393,7 @@ fn serve(stream: &mut TcpStream, s: &State) -> io::Result<()> {
                 return page(
                     stream,
                     "413 Content Too Large",
-                    "Файл слишком большой или размер неизвестен",
+                    tr("Файл слишком большой или размер неизвестен"),
                 );
             };
             let mut body = raw[offset..len].to_vec();
@@ -413,14 +419,14 @@ fn serve(stream: &mut TcpStream, s: &State) -> io::Result<()> {
                 return page(
                     stream,
                     "400 Bad Request",
-                    "Выберите один файл с обычным именем",
+                    tr("Выберите один файл с обычным именем"),
                 );
             };
             s.lock().incoming = Some(file);
             page(
                 stream,
                 "202 Accepted",
-                "Подтвердите сохранение в VelaDock на компьютере.<a href=\"./\">Назад</a>",
+                tr("Подтвердите сохранение в VelaDock на компьютере.<a href=\"./\">Назад</a>"),
             )
         }
         _ => miss(stream),

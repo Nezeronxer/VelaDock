@@ -9,6 +9,7 @@ use egui::*;
 use std::{collections::HashMap, path::Path, sync::mpsc::Receiver, time::Instant};
 use veladock::{
     GROUPS, Settings, THEMES,
+    i18n::tr,
     timer::{Cycle, Timer, duration, stopwatch},
 };
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
@@ -406,12 +407,15 @@ impl Dock {
             match rec.stop() {
                 Ok(path) => {
                     self.last_memo = Some(path);
-                    self.alarm = "Запись сохранена".into();
+                    self.alarm = tr("Запись сохранена").into();
                     self.alarm_until = self.now + 3;
                 }
                 Err(e) => {
                     self.page = "Recorder".into();
-                    self.err = format!("Проверьте микрофон и доступ к папке записей. {e}");
+                    self.err = veladock::local_format!(
+                        "Проверьте микрофон и доступ к папке записей. {e}",
+                        "Check microphone access and the recordings folder. {e}"
+                    );
                 }
             }
         } else {
@@ -478,7 +482,7 @@ impl Dock {
         elapsed |= self.launch.attention.remove(&self.last.0.addr()).is_some();
         if self.timer.running() && self.timer.remaining_seconds(ms, self.cfg.timer) == 0 {
             self.timer.reset();
-            self.messages.push_back(("Таймер завершён".into(), 0));
+            self.messages.push_back((tr("Таймер завершён").into(), 0));
             elapsed = true;
         }
         if self.pomo.running()
@@ -500,9 +504,9 @@ impl Dock {
             }
             self.advance();
             let message = if self.cycle.resting() {
-                "Время отдохнуть"
+                tr("Время отдохнуть")
             } else {
-                "Начало фокуса"
+                tr("Начало фокуса")
             };
             self.messages.push_back((message.into(), 1));
             elapsed = true;
@@ -1168,25 +1172,25 @@ impl Dock {
                         let page = self.page.clone();
                         u.horizontal(|ui| {
                             ui.heading(match page.as_str() {
-                                "options" => "Все настройки",
-                                "Tray" => "Значки трея",
-                                "profiles" => "Профили",
-                                "Wallpaper Gallery" => "Обои",
-                                "Quick Toggles" => "Быстрые переключатели",
-                                "Screenshot Capture" => "Снимки экрана",
-                                "switch" => "Открытые окна",
+                                "options" => tr("Все настройки"),
+                                "Tray" => tr("Значки трея"),
+                                "profiles" => tr("Профили"),
+                                "Wallpaper Gallery" => tr("Обои"),
+                                "Quick Toggles" => tr("Быстрые переключатели"),
+                                "Screenshot Capture" => tr("Снимки экрана"),
+                                "switch" => tr("Открытые окна"),
                                 "stack" => stem(&self.launch.stack),
-                                "group" => "Группа приложений",
-                                "recycle" => "Корзина",
-                                "from" => "Конвертировать из",
-                                "to" => "Конвертировать в",
-                                s => veladock::catalog::title(s),
+                                "group" => tr("Группа приложений"),
+                                "recycle" => tr("Корзина"),
+                                "from" => tr("Конвертировать из"),
+                                "to" => tr("Конвертировать в"),
+                                s => veladock::catalog::display(s),
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.button(" × ").clicked() {
                                     self.go(&page)
                                 }
-                                if page == "options" && ui.button("‹ Назад").clicked() {
+                                if page == "options" && ui.button(tr("‹ Назад")).clicked() {
                                     self.go("settings");
                                 }
                             });
@@ -1271,7 +1275,7 @@ impl Dock {
             ui.ctx().request_repaint();
         }
         let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, key));
-        let label = short(veladock::catalog::title(id), 40);
+        let label = short(veladock::catalog::display(id), 40);
         let name = layer.layout_no_wrap(label, FontId::proportional(12.), Color32::WHITE);
         let width = (name.size().x + 20.).ceil().min(self.screen_width);
         let min_x = self.geometry[0] - self.cfg.style.offset(self.screen_width - self.geometry[1]);
@@ -1314,9 +1318,10 @@ impl Dock {
             let response = ui
                 .interact(r, Id::new("restore"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Развернуть панель");
-            response
-                .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Развернуть панель"));
+                .on_hover_text(tr("Развернуть панель"));
+            response.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, true, tr("Развернуть панель"))
+            });
             text(
                 ui,
                 r.center(),
@@ -1353,7 +1358,9 @@ impl Dock {
             self.save()
         }
         let cursor = ui.input(|i| i.pointer.hover_pos());
-        let mut hovered = cursor.filter(|p| more.contains(*p)).map(|_| ("Меню", more));
+        let mut hovered = cursor
+            .filter(|p| more.contains(*p))
+            .map(|_| (tr("Меню"), more));
         self.resize_bar(ui, r);
         let right = self.profile_button(ui, more);
         let area = Rect::from_min_max(r.min + vec2(self.inset() + 1., 0.), pos2(right, r.bottom()));
@@ -1939,9 +1946,9 @@ impl Dock {
                     .all(|g| !g.paths.contains(&path))
                 && ui
                     .button(if pinned {
-                        "Открепить в VelaDock"
+                        tr("Открепить в VelaDock")
                     } else {
-                        "Закрепить"
+                        tr("Закрепить")
                     })
                     .clicked()
             {
@@ -1959,14 +1966,14 @@ impl Dock {
             }
             if let Some(h) = h
                 && self.apps.iter().any(|a| a.handle == h)
-                && ui.button("Закрыть окно").clicked()
+                && ui.button(tr("Закрыть окно")).clicked()
             {
                 shell::close_window(h);
                 self.page.clear();
             }
             ui.separator();
         }
-        if id == "Tray" && ui.button("Выбрать значки для панели…").clicked()
+        if id == "Tray" && ui.button(tr("Выбрать значки для панели…")).clicked()
         {
             self.dispatch(Control::Tray, controls::tray::Request::Choose);
             return;
@@ -1974,19 +1981,23 @@ impl Dock {
         if matches!(id.as_str(), "Screenshot Capture" | "Recent Screenshots") {
             self.shot_menu(ui);
         }
-        if item(ui, "Виджеты…", false) {
+        if item(ui, tr("Виджеты…"), false) {
             self.go("widgets");
         }
-        if item(ui, "Настройки…", false) {
+        if item(ui, tr("Настройки…"), false) {
             self.go("settings");
         }
         if !id.is_empty() {
             if item(
                 ui,
                 &if matches!(id.as_str(), "Brightness" | "Theme Toggle") {
-                    "Режим экрана…".into()
+                    tr("Режим экрана…").into()
                 } else {
-                    format!("Открыть · {}", veladock::catalog::title(&id))
+                    veladock::local_format!(
+                        "Открыть · {}",
+                        "Open · {}",
+                        veladock::catalog::display(&id)
+                    )
                 },
                 false,
             ) {
@@ -1996,7 +2007,7 @@ impl Dock {
                     &id
                 });
             }
-            if item(ui, "Убрать с панели", false) {
+            if item(ui, tr("Убрать с панели"), false) {
                 self.cfg.layout.retain(|w| w != &id);
                 self.dismiss();
             }
@@ -2008,9 +2019,9 @@ impl Dock {
         if item(
             ui,
             if self.collapsed {
-                "Развернуть"
+                tr("Развернуть")
             } else {
-                "Свернуть"
+                tr("Свернуть")
             },
             false,
         ) {
@@ -2026,9 +2037,9 @@ impl Dock {
             && item(
                 ui,
                 if self.cfg.top {
-                    "Перенести вниз"
+                    tr("Перенести вниз")
                 } else {
-                    "Перенести вверх"
+                    tr("Перенести вверх")
                 },
                 false,
             )
@@ -2036,51 +2047,63 @@ impl Dock {
             self.cfg.top = !self.cfg.top;
             self.dismiss();
         }
-        if item(ui, "Диспетчер задач", false) {
+        if item(ui, tr("Диспетчер задач"), false) {
             self.dismiss();
             shell::shortcut(&[VK_CONTROL, VK_SHIFT, VK_ESCAPE]);
         }
-        if item(ui, "Выйти из VelaDock", true) {
+        if item(ui, tr("Выйти из VelaDock"), true) {
             self.quit = true;
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
+        ui.horizontal(|u| {
+            u.label(tr("Язык интерфейса"));
+            let old = self.cfg.english;
+            u.selectable_value(&mut self.cfg.english, false, "Русский");
+            u.selectable_value(&mut self.cfg.english, true, "English");
+            if old != self.cfg.english {
+                veladock::i18n::set_english(self.cfg.english);
+                self.save();
+            }
+        });
         self.layout_settings(ui);
         ui.switch(
             &mut self.cfg.track,
-            "Считать экранное время на этом компьютере",
+            tr("Считать экранное время на этом компьютере"),
         );
-        ui.collapsing("Звуки и напоминания", |u| {
+        ui.collapsing(tr("Звуки и напоминания"), |u| {
             self.sound_settings(u)
         });
         ui.horizontal_wrapped(|u| {
-            u.switch(&mut self.cfg.todo_key, "Alt+T • задачи");
-            u.switch(&mut self.cfg.talk_key, "Alt+Space • голосовые команды");
+            u.switch(&mut self.cfg.todo_key, tr("Alt+T • задачи"));
+            u.switch(&mut self.cfg.talk_key, tr("Alt+Space • голосовые команды"));
         });
         ui.horizontal(|u| {
-            u.label("Часы");
-            u.selectable_value(&mut self.cfg.use12, false, "24 часа");
-            u.selectable_value(&mut self.cfg.use12, true, "12 часов");
-            u.switch(&mut self.cfg.seconds, "Секунды");
+            u.label(tr("Часы"));
+            u.selectable_value(&mut self.cfg.use12, false, tr("24 часа"));
+            u.selectable_value(&mut self.cfg.use12, true, tr("12 часов"));
+            u.switch(&mut self.cfg.seconds, tr("Секунды"));
         });
         let mut a = shell::startup();
-        if ui.switch(&mut a, "Запускать при входе в Windows").changed()
+        if ui
+            .switch(&mut a, tr("Запускать при входе в Windows"))
+            .changed()
             && let Err(e) = shell::autorun(a)
         {
             self.err = e.to_string();
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Виджеты").clicked() {
+            if ui.button(tr("Виджеты")).clicked() {
                 self.go("widgets")
             }
-            if ui.button("Вернуть начальный набор").clicked() {
+            if ui.button(tr("Вернуть начальный набор")).clicked() {
                 self.cfg.layout = Settings::default().layout;
             }
-            if ui.button("Папка данных").clicked() {
+            if ui.button(tr("Папка данных")).clicked() {
                 shell::open(&shell::home().to_string_lossy());
             }
-            if ui.button("Обновления").clicked() {
+            if ui.button(tr("Обновления")).clicked() {
                 shell::open("https://github.com/Nezeronxer/VelaDock/releases");
             }
         });
@@ -2098,12 +2121,15 @@ impl Dock {
             && let Some(code) = self.glass_mode
         {
             if code == 0 {
-                ui.small("Стекло • Direct2D");
+                ui.small(tr("Стекло • Direct2D"));
             } else {
-                ui.small(format!("Стекло • сетка Direct3D 11 (0x{code:08X})"));
+                ui.small(veladock::local_format!(
+                    "Стекло • сетка Direct3D 11 (0x{code:08X})",
+                    "Glass • Direct3D 11 mesh (0x{code:08X})"
+                ));
             }
         }
-        if ui.button("Завершить работу").clicked() {
+        if ui.button(tr("Завершить работу")).clicked() {
             self.quit = true;
         }
     }
@@ -2211,7 +2237,7 @@ impl Dock {
             }
             "Top CPU" | "Top RAM" => self.process_tile(ui, r, fg, id == "Top CPU"),
             "Device Batteries" => {
-                let pc = m.power.map(|(v, _)| ("ПК", v));
+                let pc = m.power.map(|(v, _)| (tr("ПК"), v));
                 let levels = pc
                     .into_iter()
                     .chain(self.batteries.levels.iter().map(|(n, v)| (n.as_str(), *v)));
@@ -2250,7 +2276,7 @@ impl Dock {
                     Align2::LEFT_CENTER,
                     recording
                         .map(|v| duration(v.elapsed()))
-                        .unwrap_or_else(|| "Запись".into()),
+                        .unwrap_or_else(|| tr("Запись").into()),
                     strong(14. * s),
                     if recording.is_some() { RED } else { fg },
                 );
@@ -2301,9 +2327,9 @@ impl Dock {
                 let v = val.unwrap_or_default();
                 let speaker = short(m.output.split(" (").next().unwrap_or_default(), 11);
                 let title = if id == "Brightness" {
-                    "Яркость"
+                    tr("Яркость")
                 } else if speaker.is_empty() {
-                    "Динамики"
+                    tr("Динамики")
                 } else {
                     &speaker
                 };
@@ -2378,7 +2404,7 @@ impl Dock {
                 let (timer, title, reading) = match id {
                     "Timer" => (
                         &self.timer,
-                        "Таймер".to_owned(),
+                        tr("Таймер").to_owned(),
                         duration(self.timer.remaining_seconds(ms, self.cfg.timer)),
                     ),
                     "Stopwatch" => {
@@ -2388,7 +2414,7 @@ impl Dock {
                         }
                         (
                             &self.watch,
-                            format!("Круг {}", self.watch.laps.len() + 1),
+                            veladock::local_format!("Круг {}", "Lap {}", self.watch.laps.len() + 1),
                             stopwatch(self.watch.elapsed(ms)),
                         )
                     }
@@ -2397,9 +2423,9 @@ impl Dock {
                         format!(
                             "{}  {}/4",
                             if self.cycle.resting() {
-                                "Отдых"
+                                tr("Отдых")
                             } else {
-                                "Фокус"
+                                tr("Фокус")
                             },
                             self.cycle.index()
                         ),
@@ -2493,9 +2519,9 @@ impl Dock {
                         pos2(x, c.y),
                         Align2::LEFT_CENTER,
                         if total == 0 {
-                            "+ Новая задача"
+                            tr("+ Новая задача")
                         } else {
-                            "Всё готово"
+                            tr("Всё готово")
                         },
                         FontId::proportional(13. * s),
                         fg,
@@ -2547,8 +2573,9 @@ impl Dock {
                 p.text(
                     pos2(r.right() - 8. * s, r.top() + 10. * s),
                     Align2::RIGHT_CENTER,
-                    format!(
+                    veladock::local_format!(
                         "{} ч {} м   •   Фокус × {}",
+                        "{} h {} m   •   Focus × {}",
                         n / 3600,
                         n / 60 % 60,
                         day.map_or(0, |d| d.rounds)
@@ -2615,7 +2642,7 @@ impl Dock {
                     }
                 }
                 if self.cfg.recent.is_empty() {
-                    text(ui, c, "Недавние", 13. * s, sub);
+                    text(ui, c, tr("Недавние"), 13. * s, sub);
                 }
             }
             "Search" | "Commands" if face == Face::Inline => text(
@@ -2625,17 +2652,17 @@ impl Dock {
                 21.,
                 if id == "Search" { sub } else { GREEN },
             ),
-            "Search" => label("Поиск", "Сеть или папка"),
-            "Smart Search" => label("Умный поиск", "⌕  Найти…"),
+            "Search" => label(tr("Поиск"), tr("Сеть или папка")),
+            "Smart Search" => label(tr("Умный поиск"), tr("⌕  Найти…")),
             "Phone" => {
                 if let Some(link) = &self.phone.session {
                     if let Some((name, _)) = link.incoming() {
-                        label("Принять файл", &name);
+                        label(tr("Принять файл"), &name);
                     } else {
-                        label("Обмен включён", &duration(link.left()));
+                        label(tr("Обмен включён"), &duration(link.left()));
                     }
                 } else {
-                    label("Телефон", "Обмен по Wi-Fi");
+                    label(tr("Телефон"), tr("Обмен по Wi-Fi"));
                 }
             }
             "Talk" => {
@@ -2648,12 +2675,16 @@ impl Dock {
                 text(
                     ui,
                     c + vec2(9. * s, 0.),
-                    if live { "Слушаю" } else { "Голос" },
+                    if live {
+                        tr("Слушаю")
+                    } else {
+                        tr("Голос")
+                    },
                     13. * s,
                     fg,
                 );
             }
-            "Commands" => label("Команды", ">_   Запуск"),
+            "Commands" => label(tr("Команды"), tr(">_   Запуск")),
             "Downloads" => self.download_tile(ui, r, fg),
             "Screenshot Capture" | "Recent Screenshots" => self.shot_tile(ui, r, fg, id, hover),
             "Tray" => self.tray_tile(ui, r, sub),
@@ -2692,8 +2723,9 @@ impl Dock {
                         return;
                     }
                     if let Some(a) = &data.activity {
-                        let top = format!(
+                        let top = veladock::local_format!(
                             "{} за день    {} за 7 д.    {} подряд",
+                            "{} today    {} in 7 d    {} streak",
                             a.days.last().copied().unwrap_or_default(),
                             a.week,
                             a.streak
@@ -2746,7 +2778,7 @@ impl Dock {
                             p.text(
                                 pos2(r.right() - 8. * s, y),
                                 Align2::RIGHT_CENTER,
-                                change,
+                                tr(change),
                                 strong(10.5 * s),
                                 if change == "ранее" {
                                     sub
@@ -2856,7 +2888,7 @@ impl Dock {
                             p.text(
                                 pos2(x, y + 13. * s),
                                 Align2::LEFT_CENTER,
-                                change,
+                                tr(change),
                                 strong(10. * s),
                                 color,
                             );
@@ -2868,9 +2900,9 @@ impl Dock {
                         chart(ui, rect, &data.points, color);
                         return;
                     }
-                    label(veladock::catalog::title(&data.title), &data.value);
+                    label(veladock::catalog::display(&data.title), &data.value);
                 } else {
-                    label(veladock::catalog::title(id), "Подключить")
+                    label(veladock::catalog::display(id), tr("Подключить"))
                 }
             }
         }
@@ -2886,13 +2918,13 @@ impl Dock {
             "Smart Search" => self.smart_search(ui),
             "Recorder" => {
                 if self.m.mic_muted == Some(true) {
-                    ui.colored_label(RED, "Микрофон выключен в Windows.");
+                    ui.colored_label(RED, tr("Микрофон выключен в Windows."));
                 }
                 if ui
                     .button(if self.recording.is_some() {
-                        "Остановить и сохранить"
+                        tr("Остановить и сохранить")
                     } else {
-                        "Начать запись"
+                        tr("Начать запись")
                     })
                     .clicked()
                 {
@@ -2907,7 +2939,7 @@ impl Dock {
                 }
                 if let Ok(dir) = crate::recorder::folder() {
                     ui.weak(dir.to_string_lossy());
-                    if ui.button("Открыть папку записей").clicked() {
+                    if ui.button(tr("Открыть папку записей")).clicked() {
                         match std::fs::create_dir_all(&dir) {
                             Ok(_) => {
                                 shell::open(&dir.to_string_lossy());
@@ -2916,25 +2948,26 @@ impl Dock {
                         }
                     }
                 }
-                if ui.link("Доступ к микрофону").clicked() {
+                if ui.link(tr("Доступ к микрофону")).clicked() {
                     shell::open("ms-settings:privacy-microphone");
                 }
             }
             "Apps" | "Search" | "Commands" => self.files(ui, id),
             "Audio Output" | "Microphone" => self.mixer_panel(ui),
             "Brightness" => {
-                if ui.button("Режим экрана…").clicked() {
+                if ui.button(tr("Режим экрана…")).clicked() {
                     self.go("display_mode");
                 }
                 if let Some(mut v) = self.brightness.value {
                     if ui
-                        .add(Slider::new(&mut v, 0.0..=1.0).text("Яркость"))
+                        .add(Slider::new(&mut v, 0.0..=1.0).text(tr("Яркость")))
                         .changed()
                     {
                         self.brightness.set(v);
                     }
                     ui.horizontal(|u| {
-                        for (label, setting) in [("День", 0.9), ("Вечер", 0.5), ("Ночь", 0.2)]
+                        for (label, setting) in
+                            [(tr("День"), 0.9), (tr("Вечер"), 0.5), (tr("Ночь"), 0.2)]
                         {
                             if u.button(label).clicked() {
                                 self.brightness.set(setting);
@@ -2942,12 +2975,12 @@ impl Dock {
                         }
                     });
                 } else {
-                    ui.label("Регулировка яркости через DDC/CI или WMI недоступна.");
-                    if ui.button("Повторить").clicked() {
+                    ui.label(tr("Регулировка яркости через DDC/CI или WMI недоступна."));
+                    if ui.button(tr("Повторить")).clicked() {
                         self.brightness.refresh();
                     }
                 }
-                if ui.button("Настройки экрана").clicked() {
+                if ui.button(tr("Настройки экрана")).clicked() {
                     shell::open("ms-settings:display");
                 }
             }
@@ -2960,18 +2993,19 @@ impl Dock {
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 130.), Sense::hover());
                 system::traffic(ui, r, &self.m);
-                if ui.button("Сеть и Интернет").clicked() {
+                if ui.button(tr("Сеть и Интернет")).clicked() {
                     shell::open("ms-settings:network-status");
                 }
             }
             "Device Batteries" => {
                 if let Some((n, ac)) = self.m.power {
-                    ui.strong(format!(
+                    ui.strong(veladock::local_format!(
                         "ПК    {n}%    {}",
+                        "PC    {n}%    {}",
                         if ac {
-                            "от сети"
+                            tr("от сети")
                         } else {
-                            "от батареи"
+                            tr("от батареи")
                         }
                     ));
                 }
@@ -2979,10 +3013,12 @@ impl Dock {
                     ui.label(format!("{name}    {n}%"));
                 }
                 if self.batteries.levels.is_empty() {
-                    ui.weak("Нет подключённых устройств Bluetooth LE с доступным зарядом.");
+                    ui.weak(tr(
+                        "Нет подключённых устройств Bluetooth LE с доступным зарядом.",
+                    ));
                 }
                 ui.horizontal(|u| {
-                    if u.button("Обновить").clicked() {
+                    if u.button(tr("Обновить")).clicked() {
                         self.batteries.next = 0;
                     }
                     if u.button("Bluetooth").clicked() {
@@ -2992,25 +3028,25 @@ impl Dock {
             }
             id if id.starts_with("Battery") => {
                 ui.label(self.m.power.map_or(
-                    "Батарея не обнаружена".into(),
+                    tr("Батарея не обнаружена").into(),
                     |(v, ac)| {
                         format!(
                             "{v}% • {}",
                             if ac {
-                                "от сети"
+                                tr("от сети")
                             } else {
-                                "от батареи"
+                                tr("от батареи")
                             }
                         )
                     },
                 ));
-                if ui.button("Электропитание").clicked() {
+                if ui.button(tr("Электропитание")).clicked() {
                     shell::open("ms-settings:powersleep");
                 }
             }
             id if id.starts_with("Now Playing") => {
                 if self.m.song.title.is_empty() {
-                    ui.weak("Нет активного плеера");
+                    ui.weak(tr("Нет активного плеера"));
                 }
                 ui.horizontal(|ui| {
                     if let Some(art) = &self.cover {
@@ -3053,7 +3089,7 @@ impl Dock {
             "Tray" => self.tray_options(ui),
             "CPU" | "RAM" | "System Stats" | "Top CPU" | "Top RAM" | "Language"
             | "Theme Toggle" | "Do Not Disturb" | "Notifications" | "Keyboard" | "Show Desktop" => {
-                if ui.button("Выполнить").clicked() {
+                if ui.button(tr("Выполнить")).clicked() {
                     self.page.clear();
                     self.click(id, ui.max_rect(), ui.max_rect().center())
                 }

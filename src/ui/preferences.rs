@@ -106,7 +106,7 @@ impl Dock {
     pub(super) fn display_mode(&mut self, u: &mut Ui) {
         let fg = u.visuals().text_color();
         u.horizontal(|u| {
-            u.strong("Режим экрана");
+            u.strong(tr("Режим экрана"));
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if tiles::close(u) {
                     self.dismiss();
@@ -121,24 +121,24 @@ impl Dock {
         };
         let modes = [
             (
-                "Дневной",
-                "Светлая тема Windows и приложений.",
+                tr("Дневной"),
+                tr("Светлая тема Windows и приложений."),
                 '\u{e706}',
                 rgb(247, 249, 252),
                 rgb(220, 230, 241),
                 rgb(242, 157, 31),
             ),
             (
-                "Тёмный",
-                "Тёмная тема Windows и приложений.",
+                tr("Тёмный"),
+                tr("Тёмная тема Windows и приложений."),
                 '\u{e793}',
                 rgb(49, 53, 62),
                 rgb(20, 23, 28),
                 Color32::WHITE,
             ),
             (
-                "Ночной",
-                "Тёмная тема и тёплый фильтр до выхода из VelaDock.",
+                tr("Ночной"),
+                tr("Тёмная тема и тёплый фильтр до выхода из VelaDock."),
                 '\u{e708}',
                 rgb(75, 52, 22),
                 rgb(30, 19, 10),
@@ -191,7 +191,7 @@ impl Dock {
         u.weak(info);
         if !self.err.is_empty() {
             u.colored_label(RED, &self.err);
-            if u.link("Ночной свет Windows").clicked() {
+            if u.link(tr("Ночной свет Windows")).clicked() {
                 shell::open("ms-settings:nightlight");
             }
         }
@@ -208,13 +208,13 @@ impl Dock {
         p.text(
             at + vec2(0., 17.),
             Align2::LEFT_CENTER,
-            "Настройки",
+            tr("Настройки"),
             strong(21.),
             fg,
         );
         for (i, code, alt, label) in [
-            (0, '\u{e711}', "×", "Закрыть"),
-            (1, '\u{e713}', "⚙", "Все настройки"),
+            (0, '\u{e711}', "×", tr("Закрыть")),
+            (1, '\u{e713}', "⚙", tr("Все настройки")),
         ] {
             let c = rect.right_top() + vec2(-15. - i as f32 * 35., 17.);
             let r = Rect::from_center_size(c, Vec2::splat(30.));
@@ -238,7 +238,7 @@ impl Dock {
         p.text(
             at + vec2(0., 61.),
             Align2::LEFT_CENTER,
-            "Оформление",
+            tr("Оформление"),
             FontId::proportional(12.),
             soft,
         );
@@ -315,13 +315,15 @@ impl Dock {
         p.text(
             at + vec2(0., 183.),
             Align2::LEFT_CENTER,
-            "Панель",
+            tr("Панель"),
             FontId::proportional(12.),
             soft,
         );
         let box_rect = Rect::from_min_size(rect.min + vec2(0., 198.), vec2(rect.width(), 178.));
         p.rect_filled(box_rect, 12, block);
-        for (i, title) in ["Размер", "Часы", "Автозапуск", "Окно"].iter().enumerate()
+        for (i, title) in [tr("Размер"), tr("Часы"), tr("Автозапуск"), tr("Окно")]
+            .iter()
+            .enumerate()
         {
             let row = Rect::from_min_size(
                 box_rect.min + vec2(12., 44.5 * i as f32),
@@ -353,7 +355,7 @@ impl Dock {
                         u,
                         row,
                         title,
-                        &["24 ч", "12 ч"],
+                        &[tr("24 ч"), tr("12 ч")],
                         usize::from(self.cfg.use12),
                     ) {
                         self.cfg.use12 = n == 1;
@@ -372,8 +374,8 @@ impl Dock {
                 }
                 _ => {
                     for (i, name, icon) in [
-                        (0, "Выйти из VelaDock", '\u{e711}'),
-                        (1, "Свернуть настройки", '\u{e70d}'),
+                        (0, tr("Выйти из VelaDock"), '\u{e711}'),
+                        (1, tr("Свернуть настройки"), '\u{e70d}'),
                     ] {
                         let c = row.right_center() - vec2(16. + i as f32 * 41., 0.);
                         let b = Rect::from_center_size(c, Vec2::splat(32.));

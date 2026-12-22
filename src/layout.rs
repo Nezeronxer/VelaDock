@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::{Settings, known};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -105,7 +106,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            name: "Основной".into(),
+            name: tr("Основной").into(),
             layout: vec![],
         }
     }
@@ -156,7 +157,7 @@ impl Settings {
     pub fn duplicate(&mut self) {
         let index = self.profiles.len();
         self.profiles.push(Profile {
-            name: format!("Профиль {}", index + 1),
+            name: crate::local_format!("Профиль {}", "Profile {}", index + 1),
             layout: self.layout.clone(),
         });
         self.switch(index);

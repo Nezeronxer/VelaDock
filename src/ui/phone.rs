@@ -31,7 +31,7 @@ impl Phone {
     fn start(&mut self, ctx: &Context) -> Result<(), Box<dyn std::error::Error>> {
         use qrcodegen::{QrCode, QrCodeEcc};
         let session = Session::start(
-            self.ip.ok_or("Нет локального адреса")?,
+            self.ip.ok_or(tr("Нет локального адреса"))?,
             &veladock::oauth::nonce()?,
         )?;
         let qr = QrCode::encode_text(&session.url(), QrCodeEcc::Medium)?;
@@ -55,8 +55,8 @@ impl Phone {
         self.status.clear();
     }
     pub fn panel(&mut self, ui: &mut Ui, hwnd: HWND) {
-        ui.strong("Телефон и компьютер должны быть в одной сети.");
-        ui.label("HTTP без шифрования. Используйте доверенную сеть. Каждый, кто получит ссылку, сможет скачать выбранный файл и предложить свой.");
+        ui.strong(tr("Телефон и компьютер должны быть в одной сети."));
+        ui.label(tr("HTTP без шифрования. Используйте доверенную сеть. Каждый, кто получит ссылку, сможет скачать выбранный файл и предложить свой."));
         if !self.status.is_empty() {
             ui.label(&self.status);
         }
@@ -68,12 +68,16 @@ impl Phone {
                     u.image((qr.id(), qr.size_vec2() * scale));
                 }
                 u.vertical(|u| {
-                    u.label("Откройте камеру телефона и отсканируйте код.");
-                    u.strong(format!("Осталось {}", duration(session.left())));
-                    if u.button("Копировать ссылку").clicked() {
+                    u.label(tr("Откройте камеру телефона и отсканируйте код."));
+                    u.strong(veladock::local_format!(
+                        "Осталось {}",
+                        "{} left",
+                        duration(session.left())
+                    ));
+                    if u.button(tr("Копировать ссылку")).clicked() {
                         u.ctx().copy_text(session.url());
                     }
-                    if u.button("Остановить обмен").clicked() {
+                    if u.button(tr("Остановить обмен")).clicked() {
                         stop = true;
                     }
                 });
@@ -84,9 +88,12 @@ impl Phone {
             }
             ui.separator();
             if let Some((n, len)) = session.incoming() {
-                ui.strong(format!("На компьютер   {n} • {len} байт"));
+                ui.strong(veladock::local_format!(
+                    "На компьютер   {n} • {len} байт",
+                    "To PC   {n} • {len} bytes"
+                ));
                 ui.horizontal(|u| {
-                    if u.button("Сохранить в Загрузки").clicked() {
+                    if u.button(tr("Сохранить в Загрузки")).clicked() {
                         self.status = veladock::known_folder(&FOLDERID_Downloads)
                             .map_err(|e| e.to_string())
                             .and_then(|dir| {
@@ -94,54 +101,65 @@ impl Phone {
                                     .accept(&dir.join("VelaDock"))
                                     .map_err(|e| e.to_string())
                             })
-                            .map(|p| format!("Сохранено   {}", p.display()))
+                            .map(|p| {
+                                veladock::local_format!("Сохранено   {}", "Saved   {}", p.display())
+                            })
                             .unwrap_or_else(|e| e);
                     }
-                    if u.button("Отклонить").clicked() {
+                    if u.button(tr("Отклонить")).clicked() {
                         session.reject();
                     }
                 });
                 ui.separator();
             }
             if let Some(name) = session.offered() {
-                ui.label(format!("На телефон   {name}"));
-                if ui.button("Прекратить раздачу файла").clicked() {
+                ui.label(veladock::local_format!(
+                    "На телефон   {name}",
+                    "To phone   {name}"
+                ));
+                if ui.button(tr("Прекратить раздачу файла")).clicked() {
                     session.withdraw();
                 }
-            } else if ui.button("Выбрать файл для телефона…").clicked() {
+            } else if ui.button(tr("Выбрать файл для телефона…")).clicked()
+            {
                 match shell::choose(hwnd, false) {
                     Ok(Some(path)) if shell::local_path(&path) => {
                         self.status = session
                             .offer(Path::new(&path))
-                            .map(|_| "Обновите страницу на телефоне.".into())
+                            .map(|_| tr("Обновите страницу на телефоне.").into())
                             .unwrap_or_else(|e| e.to_string());
                     }
-                    Ok(Some(_)) => self.status = "Выберите локальный файл.".into(),
+                    Ok(Some(_)) => self.status = tr("Выберите локальный файл.").into(),
                     Ok(None) => {}
                     Err(e) => self.status = e.to_string(),
                 }
             }
-            ui.weak("До 64 МБ с телефона. Сеанс закроется через 5 минут, несохранённые файлы будут удалены из памяти.");
+            ui.weak(tr("До 64 МБ с телефона. Сеанс закроется через 5 минут, несохранённые файлы будут удалены из памяти."));
         } else {
             if self.ips.is_empty() {
-                ui.weak("Не найден частный IPv4-адрес. Подключитесь к Wi-Fi или Ethernet.");
+                ui.weak(tr(
+                    "Не найден частный IPv4-адрес. Подключитесь к Wi-Fi или Ethernet.",
+                ));
             }
             ui.horizontal_wrapped(|u| {
                 for ip in &self.ips {
                     u.selectable_value(&mut self.ip, Some(*ip), ip.to_string());
                 }
-                if u.button("Обновить сети").clicked() {
+                if u.button(tr("Обновить сети")).clicked() {
                     self.scan();
                 }
             });
             if ui
-                .add_enabled(self.ip.is_some(), Button::new("Начать обмен на 5 минут"))
+                .add_enabled(
+                    self.ip.is_some(),
+                    Button::new(tr("Начать обмен на 5 минут")),
+                )
                 .clicked()
                 && let Err(e) = self.start(ui.ctx())
             {
                 self.status = e.to_string();
             }
-            ui.weak("Если Windows запросит разрешение на входящие подключения, выберите только частную сеть.");
+            ui.weak(tr("Если Windows запросит разрешение на входящие подключения, выберите только частную сеть."));
         }
     }
 }

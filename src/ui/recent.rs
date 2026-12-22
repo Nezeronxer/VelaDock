@@ -58,7 +58,7 @@ impl Recents {
             match worker.try_recv() {
                 Ok(data) => self.lists = data,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(_) => self.lists.error = "Не удалось обновить список".into(),
+                Err(_) => self.lists.error = tr("Не удалось обновить список").into(),
             }
             self.pending = None;
         }
@@ -94,14 +94,14 @@ impl Recents {
 fn info(f: &File) -> String {
     let t: chrono::DateTime<Local> = f.modified.into();
     if f.bytes < 1024 {
-        return format!("{} • {} Б", t.format("%d.%m"), f.bytes);
+        return veladock::local_format!("{} • {} Б", "{} • {} B", t.format("%d.%m"), f.bytes);
     }
     let (scale, unit) = if f.bytes >= 1 << 30 {
-        (1 << 30, "ГБ")
+        (1 << 30, tr("ГБ"))
     } else if f.bytes >= 1 << 20 {
-        (1 << 20, "МБ")
+        (1 << 20, tr("МБ"))
     } else {
-        (1024, "КБ")
+        (1024, tr("КБ"))
     };
     format!(
         "{} • {:.1} {unit}",
@@ -126,9 +126,9 @@ impl Dock {
         let latest = self.recent.lists.downloads.first();
         let name = latest.and_then(|f| f.path.file_name()?.to_str()).unwrap_or(
             if self.recent.lists.error.is_empty() {
-                "Нет файлов"
+                tr("Нет файлов")
             } else {
-                "Нет доступа"
+                tr("Нет доступа")
             },
         );
         let line = |y, label: &str, font, color| {
@@ -141,7 +141,7 @@ impl Dock {
                 color,
             )
         };
-        line(-14., "ЗАГРУЗКИ", strong(9. * s), soft);
+        line(-14., tr("ЗАГРУЗКИ"), strong(9. * s), soft);
         line(0., name, strong(12.5 * s), fg);
         if let Some(f) = latest {
             line(14., &info(f), FontId::proportional(10. * s), soft);
@@ -149,13 +149,13 @@ impl Dock {
     }
     pub(super) fn downloads(&mut self, u: &mut Ui) {
         u.horizontal(|u| {
-            if u.button("Открыть папку").clicked() {
+            if u.button(tr("Открыть папку")).clicked() {
                 match veladock::known_folder(&FOLDERID_Downloads) {
                     Ok(dir) if shell::open(&dir.to_string_lossy()) => self.dismiss(),
-                    _ => self.err = "Не удалось открыть загрузки".into(),
+                    _ => self.err = tr("Не удалось открыть загрузки").into(),
                 }
             }
-            if u.button("Обновить").clicked() {
+            if u.button(tr("Обновить")).clicked() {
                 self.recent.next = 0;
             }
             if self.recent.pending.is_some() {
@@ -168,7 +168,7 @@ impl Dock {
             return;
         }
         if data.downloads.is_empty() && self.recent.pending.is_none() {
-            u.weak("Загрузок нет");
+            u.weak(tr("Загрузок нет"));
         }
         for f in &data.downloads {
             let Some(name) = f.path.file_name().and_then(|s| s.to_str()) else {
@@ -194,7 +194,10 @@ impl Dock {
                 );
                 u.weak(info(f));
                 b.on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("Показать в Проводнике\n{path}"))
+                    .on_hover_text(veladock::local_format!(
+                        "Показать в Проводнике\n{path}",
+                        "Show in Explorer\n{path}"
+                    ))
                     .clicked()
             });
             if row.inner {

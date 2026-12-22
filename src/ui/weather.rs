@@ -88,9 +88,9 @@ pub(super) fn draw(ui: &Ui, r: Rect, id: &str, fg: Color32, city: &str, w: &Weat
             for (i, (date, lo, hi, code)) in w.days.iter().enumerate() {
                 let x = (i as f32 + 0.5) / w.days.len() as f32;
                 let day = if i == 0 {
-                    "Сегодня"
+                    tr("Сегодня")
                 } else {
-                    clocks::WEEK[date.weekday().num_days_from_monday() as usize]
+                    clocks::week()[date.weekday().num_days_from_monday() as usize]
                 };
                 text(ui, at(x, -16.), day, 9.5 * s, sub);
                 sky(p, at(x, 0.), 10. * s, *code, true);
@@ -106,13 +106,13 @@ pub(super) fn draw(ui: &Ui, r: Rect, id: &str, fg: Color32, city: &str, w: &Weat
                 strong(18. * s),
                 fg,
             );
-            text(ui, at(0.22, 11.), "Сейчас", 9. * s, sub);
+            text(ui, at(0.22, 11.), tr("Сейчас"), 9. * s, sub);
             for (i, (date, lo, hi, code)) in w.days.iter().take(4).enumerate().skip(1) {
                 let x = 0.215 + i as f32 * 0.222;
                 text(
                     ui,
                     at(x, -16.),
-                    clocks::WEEK[date.weekday().num_days_from_monday() as usize],
+                    clocks::week()[date.weekday().num_days_from_monday() as usize],
                     10. * s,
                     sub,
                 );
@@ -147,7 +147,7 @@ pub(super) fn draw(ui: &Ui, r: Rect, id: &str, fg: Color32, city: &str, w: &Weat
                     );
                 }
             } else {
-                text(ui, c, "Восход не определён", 11. * s, sub);
+                text(ui, c, tr("Восход не определён"), 11. * s, sub);
             }
         }
         "Weather Status" => {
@@ -213,8 +213,8 @@ pub(super) fn draw(ui: &Ui, r: Rect, id: &str, fg: Color32, city: &str, w: &Weat
                     Stroke::new(s, sub.gamma_multiply(0.23)),
                 );
                 for (i, row) in [
-                    format!("↗   {:.0} км/ч", w.wind),
-                    format!("↓   {:.1} мм", w.rain),
+                    veladock::local_format!("↗   {:.0} км/ч", "↗   {:.0} km/h", w.wind),
+                    veladock::local_format!("↓   {:.1} мм", "↓   {:.1} mm", w.rain),
                     range,
                 ]
                 .iter()

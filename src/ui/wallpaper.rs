@@ -35,7 +35,7 @@ fn catalog(source: Option<usize>, folder: &str, page: u16) -> Result<Vec<Item>> 
         PathBuf::from(folder)
     };
     if !shell::local_path(&dir.to_string_lossy()) {
-        return Err("Нужна локальная папка".into());
+        return Err(tr("Нужна локальная папка").into());
     }
     let mut photos = wallpaper::local(&dir, folder.is_empty()).map_err(|e| e.to_string())?;
     photos.retain(|item| matches!(item,Item::Local(file) if image::image_dimensions(file).is_ok_and(|(w,h)|w>h && h>0)));
@@ -45,7 +45,7 @@ fn catalog(source: Option<usize>, folder: &str, page: u16) -> Result<Vec<Item>> 
 fn decode(bytes: &[u8], small: bool) -> Result<image::DynamicImage> {
     let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
     if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
-        return Err("Ожидался PNG или JPEG".into());
+        return Err(tr("Ожидался PNG или JPEG").into());
     }
     let mut img = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
@@ -74,7 +74,7 @@ fn apply(item: Item) -> Result<String> {
         let bytes = net::wallpaper_file(&item, false)?;
         let image = decode(&bytes, false)?;
         if image.width() <= image.height() {
-            return Err("Выберите горизонтальные обои".into());
+            return Err(tr("Выберите горизонтальные обои").into());
         }
         fs::create_dir_all(cache()).map_err(|e| e.to_string())?;
         let tmp = path.with_extension("partial");
@@ -84,7 +84,7 @@ fn apply(item: Item) -> Result<String> {
     }
     let name = path.to_string_lossy();
     if !shell::local_path(&name) || !path.is_file() {
-        return Err("Файл недоступен".into());
+        return Err(tr("Файл недоступен").into());
     }
     let s = HSTRING::from(name.as_ref());
     unsafe {
@@ -154,7 +154,7 @@ impl Dock {
             let result = match job.try_recv() {
                 Ok(done) => done,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err("Обои недоступны".into()),
+                Err(_) => Err(tr("Обои недоступны").into()),
             };
             self.walls.applying = None;
             match result {
@@ -179,7 +179,7 @@ impl Dock {
         self.walls.applying = Some(set_background(move || {
             let list = catalog(cfg.source(today), &cfg.folder, 1)?;
             if list.is_empty() {
-                return Err("Нет обоев для смены".into());
+                return Err(tr("Нет обоев для смены").into());
             }
             let i = list
                 .iter()
@@ -242,7 +242,7 @@ impl Dock {
                 self.cfg.wall_dir.clear();
                 self.load_wallpapers(1);
             }
-            if u.selectable_label(!online && !self.cfg.wall_dir.is_empty(), "Моя папка…")
+            if u.selectable_label(!online && !self.cfg.wall_dir.is_empty(), tr("Моя папка…"))
                 .clicked()
             {
                 match shell::choose(self.hwnd, true) {
@@ -252,12 +252,12 @@ impl Dock {
                         self.load_wallpapers(1);
                     }
                     Ok(None) => {}
-                    _ => self.err = "Выберите папку на этом компьютере".into(),
+                    _ => self.err = tr("Выберите папку на этом компьютере").into(),
                 }
             }
             for (i, (name, _)) in COLLECTIONS.iter().enumerate() {
-                if u.selectable_label(self.walls.source == Some(i), *name)
-                    .on_hover_text("Онлайн • Wallhaven")
+                if u.selectable_label(self.walls.source == Some(i), tr(name))
+                    .on_hover_text(tr("Онлайн • Wallhaven"))
                     .clicked()
                 {
                     self.walls.source = Some(i);
@@ -269,17 +269,23 @@ impl Dock {
             let rotation = &self.cfg.rotation;
             if rotation.days > 0 {
                 let source = match rotation.collection {
-                    Some(_) if rotation.all => "Все темы",
-                    Some(i) => COLLECTIONS.get(i).map_or("—", |c| c.0),
+                    Some(_) if rotation.all => tr("Все темы"),
+                    Some(i) => COLLECTIONS.get(i).map_or("—", |c| tr(c.0)),
                     None if rotation.folder.is_empty() => "Windows",
-                    None => "Моя папка",
+                    None => tr("Моя папка"),
                 };
-                u.weak(format!("Смена • {source}"));
+                u.weak(veladock::local_format!(
+                    "Смена • {source}",
+                    "Rotate • {source}"
+                ));
             } else {
-                u.weak("Смена обоев");
+                u.weak(tr("Смена обоев"));
             }
-            for (days, label) in [(0, "Вручную"), (1, "Каждый день"), (7, "Раз в неделю")]
-            {
+            for (days, label) in [
+                (0, tr("Вручную")),
+                (1, tr("Каждый день")),
+                (7, tr("Раз в неделю")),
+            ] {
                 let current = self.cfg.rotation.days == days
                     && (days == 0
                         || ((self.cfg.rotation.collection == self.walls.source
@@ -287,7 +293,7 @@ impl Dock {
                             && (self.walls.source.is_some()
                                 || self.cfg.rotation.folder == self.cfg.wall_dir)));
                 if u.selectable_label(current, label)
-                    .on_hover_text("В выбранной подборке, пока виджет на панели")
+                    .on_hover_text(tr("В выбранной подборке, пока виджет на панели"))
                     .clicked()
                 {
                     self.cfg.rotation = Rotation {
@@ -304,14 +310,15 @@ impl Dock {
             if online
                 && self.cfg.rotation.collection.is_some()
                 && self.cfg.rotation.days > 0
-                && u.switch(&mut self.cfg.rotation.all, "Все темы").changed()
+                && u.switch(&mut self.cfg.rotation.all, tr("Все темы"))
+                    .changed()
             {
                 self.cfg.rotation.collection = self.walls.source;
                 self.save();
             }
             if self.walls.applying.is_some() {
                 u.spinner();
-                u.weak("Применяю…");
+                u.weak(tr("Применяю…"));
             }
             if self.walls.source.is_some() {
                 u.separator();
@@ -326,10 +333,10 @@ impl Dock {
                 if u.link("Wallhaven").clicked() {
                     shell::open("https://wallhaven.cc/");
                 }
-                u.menu_button("Ключ…", |u| {
-                    u.label("Необязательный ключ Wallhaven");
+                u.menu_button(tr("Ключ…"), |u| {
+                    u.label(tr("Необязательный ключ Wallhaven"));
                     u.add(TextEdit::singleline(&mut self.token).password(true));
-                    if u.button("Сохранить").clicked() {
+                    if u.button(tr("Сохранить")).clicked() {
                         match net::save_key("Wallhaven", self.token.trim()) {
                             Ok(()) => {
                                 self.token.clear();
@@ -346,7 +353,7 @@ impl Dock {
             if self.walls.load.is_some() {
                 u.spinner();
             } else if self.err.is_empty() {
-                u.weak("Горизонтальные изображения не найдены");
+                u.weak(tr("Горизонтальные изображения не найдены"));
             }
             return;
         }
@@ -391,7 +398,7 @@ impl Dock {
                                     text(
                                         u,
                                         r.center(),
-                                        "Нет превью",
+                                        tr("Нет превью"),
                                         12.,
                                         u.visuals().text_color(),
                                     );

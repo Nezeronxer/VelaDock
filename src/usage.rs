@@ -1,5 +1,6 @@
 //! Adapters for selected, local usage reports. Never include chat content in a card.
 use crate::feeds::{Card, number};
+use crate::i18n::tr;
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
@@ -32,15 +33,15 @@ impl Meter {
         };
         let secs = (end - now).num_seconds();
         if secs <= 0 {
-            return "истёк".into();
+            return tr("истёк").into();
         }
         let minutes = (secs + 59) / 60;
         if minutes >= 1440 {
-            format!("{}д {}ч", minutes / 1440, minutes % 1440 / 60)
+            crate::local_format!("{}д {}ч", "{}d {}h", minutes / 1440, minutes % 1440 / 60)
         } else if minutes >= 60 {
-            format!("{}ч {:02}м", minutes / 60, minutes % 60)
+            crate::local_format!("{}ч {:02}м", "{}h {:02}m", minutes / 60, minutes % 60)
         } else {
-            format!("{minutes}м")
+            crate::local_format!("{minutes}м", "{minutes}m")
         }
     }
 }
@@ -83,7 +84,13 @@ fn meter(c: &mut Card, label: &str, percent: f64, at: &Value) {
         at,
     });
     let suffix = at
-        .map(|t| format!(" • сброс {}", t.with_timezone(&Local).format("%d.%m %H:%M")))
+        .map(|t| {
+            crate::local_format!(
+                " • сброс {}",
+                " • resets {}",
+                t.with_timezone(&Local).format("%d.%m %H:%M")
+            )
+        })
         .unwrap_or_default();
     c.rows.push(format!("{label}   {pct}{suffix}"));
     if c.value.is_empty() {
@@ -102,7 +109,7 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
                 .get("rate_limits")
                 .or_else(|| v.get("rateLimits"))
                 .unwrap_or(v);
-            for (name, label) in [("primary", "Основной"), ("secondary", "Недельный")]
+            for (name, label) in [("primary", tr("Основной")), ("secondary", tr("Недельный"))]
             {
                 let w = &limits[name];
                 if let Some(p) = number(&w["used_percent"]).or_else(|| number(&w["usedPercent"])) {
@@ -117,7 +124,7 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
             if let Some(p) = number(&limits["individualLimit"]["remainingPercent"]) {
                 meter(
                     &mut c,
-                    "Месяц",
+                    tr("Месяц"),
                     100. - p,
                     &limits["individualLimit"]["resetsAt"],
                 );
@@ -125,7 +132,8 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
         }
         "Claude Usage" | "Claude Plan Usage" => {
             let limits = v.get("rate_limits").unwrap_or(v);
-            for (name, label) in [("five_hour", "5 часов"), ("seven_day", "7 дней")] {
+            for (name, label) in [("five_hour", tr("5 часов")), ("seven_day", tr("7 дней"))]
+            {
                 let w = &limits[name];
                 if let Some(p) = number(&w["used_percentage"]).or_else(|| number(&w["utilization"]))
                 {
@@ -136,26 +144,33 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
                 }
             }
             if let Some(model) = v["model"]["display_name"].as_str() {
-                c.rows.push(format!("Модель   {model}"));
+                c.rows
+                    .push(crate::local_format!("Модель   {model}", "Model   {model}"));
             }
         }
         "GLM Usage" => {
             let limits = v.get("data").unwrap_or(v)["limits"]
                 .as_array()
-                .ok_or(EMPTY)?;
+                .ok_or(tr(EMPTY))?;
             for it in limits.iter().take(12) {
                 if let Some(p) = number(&it["percentage"]) {
                     let label = match it["unit"].as_u64() {
-                        Some(3) => "Часы",
-                        Some(6) => "Неделя",
-                        _ => "Лимит",
+                        Some(3) => {
+                            if crate::i18n::english() {
+                                "Hours"
+                            } else {
+                                "Часы"
+                            }
+                        }
+                        Some(6) => tr("Неделя"),
+                        _ => tr("Лимит"),
                     };
                     meter(&mut c, label, p, &it["nextResetTime"]);
                 }
             }
         }
         "Gemini Usage" => {
-            for b in v["buckets"].as_array().ok_or(EMPTY)?.iter().take(40) {
+            for b in v["buckets"].as_array().ok_or(tr(EMPTY))?.iter().take(40) {
                 if let (Some(name), Some(f)) =
                     (b["modelId"].as_str(), number(&b["remainingFraction"]))
                     && (0.0..=1.0).contains(&f)
@@ -166,8 +181,8 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
         }
         "Grok Usage" => {
             for (left, cap, label) in [
-                ("remainingQueries", "maxQueries", "Запросы"),
-                ("remainingTokens", "maxTokens", "Токены"),
+                ("remainingQueries", "maxQueries", tr("Запросы")),
+                ("remainingTokens", "maxTokens", tr("Токены")),
             ] {
                 if let (Some(left), Some(cap)) = (number(&v[left]), number(&v[cap]))
                     && cap > 0.
@@ -177,10 +192,10 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
                 }
             }
         }
-        _ => return Err(EMPTY.into()),
+        _ => return Err(tr(EMPTY).into()),
     }
     if c.value.is_empty() {
-        return Err(EMPTY.into());
+        return Err(tr(EMPTY).into());
     }
     Ok(c)
 }
@@ -229,7 +244,7 @@ pub fn codex_folder(dir: &std::path::Path) -> Result<Card> {
     let mut budget = 15000;
     list(dir, 0, &mut candidates, &mut budget);
     if budget == 0 {
-        return Err("Слишком много сессий. Укажите папку за месяц.".into());
+        return Err(tr("Слишком много сессий. Укажите папку за месяц.").into());
     }
     candidates.sort_unstable_by(|a, b| b.cmp(a));
     for (_, file) in candidates.into_iter().take(5) {
@@ -239,18 +254,18 @@ pub fn codex_folder(dir: &std::path::Path) -> Result<Card> {
             return Ok(card);
         }
     }
-    Err(EMPTY.into())
+    Err(tr(EMPTY).into())
 }
 
 pub fn codex(mut file: impl Read + Seek) -> Result<Card> {
     // Bound reads even for long sessions. Only token_count events are deserialized.
-    let end = file.seek(SeekFrom::End(0)).map_err(|_| EMPTY)?;
+    let end = file.seek(SeekFrom::End(0)).map_err(|_| tr(EMPTY))?;
     file.seek(SeekFrom::Start(end.saturating_sub(4 << 20)))
-        .map_err(|_| EMPTY)?;
+        .map_err(|_| tr(EMPTY))?;
     let mut bytes = Vec::new();
     file.take(4 << 20)
         .read_to_end(&mut bytes)
-        .map_err(|_| EMPTY)?;
+        .map_err(|_| tr(EMPTY))?;
     for b in bytes.rsplit(|b| *b == b'\n') {
         if b.len() > 65536 || !b.windows(13).any(|w| w == b"\"token_count\"") {
             continue;
@@ -263,28 +278,28 @@ pub fn codex(mut file: impl Read + Seek) -> Result<Card> {
             return Ok(card);
         }
     }
-    Err(EMPTY.into())
+    Err(tr(EMPTY).into())
 }
 
 pub fn cursor_export(bytes: &[u8]) -> Result<Card> {
     let mut reader = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .from_reader(bytes);
-    let header = reader.headers().map_err(|_| EMPTY)?;
+    let header = reader.headers().map_err(|_| tr(EMPTY))?;
     let field = |name: &str| header.iter().position(|s| s.eq_ignore_ascii_case(name));
-    let tokens = field("Total Tokens").ok_or("Нет столбца Total Tokens")?;
+    let tokens = field("Total Tokens").ok_or(tr("Нет столбца Total Tokens"))?;
     let cost = field("Cost");
     let (mut total, mut count, mut priced) = (0u64, 0usize, 0usize);
     let mut amount = 0.0;
     for row in reader.records() {
-        let row = row.map_err(|_| "Некорректный CSV")?;
+        let row = row.map_err(|_| tr("Некорректный CSV"))?;
         let n = row
             .get(tokens)
-            .ok_or(EMPTY)?
+            .ok_or(tr(EMPTY))?
             .replace(',', "")
             .parse::<u64>()
-            .map_err(|_| "Ошибка в числе токенов")?;
-        total = total.checked_add(n).ok_or(EMPTY)?;
+            .map_err(|_| tr("Ошибка в числе токенов"))?;
+        total = total.checked_add(n).ok_or(tr(EMPTY))?;
         count += 1;
         if let Some(x) = cost
             .and_then(|i| row.get(i))
@@ -295,11 +310,19 @@ pub fn cursor_export(bytes: &[u8]) -> Result<Card> {
             priced += 1;
         }
     }
-    let mut c = Card::new("Cursor • CSV", format!("{total} ток."));
-    c.rows.push(format!("Строк в выгрузке   {count}"));
+    let mut c = Card::new(
+        "Cursor • CSV",
+        crate::local_format!("{total} ток.", "{total} tokens"),
+    );
+    c.rows.push(crate::local_format!(
+        "Строк в выгрузке   {count}",
+        "Rows in export   {count}"
+    ));
     if priced > 0 && amount.is_finite() {
-        c.rows
-            .push(format!("По {priced} строкам со стоимостью   ${amount:.2}"));
+        c.rows.push(crate::local_format!(
+            "По {priced} строкам со стоимостью   ${amount:.2}",
+            "{priced} priced rows   ${amount:.2}"
+        ));
     }
     Ok(c)
 }

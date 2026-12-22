@@ -8,15 +8,15 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
         usage,
     };
     let mut card = Card::new(
-        catalog::title(id),
+        catalog::display(id),
         match id {
             "UV & Air" => "UV 3   AQI 32",
-            "Gmail" => "5 входящих",
-            "WhatsApp" => "3 сообщения",
+            "Gmail" => tr("5 входящих"),
+            "WhatsApp" => tr("3 сообщения"),
             "Currency" => "1 $   ⇄   0,92 €",
             "Stock" | "Stock Chart" => "199.32",
             "Metric" | "Crypto" => "65432.10",
-            "GitHub" => "3 новых",
+            "GitHub" => tr("3 новых"),
             "GitHub Overview" => "4 PR   •   78 ★",
             "DeepSeek Balance" => "$ 12.50",
             "Resend" => "287 / 291",
@@ -24,7 +24,7 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
             "Supabase" => "OK",
             "X Profile" | "TikTok" | "Instagram" | "YouTube" => "12 348",
             "DataFast" | "DataFast Chart" | "Plausible" => "3 107",
-            "Search Console" | "Dub" => "457 кликов",
+            "Search Console" | "Dub" => tr("457 кликов"),
             _ => "$ 1 249",
         },
     );
@@ -32,7 +32,7 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
         "UV & Air" => {}
         _ if net::is_weather(id) => {
             let today = Local::now().date_naive();
-            card.title = "Москва".into();
+            card.title = tr("Москва").into();
             card.weather = Some(Weather {
                 temp: 19.,
                 code: 2,
@@ -60,7 +60,7 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
             let labels = if id == "AI Limits" {
                 ["Claude", "ChatGPT"]
             } else {
-                ["Сеанс", "Неделя"]
+                [tr("Сеанс"), tr("Неделя")]
             };
             for (index, pct) in [48., 17.].into_iter().enumerate() {
                 card.meters.push(usage::Meter {
@@ -72,15 +72,19 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
             }
         }
         "DeepSeek Balance" => {
-            card.rows = ["Баланс    $12.50", "Сегодня    ≈$0.16", "7 дней    ≈$2.18"]
-                .map(String::from)
-                .into();
+            card.rows = [
+                tr("Баланс    $12.50"),
+                tr("Сегодня    ≈$0.16"),
+                tr("7 дней    ≈$2.18"),
+            ]
+            .map(String::from)
+            .into();
         }
         "Polar Overview" => {
             card.rows = [
-                "Сегодня    52.00 USD",
-                "7 дн.    264.00 USD",
-                "30 дн.    1249.00 USD",
+                tr("Сегодня    52.00 USD"),
+                tr("7 дн.    264.00 USD"),
+                tr("30 дн.    1249.00 USD"),
             ]
             .map(String::from)
             .into();
@@ -146,11 +150,11 @@ impl Shortcuts {
         std::thread::spawn(move || {
             use windows::Win32::UI::Shell::*;
             let folders = [
-                ("Рабочий стол", FOLDERID_Desktop),
-                ("Загрузки", FOLDERID_Downloads),
-                ("Документы", FOLDERID_Documents),
-                ("Изображения", FOLDERID_Pictures),
-                ("Музыка", FOLDERID_Music),
+                (tr("Рабочий стол"), FOLDERID_Desktop),
+                (tr("Загрузки"), FOLDERID_Downloads),
+                (tr("Документы"), FOLDERID_Documents),
+                (tr("Изображения"), FOLDERID_Pictures),
+                (tr("Музыка"), FOLDERID_Music),
             ]
             .into_iter()
             .filter_map(|(name, guid)| {
@@ -180,11 +184,13 @@ impl Shortcuts {
 
 fn section(i: usize) -> (&'static str, char) {
     let name = if i == 0 {
-        "Все виджеты"
+        tr("Все виджеты")
+    } else if i == 1 && veladock::i18n::english() {
+        "Clocks"
     } else if i == 4 {
-        "Приложения и файлы"
+        tr("Приложения и файлы")
     } else {
-        GROUPS[i - 1].0
+        tr(GROUPS[i - 1].0)
     };
     let icon = match i {
         0 => '\u{e80a}',
@@ -241,7 +247,7 @@ fn caption(u: &Ui, r: Rect, name: &str, active: bool) {
 
 impl Dock {
     fn categories(&mut self, u: &mut Ui) -> Response {
-        let query = tiles::query(u, &mut self.filter, "Поиск виджетов");
+        let query = tiles::query(u, &mut self.filter, tr("Поиск виджетов"));
         if query.changed() {
             self.selected_tile = Some(0);
             self.group = 0;
@@ -351,9 +357,9 @@ impl Dock {
             return;
         }
         let (label, code) = if folders {
-            ("Папки", '\u{e8d5}')
+            (tr("Папки"), '\u{e8d5}')
         } else {
-            ("Приложения", '\u{e71d}')
+            (tr("Приложения"), '\u{e71d}')
         };
         heading(u, label, code);
         let count = ((u.available_width() / 99.) as usize).max(1);
@@ -418,7 +424,7 @@ impl Dock {
                     if path.is_empty() {
                         match shell::choose(self.hwnd, true) {
                             Ok(Some(path)) if shell::local_path(&path) => self.pin(path),
-                            Ok(Some(_)) => self.alert("Выберите локальную папку"),
+                            Ok(Some(_)) => self.alert(tr("Выберите локальную папку")),
                             Err(e) => self.alert(&e.to_string()),
                             Ok(None) => continue,
                         }
@@ -474,8 +480,8 @@ impl Dock {
             .filter(|(name, _)| filter.is_empty() || name.to_lowercase().contains(filter))
             .map(|(name, p)| (*name, p.as_str()))
             .collect::<Vec<_>>();
-        if filter.is_empty() || "папки".contains(filter) {
-            dirs.push(("Другие папки", ""));
+        if filter.is_empty() || "папки".contains(filter) || "folders".contains(filter) {
+            dirs.push((tr("Другие папки"), ""));
         }
         self.launcher_grid(u, &apps, false);
         self.launcher_grid(u, &dirs, true);
@@ -498,7 +504,7 @@ impl Dock {
                 continue;
             }
             let id = tile.id;
-            let title = catalog::title(id);
+            let title = catalog::display(id);
             let mut b = rect;
             b.max.y += 23.;
             let active = self.cfg.layout.iter().any(|w| w == id);
@@ -522,7 +528,13 @@ impl Dock {
                     StrokeKind::Outside,
                 );
             }
-            caption(u, b, title, active);
+            let compact = match title {
+                "Analog Classic" => "Classic",
+                "Analog Classic Dark" => "Dark",
+                "Analog Minimal" => "Minimal",
+                _ => title,
+            };
+            caption(u, b, compact, active);
             if resp.clicked() {
                 self.select_widget(id);
             }
@@ -573,10 +585,15 @@ impl Dock {
                 .corner_radius(9)
                 .inner_margin(Margin::symmetric(7, 1))
                 .show(u, |u| u.weak(list.len().to_string()));
-            u.weak(format!("{} на панели", self.cfg.layout.len()));
+            u.weak(veladock::local_format!(
+                "{} на панели",
+                "{} on dock",
+                self.cfg.layout.len()
+            ));
             if width > 535. {
-                u.weak("·  Примеры")
-                    .on_hover_text("Отключённые виджеты показаны с демонстрационными данными.");
+                u.weak(tr("·  Примеры")).on_hover_text(tr(
+                    "Отключённые виджеты показаны с демонстрационными данными.",
+                ));
             }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 close = tiles::close(u)
@@ -615,7 +632,7 @@ impl Dock {
                     }
                 }
                 if list.is_empty() && !found {
-                    u.weak("По этому запросу ничего не найдено");
+                    u.weak(tr("По этому запросу ничего не найдено"));
                 }
             });
     }

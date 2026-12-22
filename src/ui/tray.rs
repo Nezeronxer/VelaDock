@@ -81,8 +81,8 @@ impl Dock {
     }
 
     pub(super) fn tray_options(&mut self, u: &mut Ui) {
-        u.weak("Закреплённые значки показываются в ряд. Правая кнопка открывает меню программы. Кнопка обновления заново получает значки из Windows.");
-        if u.button("Обновить список из Windows").clicked() {
+        u.weak(tr("Закреплённые значки показываются в ряд. Правая кнопка открывает меню программы. Кнопка обновления заново получает значки из Windows."));
+        if u.button(tr("Обновить список из Windows")).clicked() {
             self.dispatch(Control::Tray, Request::Choose);
             return;
         }
@@ -115,7 +115,9 @@ impl Dock {
             });
         }
         if pins.is_empty() && choices.is_empty() {
-            u.label("Нет доступных значков. Откройте приложение со значком в трее.");
+            u.label(tr(
+                "Нет доступных значков. Откройте приложение со значком в трее.",
+            ));
         }
         if let Some((on, pin)) = change {
             if on {

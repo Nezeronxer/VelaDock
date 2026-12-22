@@ -28,7 +28,7 @@ impl Dock {
             u.painter(),
             label - vec2(0., 9.),
             r.width() - 158.,
-            "Снимок сохранён",
+            tr("Снимок сохранён"),
             strong(13.),
             fg,
         );
@@ -45,11 +45,11 @@ impl Dock {
             fg.gamma_multiply(0.65),
         );
         let button = Rect::from_center_size(r.right_center() - vec2(69., 0.), vec2(70., 30.));
-        if u.put(button, Button::new("Папка").corner_radius(15))
+        if u.put(button, Button::new(tr("Папка")).corner_radius(15))
             .clicked()
         {
             if shell::apps::reveal(path).is_err() {
-                self.alert("Файл недоступен");
+                self.alert(tr("Файл недоступен"));
             }
             self.dismiss();
         } else if u
@@ -80,10 +80,10 @@ impl Dock {
         let s = r.height() / 52.;
         let p = ui.painter();
         let controls = [
-            ('\u{e7fb}', "▣", self.accent(), "Экран"),
-            ('\u{e8f9}', "▤", rgb(140, 90, 247), "Окно"),
-            ('\u{e7a8}', "✛", GREEN, "Зона"),
-            ('\u{e8b7}', "…", fg.gamma_multiply(0.67), "Папка"),
+            ('\u{e7fb}', "▣", self.accent(), tr("Экран")),
+            ('\u{e8f9}', "▤", rgb(140, 90, 247), tr("Окно")),
+            ('\u{e7a8}', "✛", GREEN, tr("Зона")),
+            ('\u{e8b7}', "…", fg.gamma_multiply(0.67), tr("Папка")),
         ];
         for (i, &slot) in slots.iter().enumerate() {
             let at = pos2(r.left() + w * (i as f32 + 0.5), r.center().y);
@@ -117,7 +117,7 @@ impl Dock {
                         ui,
                         at + vec2(0., 15. * s),
                         if slots.len() == 1 {
-                            "Открыть папку снимков"
+                            tr("Открыть папку снимков")
                         } else {
                             title
                         },
@@ -153,7 +153,7 @@ impl Dock {
 
     pub(super) fn shot_menu(&mut self, u: &mut Ui) {
         if let Some(path) = self.shot.path.clone() {
-            if u.button("Скопировать текст со снимка").clicked() {
+            if u.button(tr("Скопировать текст со снимка")).clicked() {
                 self.go(if self.context == "Recent Screenshots" {
                     "Recent Screenshots"
                 } else {
@@ -176,16 +176,16 @@ impl Dock {
     pub(super) fn shots_panel(&mut self, u: &mut Ui) {
         u.horizontal_wrapped(|u| {
             for (label, kind) in [
-                ("Экран", Capture::Screen),
-                ("Окно", Capture::Window),
-                ("Область", Capture::Area),
+                (tr("Экран"), Capture::Screen),
+                (tr("Окно"), Capture::Window),
+                (tr("Область"), Capture::Area),
             ] {
                 if u.button(label).clicked() {
                     self.dismiss();
                     self.capture = Some(kind);
                 }
             }
-            if u.button("Папка").clicked() {
+            if u.button(tr("Папка")).clicked() {
                 let path = screen::folder();
                 if std::fs::create_dir_all(&path).is_ok() {
                     shell::open(&path.to_string_lossy());
@@ -193,7 +193,7 @@ impl Dock {
             }
         });
         if self.recent.shots().is_empty() {
-            u.weak("Здесь появятся три последних снимка.");
+            u.weak(tr("Здесь появятся три последних снимка."));
             return;
         }
         u.horizontal(|u| {
@@ -225,7 +225,7 @@ impl Dock {
                     }
                     if u.add_enabled(
                         self.shot.pending.is_none(),
-                        Button::new("Скопировать текст"),
+                        Button::new(tr("Скопировать текст")),
                     )
                     .clicked()
                     {
@@ -239,13 +239,13 @@ impl Dock {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     u.horizontal(|u| {
                         u.spinner();
-                        u.weak("Распознавание на компьютере…");
+                        u.weak(tr("Распознавание на компьютере…"));
                     });
                     u.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(80));
                     return;
                 }
-                Err(_) => Err("Распознавание недоступно".into()),
+                Err(_) => Err(tr("Распознавание недоступно").into()),
                 Ok(v) => v,
             };
             self.shot.pending = None;
@@ -253,11 +253,12 @@ impl Dock {
                 Ok(t) => {
                     if self.shot.initial == clipboard_version() {
                         u.ctx().copy_text(t.clone());
-                        self.alert("Текст скопирован");
+                        self.alert(tr("Текст скопирован"));
                     } else {
-                        self.err =
-                            "Буфер обмена изменился. Нажмите «Копировать», чтобы заменить текст."
-                                .into();
+                        self.err = tr(
+                            "Буфер обмена изменился. Нажмите «Копировать», чтобы заменить текст.",
+                        )
+                        .into();
                     }
                     self.shot.text = t;
                 }
@@ -266,10 +267,10 @@ impl Dock {
         }
         if !self.shot.text.is_empty() {
             u.separator();
-            if u.button("Копировать").clicked() {
+            if u.button(tr("Копировать")).clicked() {
                 u.ctx().copy_text(self.shot.text.clone());
                 self.err.clear();
-                self.alert("Текст скопирован");
+                self.alert(tr("Текст скопирован"));
             }
             u.add(
                 TextEdit::multiline(&mut self.shot.text)
@@ -277,8 +278,10 @@ impl Dock {
                     .desired_rows(4),
             );
         } else {
-            u.weak("Распознавание выполняет Windows. Язык зависит от установленных пакетов.");
-            if u.link("Языки Windows").clicked() {
+            u.weak(tr(
+                "Распознавание выполняет Windows. Язык зависит от установленных пакетов.",
+            ));
+            if u.link(tr("Языки Windows")).clicked() {
                 shell::open("ms-settings:regionlanguage");
             }
         }

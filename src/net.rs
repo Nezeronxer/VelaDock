@@ -6,6 +6,7 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
+use veladock::i18n::tr;
 use veladock::{
     GROUPS, Settings,
     feeds::{self, Card, number},
@@ -88,7 +89,8 @@ fn key(id: &str) -> Result<String> {
 fn stored(id: &str) -> Result<String> {
     unsafe {
         let mut p = ptr::null_mut();
-        CredReadW(&token_name(id), CRED_TYPE_GENERIC, None, &mut p).map_err(|_| "Нужен ключ")?;
+        CredReadW(&token_name(id), CRED_TYPE_GENERIC, None, &mut p)
+            .map_err(|_| tr("Нужен ключ"))?;
         let n = (*p).CredentialBlobSize as usize;
         let value = if n > 0 && !(*p).CredentialBlob.is_null() {
             String::from_utf8_lossy(std::slice::from_raw_parts((*p).CredentialBlob, n)).into_owned()
@@ -97,26 +99,28 @@ fn stored(id: &str) -> Result<String> {
         };
         CredFree(p.cast());
         if value.is_empty() || value.chars().any(|c| c.is_control()) {
-            return Err("Проверьте ключ".into());
+            return Err(tr("Проверьте ключ").into());
         }
         Ok(value)
     }
 }
 fn request(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<Value> {
     let bytes = download(host, path, headers, body)?;
-    serde_json::from_slice(&bytes).map_err(|_| "Некорректный ответ".into())
+    serde_json::from_slice(&bytes).map_err(|_| tr("Некорректный ответ").into())
 }
 fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<Vec<u8>> {
     let fail = |e: windows::core::Error| match e.code().0 as u32 & 0xffff {
-        ERROR_WINHTTP_NAME_NOT_RESOLVED => "Не найден сервер. Проверьте подключение к сети".into(),
-        ERROR_WINHTTP_TIMEOUT => "Сервер не ответил вовремя".into(),
+        ERROR_WINHTTP_NAME_NOT_RESOLVED => {
+            tr("Не найден сервер. Проверьте подключение к сети").into()
+        }
+        ERROR_WINHTTP_TIMEOUT => tr("Сервер не ответил вовремя").into(),
         ERROR_WINHTTP_CANNOT_CONNECT | ERROR_WINHTTP_CONNECTION_ERROR => {
-            "Нет соединения с сервером".into()
+            tr("Нет соединения с сервером").into()
         }
         ERROR_WINHTTP_SECURE_FAILURE | ERROR_WINHTTP_SECURE_CERT_DATE_INVALID => {
-            "Windows не смогла проверить защищённое соединение".into()
+            tr("Windows не смогла проверить защищённое соединение").into()
         }
-        ERROR_WINHTTP_INVALID_SERVER_RESPONSE => "Не удалось прочитать ответ сервера".into(),
+        ERROR_WINHTTP_INVALID_SERVER_RESPONSE => tr("Не удалось прочитать ответ сервера").into(),
         _ => e.to_string(),
     };
     unsafe {
@@ -190,7 +194,7 @@ fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result
                 break;
             }
             if data.len() + len as usize > limit {
-                return Err("Ответ слишком большой".into());
+                return Err(tr("Ответ слишком большой").into());
             }
             data.extend_from_slice(&b[..len as usize]);
         }
@@ -220,7 +224,7 @@ pub fn inbox(folder: veladock::mail::Folder, query: String, cursor: Option<Strin
             let auth = format!("Authorization: Bearer {key}\r\n");
             veladock::mail::page(folder, &query, cursor.as_deref(), |path| {
                 if stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
-                    return Err("Запрос отменён".into());
+                    return Err(tr("Запрос отменён").into());
                 }
                 request(
                     "gmail.googleapis.com",
@@ -230,7 +234,7 @@ pub fn inbox(folder: veladock::mail::Folder, query: String, cursor: Option<Strin
                 )
                 .map_err(|e| {
                     if e == "HTTP 403" {
-                        "Проверьте доступ к Gmail API и войдите с разрешением на чтение писем"
+                        tr("Проверьте доступ к Gmail API и войдите с разрешением на чтение писем")
                             .into()
                     } else {
                         e
@@ -247,7 +251,7 @@ pub fn inbox(folder: veladock::mail::Folder, query: String, cursor: Option<Strin
 }
 
 pub fn wallpapers(collection: usize, page: u16) -> Result<Vec<veladock::wallpaper::Item>> {
-    let path = veladock::wallpaper::query(collection, page).ok_or("Нет такой подборки")?;
+    let path = veladock::wallpaper::query(collection, page).ok_or(tr("Нет такой подборки"))?;
     let auth = stored("Wallhaven")
         .map(|key| format!("X-API-Key: {key}\r\n"))
         .unwrap_or_default();
@@ -257,9 +261,9 @@ pub fn wallpapers(collection: usize, page: u16) -> Result<Vec<veladock::wallpape
 
 pub fn wallpaper_file(item: &veladock::wallpaper::Item, preview: bool) -> Result<Vec<u8>> {
     let veladock::wallpaper::Item::Web { id, extension } = item else {
-        return Err("Нужна сетевая подборка".into());
+        return Err(tr("Нужна сетевая подборка").into());
     };
-    let prefix = id.get(..2).ok_or("Неизвестная фотография")?;
+    let prefix = id.get(..2).ok_or(tr("Неизвестная фотография"))?;
     let (host, path) = if preview {
         ("th.wallhaven.cc", format!("/lg/{prefix}/{id}.jpg"))
     } else {
@@ -291,7 +295,7 @@ pub fn answer(question: String) -> Receiver<Result<String>> {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(12000).collect())
-                .ok_or("Модель не вернула ответ".into())
+                .ok_or(tr("Модель не вернула ответ").into())
         };
         let _ = tx.send(read());
     });
@@ -344,14 +348,14 @@ pub fn needs_key(id: &str) -> bool {
 fn local_file(path: &str, limit: usize) -> Result<Vec<u8>> {
     use std::io::Read;
     if !crate::shell::local_path(path) {
-        return Err("Укажите локальный файл".into());
+        return Err(tr("Укажите локальный файл").into());
     }
     let mut data = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut data))
-        .map_err(|_| "Нет файла")?;
+        .map_err(|_| tr("Нет файла"))?;
     if data.len() > limit {
-        return Err("Файл слишком большой".into());
+        return Err(tr("Файл слишком большой").into());
     }
     Ok(data)
 }
@@ -364,12 +368,12 @@ fn calendar(cfg: &Settings) -> Card {
         let imported = data.and_then(|bytes| {
             agenda::ics(
                 &mut c.events,
-                std::str::from_utf8(&bytes).map_err(|_| "Нужен ICS в UTF-8")?,
+                std::str::from_utf8(&bytes).map_err(|_| tr("Нужен ICS в UTF-8"))?,
             )
         });
         let info = match imported {
-            Ok(0) => "события загружены".into(),
-            Ok(n) => format!("пропущено {n}"),
+            Ok(0) => tr("события загружены").into(),
+            Ok(n) => veladock::local_format!("пропущено {n}", "skipped {n}"),
             Err(e) => e,
         };
         c.rows.push(format!("{label} • {info}"));
@@ -380,7 +384,7 @@ fn calendar(cfg: &Settings) -> Card {
     if cfg.calendars[2] {
         let data = stored(ICLOUD).and_then(|link| {
             let (host, path) =
-                agenda::icloud_link(&link).ok_or("Нужна опубликованная ссылка iCloud")?;
+                agenda::icloud_link(&link).ok_or(tr("Нужна опубликованная ссылка iCloud"))?;
             download(host, path, "Accept: text/calendar\r\n", None)
         });
         import(ICLOUD, data);
@@ -417,11 +421,11 @@ fn calendar(cfg: &Settings) -> Card {
                 let partial =
                     doc["nextPageToken"].is_string() || doc["@odata.nextLink"].is_string();
                 Ok(if partial {
-                    "первая страница".into()
+                    tr("первая страница").into()
                 } else if n > 0 {
-                    format!("пропущено {n}")
+                    veladock::local_format!("пропущено {n}", "skipped {n}")
                 } else {
-                    "90 дней".into()
+                    tr("90 дней").into()
                 })
             })
             .unwrap_or_else(|e| e);
@@ -433,7 +437,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     if id == "Calendar" {
         return Ok(calendar(cfg));
     }
-    let invalid = "Нет данных";
+    let invalid = tr("Нет данных");
     let opt = source(cfg, id);
     let lower = opt.to_lowercase();
     if lower.ends_with(".json") {
@@ -442,7 +446,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             return Ok(card);
         }
         if is_weather(id) || id == "Currency" {
-            let doc = serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?;
+            let doc = serde_json::from_slice(&bytes).map_err(|_| tr("Ошибка в JSON"))?;
             return if id == "Currency" {
                 feeds::rates(&doc)
             } else if id == "UV & Air" {
@@ -455,16 +459,16 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         if revenue::store(id).is_some() {
             return revenue::parse(
                 id,
-                &serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?,
+                &serde_json::from_slice(&bytes).map_err(|_| tr("Ошибка в JSON"))?,
                 chrono::Utc::now().date_naive(),
             )?
             .card(id, "", "");
         }
         if veladock::usage::SOURCES.contains(&id) {
-            let doc = serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?;
+            let doc = serde_json::from_slice(&bytes).map_err(|_| tr("Ошибка в JSON"))?;
             return veladock::usage::parse(id, &doc);
         }
-        return Err("Проверьте формат карточки".into());
+        return Err(tr("Проверьте формат карточки").into());
     }
     if id == "Total Revenue" {
         return revenue::total(cfg, |name| sales(name, source(cfg, name)));
@@ -478,13 +482,15 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     }
     if id == "ChatGPT Usage" && lower.ends_with(".jsonl") {
         if !crate::shell::local_path(opt) {
-            return Err("Укажите локальный файл Codex".into());
+            return Err(tr("Укажите локальный файл Codex").into());
         }
-        return veladock::usage::codex(std::fs::File::open(opt).map_err(|_| "Нет файла Codex")?);
+        return veladock::usage::codex(
+            std::fs::File::open(opt).map_err(|_| tr("Нет файла Codex"))?,
+        );
     }
     if matches!(id, "OpenCode Usage" | "OpenCode Plan Usage") && lower.ends_with(".db") {
         if !crate::shell::local_path(opt) {
-            return Err("Укажите локальный opencode.db".into());
+            return Err(tr("Укажите локальный opencode.db").into());
         }
         return veladock::opencode::read(opt, id == "OpenCode Plan Usage");
     }
@@ -495,7 +501,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         let mut card = Card::new("AI Limits", "");
         for service in &cfg.ai {
             if !veladock::usage::SOURCES.contains(&service.as_str()) {
-                return Err("Выберите два сервиса".into());
+                return Err(tr("Выберите два сервиса").into());
             }
             let result = get(service, cfg).unwrap_or_else(|e| Card::new(service, e));
             let name = service.split_whitespace().next().unwrap_or(service);
@@ -508,7 +514,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         return veladock::usage::parse(id, &doc);
     }
     if veladock::usage::SOURCES.contains(&id) {
-        return Err("Выберите файл".into());
+        return Err(tr("Выберите файл").into());
     }
     if is_weather(id) {
         let geo = json(
@@ -516,7 +522,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             &format!("/v1/search?name={}&count=1&language=ru", enc(&cfg.city)),
         )?;
         let city = &geo["results"][0];
-        let lat = number(&city["latitude"]).ok_or("Город не найден")?;
+        let lat = number(&city["latitude"]).ok_or(tr("Город не найден"))?;
         let lon = number(&city["longitude"]).ok_or(invalid)?;
         if id == "UV & Air" {
             let data = json(
@@ -540,7 +546,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     let mut card = Card::new(id, "");
     match id {
         "WhatsApp" if cfg.whatsapp_notifications => return crate::notifications::whatsapp(),
-        "WhatsApp" => return Err("Подключить".into()),
+        "WhatsApp" => return Err(tr("Подключить").into()),
         "Currency" => {
             return feeds::rates(&json("open.er-api.com", "/v6/latest/USD")?).ok_or(invalid.into());
         }
@@ -571,7 +577,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                     }
                 }
             }
-            card.value = card.rows.first().ok_or("Выберите акции")?.clone();
+            card.value = card.rows.first().ok_or(tr("Выберите акции"))?.clone();
         }
         "Crypto" | "Metric" => {
             let t = if id == "Crypto" {
@@ -580,7 +586,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 &cfg.metric
             };
             if !feeds::ticker(t) {
-                return Err("Проверьте пару".into());
+                return Err(tr("Проверьте пару").into());
             }
             let (host, path) = if cfg.binance {
                 (
@@ -594,9 +600,10 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 )
             };
             let mut result =
-                feeds::crypto(t, &json(host, &path)?).ok_or("Проверьте торговую пару")?;
-            result.rows.push(format!(
+                feeds::crypto(t, &json(host, &path)?).ok_or(tr("Проверьте торговую пару"))?;
+            result.rows.push(veladock::local_format!(
                 "{} • 24 часовые свечи",
+                "{} • 24 hourly candles",
                 if cfg.binance { "Binance" } else { "Kraken" }
             ));
             return Ok(result);
@@ -613,7 +620,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             let _guard = CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner());
             if stored(id).ok().as_deref() != Some(&token) || stored(DEEPSEEK_HISTORY).ok() != before
             {
-                return Err("Данные изменились. Обновите ещё раз.".into());
+                return Err(tr("Данные изменились. Обновите ещё раз.").into());
             }
             let mut history: revenue::Spending = before
                 .as_deref()
@@ -623,7 +630,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
             let raw = serde_json::to_string(&history).map_err(|_| invalid)?;
             if write_key(DEEPSEEK_HISTORY, &raw).is_err() {
                 data.rows
-                    .push("Не удалось сохранить историю баланса.".into());
+                    .push(tr("Не удалось сохранить историю баланса.").into());
             }
             return Ok(data);
         }
@@ -648,7 +655,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                     );
                 },
             )?;
-            card.value = format!("{}{more} новых", card.rows.len());
+            card.value = veladock::local_format!("{}{more} новых", "{}{more} new", card.rows.len());
             if id == "GitHub Overview" {
                 let prs = bearer(
                     "api.github.com",
@@ -682,7 +689,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 || opt.len() > 39
                 || !opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             {
-                return Err("Имя GitHub".into());
+                return Err(tr("Имя GitHub").into());
             }
             if let Ok(token) = key(id) {
                 let body = serde_json::json!({"query":"query($name: String!) { user(login:$name) { contributionsCollection { contributionCalendar { weeks { contributionDays { date contributionCount } } } } } }","variables":{"name":opt}});
@@ -693,7 +700,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                     Some(&body.to_string()),
                 )?;
                 return veladock::activity::graphql(opt, &data)
-                    .ok_or("Нет календаря GitHub".into());
+                    .ok_or(tr("Нет календаря GitHub").into());
             }
             let raw = download(
                 "github.com",
@@ -706,7 +713,8 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 std::str::from_utf8(&raw).map_err(|_| invalid)?,
             )
             .ok_or(
-                "Календарь недоступен. Проверьте имя пользователя или подключите GraphQL.".into(),
+                tr("Календарь недоступен. Проверьте имя пользователя или подключите GraphQL.")
+                    .into(),
             );
         }
         "Gmail" => {
@@ -716,9 +724,15 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                 id,
             )?;
             let unread = v["messagesUnread"].as_u64().ok_or(invalid)?;
-            card.value = format!("Входящие   {}", veladock::mail::count(unread));
-            card.rows
-                .push(format!("Непрочитанных во входящих — {unread}"));
+            card.value = veladock::local_format!(
+                "Входящие   {}",
+                "Inbox   {}",
+                veladock::mail::count(unread)
+            );
+            card.rows.push(veladock::local_format!(
+                "Непрочитанных во входящих — {unread}",
+                "Unread in inbox — {unread}"
+            ));
         }
         "YouTube" => {
             let v = json(
@@ -736,7 +750,7 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
         }
         "LeetCode Stats" => {
             if opt.is_empty() {
-                return Err("Имя LeetCode".into());
+                return Err(tr("Имя LeetCode").into());
             }
             let query = |extra: &str| {
                 let body = serde_json::json!({"query":format!("query($name: String!) {{ matchedUser(username:$name) {{ submitStats {{ acSubmissionNum {{ difficulty count }} }} {extra} }} }}"),"variables":{"name":opt}});
@@ -754,11 +768,11 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                     .is_some_and(|a| a.iter().any(|e| e["path"][1] == "userCalendar"))
             {
                 data = query("")?;
-                card.rows.push("Календарь пользователя закрыт.".into());
+                card.rows.push(tr("Календарь пользователя закрыт.").into());
             }
             let u = &data["data"]["matchedUser"];
             card.title = if let Some(n) = u["userCalendar"]["streak"].as_u64() {
-                format!("Серия • {n}")
+                veladock::local_format!("Серия • {n}", "Streak • {n}")
             } else {
                 opt.into()
             };
@@ -771,8 +785,9 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
                     }
                 }
             }
-            card.value = format!(
+            card.value = veladock::local_format!(
                 "{} задач",
+                "{} problems",
                 u["submitStats"]["acSubmissionNum"][0]["count"]
                     .as_u64()
                     .ok_or(invalid)?
@@ -848,7 +863,7 @@ impl Feeds {
             let value = match rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => return true,
-                Err(_) => Err("Ошибка загрузки".into()),
+                Err(_) => Err(tr("Ошибка загрузки").into()),
             };
             if shared_weather(id) {
                 for tile in cfg.layout.iter().filter(|k| shared_weather(k)) {
@@ -967,7 +982,7 @@ fn sales(id: &str, opt: &str) -> Result<revenue::Sales> {
         let bytes = local_file(opt, 1 << 20)?;
         return revenue::parse(
             id,
-            &serde_json::from_slice(&bytes).map_err(|_| "Ошибка в JSON")?,
+            &serde_json::from_slice(&bytes).map_err(|_| tr("Ошибка в JSON"))?,
             today,
         );
     }
@@ -1022,7 +1037,7 @@ fn sales(id: &str, opt: &str) -> Result<revenue::Sales> {
                     || opt.len() > 63
                     || !opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 {
-                    return Err("Укажите магазин".into());
+                    return Err(tr("Укажите магазин").into());
                 }
                 request(
                     &format!("{opt}.myshopify.com"),
@@ -1042,7 +1057,7 @@ fn sales(id: &str, opt: &str) -> Result<revenue::Sales> {
                 ),
                 id,
             ),
-            _ => Err("Выберите магазин".into()),
+            _ => Err(tr("Выберите магазин").into()),
         }
     })
 }
@@ -1050,7 +1065,7 @@ fn sales(id: &str, opt: &str) -> Result<revenue::Sales> {
 fn services(id: &str, opt: &str) -> Result<Card> {
     let now = chrono::Utc::now().date_naive();
     let ago = |days| now - chrono::Duration::days(days);
-    let invalid = "Сервис не вернул данные";
+    let invalid = tr("Сервис не вернул данные");
     let post = |host: &str, path: &str, body: Value| {
         request(
             host,
@@ -1141,7 +1156,7 @@ fn services(id: &str, opt: &str) -> Result<Card> {
             c.value = if services.iter().all(|s| s["healthy"] == true) {
                 "OK"
             } else {
-                "Проверить"
+                tr("Проверить")
             }
             .into();
             let response = bearer(
@@ -1152,10 +1167,17 @@ fn services(id: &str, opt: &str) -> Result<Card> {
             if let Some(requests) = response.as_ref().ok().and_then(feeds::supabase_count) {
                 c.title = format!("Supabase   {}", c.value);
                 c.value = format!("{requests} API");
-                c.rows.insert(0, format!("Запросы API   {requests}"));
+                c.rows.insert(
+                    0,
+                    veladock::local_format!(
+                        "Запросы API   {requests}",
+                        "API requests   {requests}"
+                    ),
+                );
             } else {
-                c.rows
-                    .push("Счётчик API недоступен. Проверьте право analytics_usage_read.".into());
+                c.rows.push(
+                    tr("Счётчик API недоступен. Проверьте право analytics_usage_read.").into(),
+                );
             }
         }
         "Plausible" => {
@@ -1177,7 +1199,11 @@ fn services(id: &str, opt: &str) -> Result<Card> {
         }
         "Dub" => {
             let v = bearer("api.dub.co", "/analytics?event=clicks&interval=7d", id)?;
-            c.value = format!("{} кликов", v["clicks"].as_u64().ok_or(invalid)?);
+            c.value = veladock::local_format!(
+                "{} кликов",
+                "{} clicks",
+                v["clicks"].as_u64().ok_or(invalid)?
+            );
         }
         "Search Console" => {
             let end = chrono::Utc::now()
@@ -1204,7 +1230,7 @@ fn services(id: &str, opt: &str) -> Result<Card> {
             return feeds::visitors(id, now, &week(ago(13), ago(7))?, &week(ago(6), now)?, None)
                 .ok_or(invalid.into());
         }
-        _ => return Err("Укажите источник".into()),
+        _ => return Err(tr("Укажите источник").into()),
     }
     Ok(c)
 }

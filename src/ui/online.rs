@@ -29,12 +29,12 @@ impl Mailbox {
             match job.result.try_recv() {
                 Ok(Ok(page)) => self.page = Some(page),
                 Ok(Err(e)) => self.error = e,
-                Err(TryRecvError::Disconnected) => self.error = "Нет ответа Gmail".into(),
+                Err(TryRecvError::Disconnected) => self.error = tr("Нет ответа Gmail").into(),
                 Err(TryRecvError::Empty) => {
                     u.horizontal(|u| {
                         u.spinner();
-                        u.label("Загрузка заголовков…");
-                        if u.button("Отмена").clicked() {
+                        u.label(tr("Загрузка заголовков…"));
+                        if u.button(tr("Отмена")).clicked() {
                             self.pending = None;
                         }
                     });
@@ -47,9 +47,9 @@ impl Mailbox {
         }
         u.horizontal_wrapped(|u| {
             for (f, title) in [
-                (Folder::Inbox, "Входящие"),
-                (Folder::Unread, "Непрочитанные"),
-                (Folder::Starred, "Помеченные"),
+                (Folder::Inbox, tr("Входящие")),
+                (Folder::Unread, tr("Непрочитанные")),
+                (Folder::Starred, tr("Помеченные")),
             ] {
                 if u.selectable_label(f == self.folder, title).clicked() {
                     self.folder = f;
@@ -63,14 +63,14 @@ impl Mailbox {
                 TextEdit::singleline(&mut self.query)
                     .char_limit(320)
                     .desired_width((u.available_width() - 85.).max(100.))
-                    .hint_text("Поиск в Gmail"),
+                    .hint_text(tr("Поиск в Gmail")),
             );
             if input.changed() {
                 self.cursors.clear();
                 self.page = None;
                 self.error.clear();
             }
-            if u.button("Найти").clicked()
+            if u.button(tr("Найти")).clicked()
                 || input.lost_focus() && u.input(|i| i.key_pressed(Key::Enter))
             {
                 self.cursors.clear();
@@ -83,7 +83,7 @@ impl Mailbox {
         if let Some(page) = &self.page {
             let mut go = false;
             if page.items.is_empty() {
-                u.weak("Писем нет");
+                u.weak(tr("Писем нет"));
             }
             for row in &page.items {
                 u.separator();
@@ -98,7 +98,7 @@ impl Mailbox {
                 });
                 let star = if row.starred { "★ " } else { "" };
                 let title = if row.title.is_empty() {
-                    "(без темы)"
+                    tr("(без темы)")
                 } else {
                     &row.title
                 };
@@ -110,12 +110,12 @@ impl Mailbox {
                 }
             }
             u.horizontal(|u| {
-                if !self.cursors.is_empty() && u.button("Назад").clicked() {
+                if !self.cursors.is_empty() && u.button(tr("Назад")).clicked() {
                     self.cursors.pop();
                     go = true;
                 }
                 if let Some(next) = &page.next
-                    && u.button("Далее").clicked()
+                    && u.button(tr("Далее")).clicked()
                 {
                     self.cursors.push(next.clone());
                     go = true;
@@ -125,7 +125,9 @@ impl Mailbox {
                 self.load();
             }
         }
-        u.weak("Список и поиск требуют доступа на чтение. Письмо откроется в Gmail в браузере.");
+        u.weak(tr(
+            "Список и поиск требуют доступа на чтение. Письмо откроется в Gmail в браузере.",
+        ));
         u.separator();
     }
 }
@@ -246,7 +248,7 @@ pub(super) fn quote_tile(u: &Ui, r: Rect, id: &str, quote: &veladock::feeds::Car
         let tag = p.text(
             pos2(end, y - 11. * s),
             Align2::RIGHT_CENTER,
-            change,
+            tr(change),
             strong(10. * s),
             tone,
         );
@@ -295,7 +297,7 @@ pub(super) fn quote_tile(u: &Ui, r: Rect, id: &str, quote: &veladock::feeds::Car
         p.text(
             pos2(x, y + 16. * s),
             Align2::LEFT_CENTER,
-            change,
+            tr(change),
             strong(10.5 * s),
             tone,
         );
@@ -307,9 +309,9 @@ impl Dock {
         use veladock::markets;
         let single = id != "Stock Watchlist";
         let (field, title) = match id {
-            "Stock" => (&mut self.cfg.stock, "Котировка"),
-            "Stock Chart" => (&mut self.cfg.ticker, "График акции"),
-            _ => (&mut self.cfg.tickers, "Список акций"),
+            "Stock" => (&mut self.cfg.stock, tr("Котировка")),
+            "Stock Chart" => (&mut self.cfg.ticker, tr("График акции")),
+            _ => (&mut self.cfg.tickers, tr("Список акций")),
         };
         let picked = markets::symbols(field);
         let mut selection = None;
@@ -326,7 +328,7 @@ impl Dock {
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 close = tiles::close(u);
                 if !picked.is_empty() || !src.is_empty() {
-                    clear = u.add(Button::new("Отключить").frame(false)).clicked();
+                    clear = u.add(Button::new(tr("Отключить")).frame(false)).clicked();
                 }
             });
         });
@@ -334,7 +336,7 @@ impl Dock {
             self.dismiss();
             return;
         }
-        let query = tiles::query(u, &mut self.edit, "Компания или тикер");
+        let query = tiles::query(u, &mut self.edit, tr("Компания или тикер"));
         let options = markets::choices(&self.edit, &picked);
         if query.lost_focus() && u.input(|i| i.key_pressed(Key::Enter)) {
             if let Some((s, _)) = options.first() {
@@ -351,7 +353,7 @@ impl Dock {
             .show(u, |u| {
                 u.spacing_mut().item_spacing.y = 2.;
                 if options.is_empty() {
-                    u.weak("Проверьте название или тикер");
+                    u.weak(tr("Проверьте название или тикер"));
                 }
                 for (symbol, company) in options {
                     let on = picked.iter().any(|s| symbol.eq_ignore_ascii_case(s));
@@ -423,7 +425,7 @@ impl Dock {
                             let tag = p.text(
                                 pos2(end, left.y),
                                 Align2::RIGHT_CENTER,
-                                change,
+                                tr(change),
                                 strong(11.),
                                 tone,
                             );
@@ -455,19 +457,19 @@ impl Dock {
         u.horizontal(|u| {
             files::browse(u, self.hwnd, src, &mut self.err, false);
             if quote.is_some_and(|c| c.stale) {
-                u.weak("«Ранее» — последняя цена до потери связи.");
+                u.weak(tr("«Ранее» — последняя цена до потери связи."));
             } else if !self.err.is_empty() {
                 u.colored_label(RED, short(&self.err, 30))
                     .on_hover_text(&self.err);
             } else if !src.is_empty() {
-                u.weak("Данные из файла").on_hover_text(src.as_str());
+                u.weak(tr("Данные из файла")).on_hover_text(src.as_str());
             } else if !single && picked.len() == 5 {
-                u.weak("Чтобы добавить акцию, снимите одну галочку.");
+                u.weak(tr("Чтобы добавить акцию, снимите одну галочку."));
             } else {
                 u.weak(if single {
-                    "Выберите одну акцию"
+                    tr("Выберите одну акцию")
                 } else {
-                    "На панели видны первые три акции"
+                    tr("На панели видны первые три акции")
                 });
             }
         });
@@ -520,7 +522,7 @@ impl Dock {
                 self.feeds.refresh(id);
                 self.err.clear();
                 self.save();
-                self.alarm = format!("{} подключён", name);
+                self.alarm = veladock::local_format!("{} подключён", "{} connected", name);
             }
             Err(e) => {
                 self.err = e.clone();
@@ -531,34 +533,38 @@ impl Dock {
     }
     pub(super) fn sign_in(&mut self, u: &mut Ui, service: &str) {
         if let Some(login) = &self.login {
-            u.label(format!("Ожидается вход в {} через браузер.", login.service));
-            if u.button("Отменить вход").clicked() {
+            u.label(veladock::local_format!(
+                "Ожидается вход в {} через браузер.",
+                "Waiting for {} sign-in in your browser.",
+                login.service
+            ));
+            if u.button(tr("Отменить вход")).clicked() {
                 self.login = None;
             }
             return;
         }
         let microsoft = service == veladock::oauth::OUTLOOK;
         u.push_id(("auth", service), |u| {
-            u.collapsing(if microsoft { "Войти через Microsoft" } else { "Войти через Google" }, |u| {
+            u.collapsing(if microsoft { tr("Войти через Microsoft") } else { tr("Войти через Google") }, |u| {
                 u.label(if microsoft {
-                    "Укажите ID настольного приложения с адресом возврата http://localhost/ и разрешением Calendars.Read."
+                    tr("Укажите ID настольного приложения с адресом возврата http://localhost/ и разрешением Calendars.Read.")
                 } else {
-                    "Укажите данные настольного приложения в Google Cloud."
+                    tr("Укажите данные настольного приложения в Google Cloud.")
                 });
                 if service == "Gmail" {
-                    u.switch(&mut self.mail.read, "Список и поиск писем");
+                    u.switch(&mut self.mail.read, tr("Список и поиск писем"));
                     u.label(if self.mail.read {
-                        "Google разрешит чтение всей почты. VelaDock запрашивает только счётчик, ярлыки и заголовки. Поиск выполняет Gmail."
+                        tr("Google разрешит чтение всей почты. VelaDock запрашивает только счётчик, ярлыки и заголовки. Поиск выполняет Gmail.")
                     } else {
-                        "Доступ к ярлыкам Gmail для счётчика входящих. Список писем недоступен."
+                        tr("Доступ к ярлыкам Gmail для счётчика входящих. Список писем недоступен.")
                     });
                 }
                 u.add(TextEdit::singleline(&mut self.client).hint_text("Client ID"));
                 if !microsoft {
                     u.add(TextEdit::singleline(&mut self.client_secret).password(true).hint_text("Client secret"));
                 }
-                u.weak("Подключение сохраняется в диспетчере учётных данных Windows. Кнопка «Отключить» удаляет локальные данные входа.");
-                if u.add_enabled(!self.client.trim().is_empty(), Button::new("Открыть браузер")).clicked() {
+                u.weak(tr("Подключение сохраняется в диспетчере учётных данных Windows. Кнопка «Отключить» удаляет локальные данные входа."));
+                if u.add_enabled(!self.client.trim().is_empty(), Button::new(tr("Открыть браузер"))).clicked() {
                     let scope = if service == "Gmail" && self.mail.read { veladock::oauth::GMAIL_READ } else { service };
                     match net::auth::Login::start(scope, self.client.trim(), self.client_secret.trim()) {
                         Ok(login) => {
@@ -675,7 +681,7 @@ impl Dock {
                 format!("{name}/{b}")
             };
             self.dismiss();
-        } else if ui.link("Все валюты и источник курса").clicked() {
+        } else if ui.link(tr("Все валюты и источник курса")).clicked() {
             self.go("Currency");
         }
     }
@@ -692,20 +698,20 @@ impl Dock {
             u.separator();
         }
         if net::is_weather(id) {
-            if u.link("Погода от Open-Meteo").clicked() {
+            if u.link(tr("Погода от Open-Meteo")).clicked() {
                 shell::open("https://open-meteo.com/");
             }
-            if id == "UV & Air" && u.link("CAMS • качество воздуха и индекс UV").clicked()
+            if id == "UV & Air" && u.link(tr("CAMS • качество воздуха и индекс UV")).clicked()
             {
                 shell::open("https://open-meteo.com/en/docs/air-quality-api");
             }
-            u.label("Город");
+            u.label(tr("Город"));
             u.text_edit_singleline(&mut self.cfg.city);
         }
         match id {
             "Gmail" => self.mail.show(u),
             "Total Revenue" => {
-                u.label("Выберите подключённые магазины. Для каждого сервиса сохраните ключ или файл операций в его карточке.");
+                u.label(tr("Выберите подключённые магазины. Для каждого сервиса сохраните ключ или файл операций в его карточке."));
                 u.horizontal_wrapped(|u| {
                     for name in veladock::revenue::STORES {
                         let on = self.cfg.stores.iter().any(|s| s == name);
@@ -719,11 +725,11 @@ impl Dock {
                     }
                 });
                 u.horizontal(|u| {
-                    u.label("Цель на 30 дней");
+                    u.label(tr("Цель на 30 дней"));
                     u.add(
                         TextEdit::singleline(&mut self.cfg.revenue_goal)
                             .desired_width(100.)
-                            .hint_text("Сумма")
+                            .hint_text(tr("Сумма"))
                             .char_limit(20),
                     );
                     u.add(
@@ -733,12 +739,12 @@ impl Dock {
                             .char_limit(3),
                     );
                 });
-                u.weak(
+                u.weak(tr(
                     "Валюты учитываются раздельно. День по UTC. Состав выручки зависит от сервиса.",
-                );
+                ));
             }
             "AI Limits" => {
-                u.label("Выберите два сервиса. Их источники можно настроить здесь или в отдельных карточках.");
+                u.label(tr("Выберите два сервиса. Их источники можно настроить здесь или в отдельных карточках."));
                 for (i, service) in self.cfg.ai.iter_mut().enumerate() {
                     ComboBox::from_id_salt(("limit", i))
                         .selected_text(service.as_str())
@@ -750,7 +756,8 @@ impl Dock {
                     let source = self.cfg.source.entry(service.clone()).or_default();
                     u.horizontal(|u| {
                         u.add(
-                            TextEdit::singleline(&mut *source).hint_text("Локальный файл данных"),
+                            TextEdit::singleline(&mut *source)
+                                .hint_text(tr("Локальный файл данных")),
                         );
                         files::browse(u, self.hwnd, source, &mut self.err, false);
                         if service == "ChatGPT Usage" {
@@ -758,46 +765,50 @@ impl Dock {
                         }
                     });
                 }
-                u.weak("Для живых данных GLM сохраните ключ в карточке GLM Usage.");
+                u.weak(tr(
+                    "Для живых данных GLM сохраните ключ в карточке GLM Usage.",
+                ));
             }
             "ChatGPT Usage" => {
-                u.label("Файл Codex .jsonl, папка sessions или JSON с лимитами. В папке проверяются пять последних сессий. Содержимое чатов не передаётся.");
+                u.label(tr("Файл Codex .jsonl, папка sessions или JSON с лимитами. В папке проверяются пять последних сессий. Содержимое чатов не передаётся."));
             }
             "Claude Usage" | "Claude Plan Usage" => {
-                u.label("JSON со счётчиками rate_limits из строки состояния Claude Code.");
+                u.label(tr(
+                    "JSON со счётчиками rate_limits из строки состояния Claude Code.",
+                ));
             }
             "Gemini Usage" => {
-                u.label("Локальная статистика квот в JSON с полем buckets.");
+                u.label(tr("Локальная статистика квот в JSON с полем buckets."));
             }
             "Grok Usage" => {
-                u.label("Локальная выгрузка JSON с оставшимся и общим количеством запросов или токенов.");
+                u.label(tr("Локальная выгрузка JSON с оставшимся и общим количеством запросов или токенов."));
             }
             "OpenCode Usage" | "OpenCode Plan Usage" => {
-                u.label(
+                u.label(tr(
                     "Полный путь к opencode.db. Только счётчики за последнюю сессию и семь дней.",
-                );
+                ));
             }
             "Cursor Usage" => {
-                u.label("Путь к CSV из раздела Usage в Cursor.");
+                u.label(tr("Путь к CSV из раздела Usage в Cursor."));
             }
             "GLM Usage" => {
-                u.label("Z.ai • ключ API или локальный отчёт JSON.");
+                u.label(tr("Z.ai • ключ API или локальный отчёт JSON."));
             }
             "WhatsApp" => {
-                u.label("Разрешение Windows охватывает уведомления всех приложений. VelaDock показывает только число уведомлений WhatsApp и заголовок последнего. Эти данные не сохраняются.");
+                u.label(tr("Разрешение Windows охватывает уведомления всех приложений. VelaDock показывает только число уведомлений WhatsApp и заголовок последнего. Эти данные не сохраняются."));
                 if self.permission.is_some() {
-                    u.weak("Ожидается разрешение Windows…");
-                    if u.button("Отменить подключение").clicked() {
+                    u.weak(tr("Ожидается разрешение Windows…"));
+                    if u.button(tr("Отменить подключение")).clicked() {
                         self.permission = None;
                     }
                 } else if self.cfg.whatsapp_notifications
-                    && u.button("Отключить в VelaDock").clicked()
+                    && u.button(tr("Отключить в VelaDock")).clicked()
                 {
                     self.cfg.whatsapp_notifications = false;
                     self.feeds.refresh(id);
                     self.save();
                 }
-                if self.permission.is_none() && u.button("Запросить доступ Windows").clicked()
+                if self.permission.is_none() && u.button(tr("Запросить доступ Windows")).clicked()
                 {
                     match crate::notifications::request() {
                         Ok(op) => {
@@ -807,19 +818,21 @@ impl Dock {
                         Err(e) => self.err = e,
                     }
                 }
-                if u.button("Разрешения уведомлений Windows").clicked() {
+                if u.button(tr("Разрешения уведомлений Windows")).clicked() {
                     shell::open("ms-settings:privacy-notifications");
                 }
             }
             "GitHub Activity" => {
-                u.weak("Для открытого календаря достаточно имени. Ключ GitHub включает GraphQL.");
+                u.weak(tr(
+                    "Для открытого календаря достаточно имени. Ключ GitHub включает GraphQL.",
+                ));
             }
             "Crypto" | "Metric" => {
                 u.horizontal(|ui| {
                     ui.selectable_value(&mut self.cfg.binance, false, "Kraken");
                     ui.selectable_value(&mut self.cfg.binance, true, "Binance");
                 });
-                u.label("Торговая пара, например BTCUSDT");
+                u.label(tr("Торговая пара, например BTCUSDT"));
                 let symbol = if id == "Crypto" {
                     &mut self.cfg.coin
                 } else {
@@ -870,7 +883,7 @@ impl Dock {
                             .range(0.0..=1e15)
                             .fixed_decimals(2),
                     );
-                    if u.button("⇅  Поменять").clicked() {
+                    if u.button(tr("⇅  Поменять")).clicked() {
                         if let Some(n) = data.and_then(|d| d.convert(self.cfg.amount, &a, &b)) {
                             self.cfg.amount = n;
                         }
@@ -894,7 +907,7 @@ impl Dock {
                             self.cfg.amount = base;
                         }
                     } else {
-                        u.weak("Нет курса");
+                        u.weak(tr("Нет курса"));
                     }
                 });
                 self.cfg.pair = format!("{a}/{b}");
@@ -910,16 +923,16 @@ impl Dock {
         let name = veladock::revenue::store(id).unwrap_or(id);
         let input = self.cfg.source.entry(name.into()).or_default();
         u.label(match id {
-            "YouTube" => "ID канала",
-            "GitHub Activity" | "LeetCode Stats" | "X Profile" => "Имя пользователя",
-            "Shopify" | "Shopify Chart" => "Магазин (поддомен myshopify.com)",
-            "Plausible" | "Search Console" => "Идентификатор сайта",
+            "YouTube" => tr("ID канала"),
+            "GitHub Activity" | "LeetCode Stats" | "X Profile" => tr("Имя пользователя"),
+            "Shopify" | "Shopify Chart" => tr("Магазин (поддомен myshopify.com)"),
+            "Plausible" | "Search Console" => tr("Идентификатор сайта"),
             "Supabase" => "Project ref",
             "Instagram" => "Instagram user ID",
-            _ => "Источник данных",
+            _ => tr("Источник данных"),
         });
         u.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut *input).hint_text("Или путь к карточке .json"));
+            ui.add(TextEdit::singleline(&mut *input).hint_text(tr("Или путь к карточке .json")));
             files::browse(ui, self.hwnd, input, &mut self.err, false);
             if id == "ChatGPT Usage" {
                 files::browse(ui, self.hwnd, input, &mut self.err, true);
@@ -929,10 +942,10 @@ impl Dock {
             u.add(
                 TextEdit::singleline(&mut self.token)
                     .password(true)
-                    .hint_text("Ключ API или токен только для чтения"),
+                    .hint_text(tr("Ключ API или токен только для чтения")),
             );
-            u.small("Ключ сохраняется в диспетчере учётных данных Windows.");
-            if u.button("Отключить").clicked() {
+            u.small(tr("Ключ сохраняется в диспетчере учётных данных Windows."));
+            if u.button(tr("Отключить")).clicked() {
                 if self.login.as_ref().is_some_and(|l| l.service == id) {
                     self.login = None;
                 }
@@ -945,7 +958,7 @@ impl Dock {
                 self.feeds.refresh(id)
             }
         }
-        if u.button("Применить и обновить").clicked() {
+        if u.button(tr("Применить и обновить")).clicked() {
             if net::needs_key(id)
                 && !self.token.is_empty()
                 && let Err(e) = net::save_key(id, self.token.trim())

@@ -2,6 +2,7 @@ pub mod activity;
 pub mod agenda;
 pub mod catalog;
 pub mod feeds;
+pub mod i18n;
 pub mod launcher;
 pub mod layout;
 pub mod mail;
@@ -323,6 +324,7 @@ pub struct Settings {
     pub commands: BTreeMap<String, String>,
     pub track: bool,
     pub track_sites: bool,
+    pub english: bool,
     pub days: BTreeMap<String, Day>,
     pub city: String,
     pub ticker: String,
@@ -404,6 +406,7 @@ impl Default for Settings {
             commands: BTreeMap::new(),
             track: true,
             track_sites: false,
+            english: false,
             days: BTreeMap::new(),
             city: "Moscow".into(),
             ticker: "AAPL".into(),

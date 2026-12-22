@@ -2,6 +2,7 @@ use egui::{
     Color32, ColorImage, Context, Mesh, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use std::{mem::size_of, path::PathBuf, ptr, sync::Arc, time::Instant};
+use veladock::i18n::tr;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::{
     Foundation::*,
@@ -82,7 +83,7 @@ impl Glass {
             if hide {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
-            img.ok_or("Не удалось захватить экран".into())
+            img.ok_or(tr("Не удалось захватить экран").into())
         }
     }
 }
@@ -212,9 +213,9 @@ impl Picker {
             self.origin = None;
         }
         let label = if self.windows.is_some() {
-            "Выберите окно     •     Esc для отмены"
+            tr("Выберите окно     •     Esc для отмены")
         } else {
-            "Выделите область     •     Esc для отмены"
+            tr("Выделите область     •     Esc для отмены")
         };
         let center = panel.center_bottom() - vec2(0., 34.);
         p.rect_filled(
@@ -250,7 +251,7 @@ fn recognize(file: &str) -> Result<String, String> {
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() <= (160 << 20))
     {
-        return Err("Снимок недоступен".into());
+        return Err(tr("Снимок недоступен").into());
     }
     let err = |e: windows::core::Error| e.to_string();
     let max = OcrEngine::MaxImageDimension().map_err(err)?.min(10_000);
@@ -271,7 +272,7 @@ fn recognize(file: &str) -> Result<String, String> {
             let lang = OcrEngine::AvailableRecognizerLanguages()?.GetAt(0)?;
             OcrEngine::TryCreateFromLanguage(&lang)
         })
-        .map_err(|_| "В настройках языка Windows добавьте распознавание текста")?;
+        .map_err(|_| tr("В настройках языка Windows добавьте распознавание текста"))?;
     let writer = DataWriter::new().map_err(err)?;
     writer.WriteBytes(&gray).map_err(err)?;
     let buffer = writer.DetachBuffer().map_err(err)?;
@@ -291,7 +292,7 @@ fn recognize(file: &str) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join("\r\n");
     if text.trim().is_empty() {
-        Err("Текст на снимке не найден".into())
+        Err(tr("Текст на снимке не найден").into())
     } else {
         Ok(text)
     }

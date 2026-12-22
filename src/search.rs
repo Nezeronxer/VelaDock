@@ -570,11 +570,11 @@ pub fn lookup(raw: &str) -> Option<Result<String, &'static str>> {
         .collect::<Vec<_>>()
         .join(" ");
     if name.is_empty() || name.len() > 1024 || name.contains('\0') {
-        return Some(Err("Введите название для поиска"));
+        return Some(Err(crate::i18n::tr("Введите название для поиска")));
     }
     if files {
         if name.contains(['/', '\\', ':', '%', '"', '<', '>', '|']) {
-            return Some(Err("Укажите только имя файла или папки"));
+            return Some(Err(crate::i18n::tr("Укажите только имя файла или папки")));
         }
         let query: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
         return Some(Ok(format!("search-ms:query={}", query.replace('+', "%20"))));

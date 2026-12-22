@@ -1,4 +1,5 @@
 use veladock::feeds::Card;
+use veladock::i18n::tr;
 use windows::UI::Notifications::{KnownNotificationBindings, Management::*, NotificationKinds};
 type Result<T> = std::result::Result<T, String>;
 const UNAVAILABLE: &str = "Для уведомлений нужна пакетная версия VelaDock с разрешением Windows.";
@@ -7,7 +8,7 @@ pub type Permission = windows_future::IAsyncOperation<UserNotificationListenerAc
 pub fn request() -> Result<Permission> {
     UserNotificationListener::Current()
         .and_then(|listener| listener.RequestAccessAsync())
-        .map_err(|_| UNAVAILABLE.into())
+        .map_err(|_| tr(UNAVAILABLE).into())
 }
 
 pub fn finish(op: &Permission) -> Option<Result<()>> {
@@ -15,24 +16,24 @@ pub fn finish(op: &Permission) -> Option<Result<()>> {
         Ok(windows_future::AsyncStatus::Started) => None,
         Ok(windows_future::AsyncStatus::Completed) => Some(match op.GetResults() {
             Ok(UserNotificationListenerAccessStatus::Allowed) => Ok(()),
-            Ok(_) => Err(DENIED.into()),
-            Err(_) => Err(UNAVAILABLE.into()),
+            Ok(_) => Err(tr(DENIED).into()),
+            Err(_) => Err(tr(UNAVAILABLE).into()),
         }),
-        _ => Some(Err(UNAVAILABLE.into())),
+        _ => Some(Err(tr(UNAVAILABLE).into())),
     }
 }
 
 pub fn whatsapp() -> Result<Card> {
-    let listener = UserNotificationListener::Current().map_err(|_| UNAVAILABLE)?;
-    if listener.GetAccessStatus().map_err(|_| UNAVAILABLE)?
+    let listener = UserNotificationListener::Current().map_err(|_| tr(UNAVAILABLE))?;
+    if listener.GetAccessStatus().map_err(|_| tr(UNAVAILABLE))?
         != UserNotificationListenerAccessStatus::Allowed
     {
-        return Err(DENIED.into());
+        return Err(tr(DENIED).into());
     }
     let items = listener
         .GetNotificationsAsync(NotificationKinds::Toast)
         .and_then(|op| op.join())
-        .map_err(|_| DENIED)?;
+        .map_err(|_| tr(DENIED))?;
     let mut count = 0;
     let mut latest = None;
     for n in items {
@@ -48,7 +49,10 @@ pub fn whatsapp() -> Result<Card> {
             latest = Some((stamp, n))
         }
     }
-    let mut card = Card::new("WhatsApp", format!("{count} уведомл."));
+    let mut card = Card::new(
+        "WhatsApp",
+        veladock::local_format!("{count} уведомл.", "{count} alerts"),
+    );
     if let Some((_, n)) = latest {
         let heading = || -> windows::core::Result<_> {
             let visual = n.Notification()?.Visual()?;
@@ -60,7 +64,7 @@ pub fn whatsapp() -> Result<Card> {
         }
     }
     card.rows.push(
-        "Число уведомлений в центре Windows может отличаться от числа непрочитанных сообщений."
+        tr("Число уведомлений в центре Windows может отличаться от числа непрочитанных сообщений.")
             .into(),
     );
     Ok(card)

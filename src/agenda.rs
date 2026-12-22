@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -106,16 +107,17 @@ pub fn next<'a>(
     let (when, timed, name) = first?;
     let diff = (when - now).num_minutes();
     let label = if !timed && when.date() == now.date() {
-        "Сегодня".into()
+        tr("Сегодня").into()
     } else if !timed {
         when.format("%d.%m").to_string()
     } else if diff == 0 {
-        "Сейчас".into()
+        tr("Сейчас").into()
     } else if diff < 60 {
-        format!("Через {diff} мин")
+        crate::local_format!("Через {diff} мин", "In {diff} min")
     } else if when.date() == now.date() {
-        format!(
+        crate::local_format!(
             "{}   •   {} ч {} м",
+            "{}   •   {} h {} m",
             when.format("%H:%M"),
             diff / 60,
             diff % 60
@@ -157,7 +159,7 @@ fn local_time(raw: &str, tz: &str) -> Option<NaiveDateTime> {
 pub fn api(events: &mut Events, google: bool, doc: &Value) -> Result<usize, String> {
     let items = doc[if google { "items" } else { "value" }]
         .as_array()
-        .ok_or("Нет списка событий")?;
+        .ok_or(tr("Нет списка событий"))?;
     let mut skipped = 0;
     for v in items {
         if v["status"] == "cancelled" || v["isCancelled"] == true {
@@ -165,7 +167,7 @@ pub fn api(events: &mut Events, google: bool, doc: &Value) -> Result<usize, Stri
         }
         let title = v[if google { "summary" } else { "subject" }]
             .as_str()
-            .unwrap_or("Занято");
+            .unwrap_or(tr("Занято"));
         let start = &v["start"];
         let raw = start["dateTime"].as_str().unwrap_or("");
         if let Some(d) = start["date"]
@@ -304,7 +306,7 @@ pub fn ics(events: &mut Events, text: &str) -> Result<usize, String> {
 
 fn ics_at(events: &mut Events, text: &str, today: NaiveDate) -> Result<usize, String> {
     if !text.contains("BEGIN:VCALENDAR") || !text.contains("END:VCALENDAR") {
-        return Err("Не календарь iCalendar".into());
+        return Err(tr("Не календарь iCalendar").into());
     }
     let expanded = text
         .replace("\r\n", "\n")
@@ -324,7 +326,7 @@ fn ics_at(events: &mut Events, text: &str, today: NaiveDate) -> Result<usize, St
         };
         if line == "END:VEVENT" {
             if entries.len() >= 8192 {
-                return Err("В календаре больше 8192 событий".into());
+                return Err(tr("В календаре больше 8192 событий").into());
             }
             if !event.id.is_empty()
                 && let Some(t) = event.original
@@ -383,7 +385,7 @@ fn ics_at(events: &mut Events, text: &str, today: NaiveDate) -> Result<usize, St
             dates.retain(|t| !overrides.contains(&(event.id, *t)));
         }
         let title = if event.title.is_empty() {
-            "Занято".into()
+            tr("Занято").into()
         } else {
             event
                 .title

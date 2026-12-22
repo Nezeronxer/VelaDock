@@ -731,6 +731,7 @@ mod vm {
             let mut count = 0;
             for (i, items) in all.chunks(3).enumerate() {
                 let mut cfg = Settings {
+                    english: binary == "vela32.exe",
                     layout: items.iter().map(|s| String::from(*s)).collect(),
                     top: i % 2 == 0,
                     mode: 0,
@@ -795,7 +796,8 @@ mod vm {
                 state() == initial && work_area().ok() == Some(area)
             })?;
             report.push_str(&format!(
-                "{binary}   {count} widgets / {} layouts / {} themes / 3 sizes   OK\n",
+                "{binary}   {}   {count} widgets / {} layouts / {} themes / 3 sizes   OK\n",
+                if binary == "vela32.exe" { "EN" } else { "RU" },
                 all.chunks(3).len(),
                 THEMES.len()
             ));

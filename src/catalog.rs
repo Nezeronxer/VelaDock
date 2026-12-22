@@ -96,6 +96,14 @@ pub fn title(id: &str) -> &str {
     }
 }
 
+pub fn display(id: &str) -> &str {
+    if crate::i18n::english() {
+        id
+    } else {
+        title(id)
+    }
+}
+
 pub fn matches(id: &str, filter: &str) -> bool {
     if filter.is_empty()
         || id.to_ascii_lowercase().contains(filter)

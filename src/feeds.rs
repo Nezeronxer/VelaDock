@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use serde::Deserialize;
 use serde_json::Value;
@@ -33,7 +34,7 @@ impl Card {
         }
     }
     pub fn parse(bytes: &[u8]) -> Result<Card, String> {
-        let c: Self = serde_json::from_slice(bytes).map_err(|_| "Некорректный JSON")?;
+        let c: Self = serde_json::from_slice(bytes).map_err(|_| tr("Некорректный JSON"))?;
         if c.title.len() > 256
             || c.value.is_empty()
             || c.value.len() > 1024
@@ -41,7 +42,7 @@ impl Card {
             || c.points.len() > 4096
             || c.points.iter().any(|x| !x.is_finite())
         {
-            return Err("Неверный формат карточки".into());
+            return Err(tr("Неверный формат карточки").into());
         }
         Ok(c)
     }
@@ -90,12 +91,18 @@ pub fn air_quality(doc: &Value, city: &str) -> Option<Card> {
     let mut c = Card::new(city, format!("UV {uv:.1}    AQI {aqi:.0}"));
     for (key, label) in [("pm2_5", "PM2.5"), ("pm10", "PM10")] {
         if let Some(n) = number(&now[key]).filter(|v| *v >= 0.) {
-            c.rows.push(format!("{label}    {n:.1} мкг/м³"));
+            c.rows.push(crate::local_format!(
+                "{label}    {n:.1} мкг/м³",
+                "{label}    {n:.1} µg/m³"
+            ));
         }
     }
     if let Some(time) = now["time"].as_str() {
-        c.rows
-            .push(format!("Местное время    {}", time.replace('T', " ")));
+        c.rows.push(crate::local_format!(
+            "Местное время    {}",
+            "Local time    {}",
+            time.replace('T', " ")
+        ));
     }
     Some(c)
 }
@@ -160,14 +167,14 @@ fn code(v: &Value) -> Option<u8> {
 }
 pub fn condition(code: u8) -> &'static str {
     match code {
-        0 => "Ясно",
-        1 => "Малооблачно",
-        2..=3 => "Облачно",
-        45 | 48 => "Туман",
-        51..=57 => "Морось",
-        71..=77 | 85 | 86 => "Снег",
-        95.. => "Гроза",
-        _ => "Дождь",
+        0 => tr("Ясно"),
+        1 => tr("Малооблачно"),
+        2..=3 => tr("Облачно"),
+        45 | 48 => tr("Туман"),
+        51..=57 => tr("Морось"),
+        71..=77 | 85 | 86 => tr("Снег"),
+        95.. => tr("Гроза"),
+        _ => tr("Дождь"),
     }
 }
 pub fn hm(n: u16) -> String {
@@ -246,12 +253,19 @@ impl Weather {
             ));
         }
         match id {
-            "Weather Details" => c.value = format!("{:.1} км/ч  {:.1} мм", self.wind, self.rain),
+            "Weather Details" => {
+                c.value = crate::local_format!(
+                    "{:.1} км/ч  {:.1} мм",
+                    "{:.1} km/h  {:.1} mm",
+                    self.wind,
+                    self.rain
+                )
+            }
             "Sunrise & Sunset" => {
                 c.value = self
                     .sun
                     .map(|[a, b]| format!("{}   {}", hm(a), hm(b)))
-                    .unwrap_or_else(|| "Нет данных о восходе".into())
+                    .unwrap_or_else(|| tr("Нет данных о восходе").into())
             }
             "Hourly" => {
                 c.rows.clear();
@@ -275,11 +289,11 @@ pub fn github_pages(
     let mut seen = std::collections::HashSet::new();
     for page in 1..=10 {
         let data = fetch(page)?;
-        let rows = data.as_array().ok_or("Нет списка GitHub")?;
+        let rows = data.as_array().ok_or(tr("Нет списка GitHub"))?;
         let previous = seen.len();
         for item in rows {
             if item["id"].is_null() {
-                return Err("Нет идентификатора GitHub".into());
+                return Err(tr("Нет идентификатора GitHub").into());
             }
             if seen.insert(item["id"].to_string()) {
                 visit(item);
@@ -306,7 +320,7 @@ pub fn resend(
     today: NaiveDate,
     mut fetch: impl FnMut(&str) -> Result<Value, String>,
 ) -> Result<Card, String> {
-    let invalid = "Нет списка писем Resend";
+    let invalid = tr("Нет списка писем Resend");
     let mut sent = 0;
     let mut delivered = 0;
     let mut cursor = String::new();
@@ -350,12 +364,13 @@ pub fn resend(
         "Resend",
         format!("{delivered} / {sent}{}", if partial { "*" } else { "" }),
     );
-    c.rows.push(format!(
-        "7 дней по UTC    доставлено {delivered}    отправлено {sent}"
+    c.rows.push(crate::local_format!(
+        "7 дней по UTC    доставлено {delivered}    отправлено {sent}",
+        "7 days UTC    delivered {delivered}    sent {sent}"
     ));
     if partial {
         c.rows
-            .push("* Показана часть писем, до 1000 последних.".into());
+            .push(tr("* Показана часть писем, до 1000 последних.").into());
     }
     Ok(c)
 }
@@ -363,7 +378,7 @@ pub fn resend(
 pub fn linear(
     mut fetch: impl FnMut(Option<&str>) -> Result<Value, String>,
 ) -> Result<Card, String> {
-    let invalid = "Нет списка задач Linear";
+    let invalid = tr("Нет списка задач Linear");
     let mut c = Card::new("Linear", "");
     let mut cursor = None::<String>;
     let mut active = 0;
@@ -400,14 +415,15 @@ pub fn linear(
         }
         cursor = Some(next.into());
     }
-    c.value = format!(
+    c.value = crate::local_format!(
         "{active} / {} в работе{}",
+        "{active} / {} in progress{}",
         c.rows.len(),
         if cursor.is_some() { "*" } else { "" }
     );
     if cursor.is_some() {
         c.rows
-            .insert(0, "* Показана часть задач, до 500 последних.".into());
+            .insert(0, tr("* Показана часть задач, до 500 последних.").into());
     }
     Ok(c)
 }
@@ -415,7 +431,7 @@ pub fn linear(
 fn percent_change(old: u64, new: u64) -> String {
     match (old, new) {
         (0, 0) => "0%".into(),
-        (0, _) => "с нуля".into(),
+        (0, _) => tr("с нуля").into(),
         _ => format!("{:+.1}%", (new as f64 / old as f64 - 1.) * 100.),
     }
 }
@@ -436,10 +452,18 @@ pub fn search_clicks(data: &Value, end: NaiveDate) -> Option<Card> {
     let change = percent_change(old, new);
     let mut c = Card::new(&format!("Search Console  {change}"), new.to_string());
     c.points = days[28..].iter().map(|v| *v as f32).collect();
-    c.rows
-        .push(format!("Клики за 28 дней    {new}    {change}"));
-    c.rows.push(format!("Предыдущие 28 дней    {old}"));
-    c.rows.push(format!("По {end}, тихоокеанское время США"));
+    c.rows.push(crate::local_format!(
+        "Клики за 28 дней    {new}    {change}",
+        "Clicks in 28 days    {new}    {change}"
+    ));
+    c.rows.push(crate::local_format!(
+        "Предыдущие 28 дней    {old}",
+        "Previous 28 days    {old}"
+    ));
+    c.rows.push(crate::local_format!(
+        "По {end}, тихоокеанское время США",
+        "Through {end}, US Pacific time"
+    ));
     Some(c)
 }
 
@@ -464,9 +488,14 @@ pub fn visitors(
         &format!("{}  {change}", id.trim_end_matches(" Chart")),
         new.to_string(),
     );
-    c.rows
-        .push(format!("Посетители за 7 дней    {new}    {change}"));
-    c.rows.push(format!("Прошлые 7 дней    {old}"));
+    c.rows.push(crate::local_format!(
+        "Посетители за 7 дней    {new}    {change}",
+        "Visitors in 7 days    {new}    {change}"
+    ));
+    c.rows.push(crate::local_format!(
+        "Прошлые 7 дней    {old}",
+        "Previous 7 days    {old}"
+    ));
     c.points = vec![0.; 14];
     let mut insert = |when: &Value, n: &Value| {
         let day = when.as_str()?.get(..10)?.parse::<NaiveDate>().ok()?;
@@ -488,7 +517,10 @@ pub fn visitors(
     Some(c)
 }
 pub fn rates(v: &Value) -> Option<Card> {
-    let mut c = Card::new("Курсы", v["time_last_update_utc"].as_str().unwrap_or(""));
+    let mut c = Card::new(
+        tr("Курсы"),
+        v["time_last_update_utc"].as_str().unwrap_or(""),
+    );
     for (name, n) in v["rates"].as_object()? {
         if name.len() == 3
             && name.bytes().all(|b| b.is_ascii_uppercase())

@@ -29,7 +29,7 @@ fn time_picker(u: &mut Ui, at: &mut [u32; 2], use12: bool) {
             [if use12 { 92. } else { 68. }, 29.],
             Button::new(label).corner_radius(13),
         )
-        .on_hover_text("Время события");
+        .on_hover_text(tr("Время события"));
     let popup = Popup::from_toggle_button_response(&response)
         .align(RectAlign::TOP_START)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -121,12 +121,12 @@ impl Dock {
             ScrollArea::vertical()
                 .id_salt("cal-opts")
                 .show(&mut right, |ui| {
-                    if ui.button("‹  К календарю").clicked() {
+                    if ui.button(tr("‹  К календарю")).clicked() {
                         self.calendar_options = false;
                         self.token.clear();
                         self.client_secret.clear();
                     }
-                    ui.heading("Синхронизация");
+                    ui.heading(tr("Синхронизация"));
                     if !self.err.is_empty() {
                         ui.colored_label(RED, &self.err);
                     }
@@ -134,10 +134,12 @@ impl Dock {
                     ui.separator();
                     let page = self.page.clone();
                     if matches!(page.as_str(), "Today" | "Clock & Weather" | "7 Days") {
-                        ui.collapsing("Погода", |ui| self.online(ui, &page));
+                        ui.collapsing(tr("Погода"), |ui| self.online(ui, &page));
                     }
-                    ui.collapsing("Настройки часов", |ui| self.clock_options(ui));
-                    ui.collapsing("Изменить события за день", |ui| {
+                    ui.collapsing(tr("Настройки часов"), |ui| {
+                        self.clock_options(ui)
+                    });
+                    ui.collapsing(tr("Изменить события за день"), |ui| {
                         let key = self.selected.to_string();
                         let mut value = self.cfg.events.get(&key).cloned().unwrap_or_default();
                         if ui
@@ -145,7 +147,7 @@ impl Dock {
                                 TextEdit::multiline(&mut value)
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text("14:30 Встреча • по одному событию в строке"),
+                                    .hint_text(tr("14:30 Встреча • по одному событию в строке")),
                             )
                             .changed()
                         {
@@ -172,23 +174,23 @@ impl Dock {
         p.text(
             pos2(r.left() + 2., top),
             Align2::LEFT_CENTER,
-            format!("{} {}", MONTH[date.month0() as usize], date.year()),
+            format!("{} {}", tr(MONTH[date.month0() as usize]), date.year()),
             strong(15.),
             fg,
         );
         let icon = |index: f32| {
             Rect::from_center_size(pos2(r.right() - 12. - index * 26., top), Vec2::splat(25.))
         };
-        if action(u, icon(0.), "Закрыть", '\u{e711}', "×") {
+        if action(u, icon(0.), tr("Закрыть"), '\u{e711}', "×") {
             self.dismiss();
             return;
         }
-        if action(u, icon(1.), "Следующий месяц", '\u{e76c}', "›")
+        if action(u, icon(1.), tr("Следующий месяц"), '\u{e76c}', "›")
             && let Some(d) = date.checked_add_months(chrono::Months::new(1))
         {
             self.selected = d;
         }
-        if action(u, icon(2.), "Предыдущий месяц", '\u{e76b}', "‹")
+        if action(u, icon(2.), tr("Предыдущий месяц"), '\u{e76b}', "‹")
             && let Some(d) = date.checked_sub_months(chrono::Months::new(1))
         {
             self.selected = d;
@@ -200,12 +202,17 @@ impl Dock {
         if b.hovered() {
             p.rect_filled(current, 9, RED.gamma_multiply(0.08));
         }
-        text(u, current.center(), "Сегодня", 12., RED);
+        text(u, current.center(), tr("Сегодня"), 12., RED);
         if b.clicked() {
             self.selected = today;
         }
-        if action(u, icon(5.9), "Синхронизация и настройки", '\u{e713}', "⚙")
-        {
+        if action(
+            u,
+            icon(5.9),
+            tr("Синхронизация и настройки"),
+            '\u{e713}',
+            "⚙",
+        ) {
             self.calendar_options = !side;
             self.token.clear();
             self.client_secret.clear();
@@ -213,7 +220,8 @@ impl Dock {
         if self.cfg.sync_calendar() {
             if self.feeds.syncing() {
                 u.put(icon(6.9), Spinner::new().size(13.));
-            } else if action(u, icon(6.9), "Синхронизировать", '\u{e895}', "↻") {
+            } else if action(u, icon(6.9), tr("Синхронизировать"), '\u{e895}', "↻")
+            {
                 self.sync_calendar();
             }
         }
@@ -221,12 +229,12 @@ impl Dock {
         let p = u.painter();
         let x = |i: usize| r.left() + (i as f32 + 0.5) * (r.width() / 7.);
         let h = ((r.height() - 231.) / 6.).clamp(23., 40.);
-        for (i, day) in clocks::WEEK.iter().enumerate() {
+        for (i, day) in clocks::week().iter().enumerate() {
             text(u, pos2(x(i), top + 29.), day, 11., soft);
         }
         let event_time = |time: Option<NaiveTime>| {
             time.map(|t| t.format(veladock::clock(self.cfg.use12, false)).to_string())
-                .unwrap_or_else(|| "Весь день".into())
+                .unwrap_or_else(|| tr("Весь день").into())
         };
         let remote = self.feeds.values.get("Calendar").map(|v| &v.events);
         let small = h * 0.38;
@@ -357,7 +365,7 @@ impl Dock {
         let split = top + 49. + h * 6.;
         p.hline(r.x_range(), split, Stroke::new(1_f32, fill));
         let day_label = if self.selected == today {
-            "Сегодня".into()
+            tr("Сегодня").into()
         } else {
             self.selected.format("%d.%m.%Y").to_string()
         };
@@ -373,7 +381,7 @@ impl Dock {
         p.text(
             pos2(r.right() - 3., split + 18.),
             Align2::RIGHT_CENTER,
-            format!("Событий  {}", events.len()),
+            veladock::local_format!("Событий  {}", "Events  {}", events.len()),
             FontId::proportional(11.),
             soft,
         );
@@ -381,7 +389,7 @@ impl Dock {
         p.rect_filled(add, 16, fill);
         let list = Rect::from_min_max(pos2(r.left(), split + 33.), pos2(r.right(), add.top() - 5.));
         if events.is_empty() {
-            text(u, list.center(), "Событий нет", 13., soft);
+            text(u, list.center(), tr("Событий нет"), 13., soft);
         }
         let mut rows = u.new_child(UiBuilder::new().id_salt(self.selected).max_rect(list));
         rows.set_clip_rect(list);
@@ -428,7 +436,9 @@ impl Dock {
                             Vec2::splat(26.),
                         );
                         if ui
-                            .push_id(i, |u| action(u, del, "Удалить событие", '\u{e74d}', "×"))
+                            .push_id(i, |u| {
+                                action(u, del, tr("Удалить событие"), '\u{e74d}', "×")
+                            })
                             .inner
                         {
                             remove = Some(i);
@@ -451,7 +461,7 @@ impl Dock {
                 .frame(false)
                 .char_limit(256)
                 .desired_width((input.available_width() - 40.).max(60.))
-                .hint_text("Новое событие"),
+                .hint_text(tr("Новое событие")),
         );
         if input
             .add_sized([27., 27.], Button::new("+").corner_radius(13))
@@ -473,9 +483,9 @@ impl Dock {
     }
 
     fn clock_options(&mut self, ui: &mut Ui) {
-        ui.switch(&mut self.cfg.use12, "12-часовой формат");
-        ui.switch(&mut self.cfg.seconds, "Секунды");
-        ui.add(Slider::new(&mut self.cfg.clock_count, 1..=6).text("Часов на панели"));
+        ui.switch(&mut self.cfg.use12, tr("12-часовой формат"));
+        ui.switch(&mut self.cfg.seconds, tr("Секунды"));
+        ui.add(Slider::new(&mut self.cfg.clock_count, 1..=6).text(tr("Часов на панели")));
         for (i, z) in self
             .cfg
             .zones
@@ -485,14 +495,14 @@ impl Dock {
         {
             let city = &mut self.cfg.cities[i];
             ui.horizontal(|u| {
-                u.label(format!("Город {}", i + 1));
+                u.label(veladock::local_format!("Город {}", "City {}", i + 1));
                 u.add(
                     TextEdit::singleline(city)
                         .desired_width(164.)
                         .hint_text("Europe/Moscow"),
                 );
                 ComboBox::from_id_salt(("city", i))
-                    .selected_text("Выбрать")
+                    .selected_text(tr("Выбрать"))
                     .show_ui(u, |u| {
                         for zone in [
                             "",
@@ -512,7 +522,7 @@ impl Dock {
                                 city,
                                 zone.to_owned(),
                                 if zone.is_empty() {
-                                    "Смещение вручную"
+                                    tr("Смещение вручную")
                                 } else {
                                     zone
                                 },
@@ -524,15 +534,21 @@ impl Dock {
                 continue;
             }
             if !city.is_empty() {
-                ui.weak("Неизвестный часовой пояс. Используется ручное смещение.");
+                ui.weak(tr(
+                    "Неизвестный часовой пояс. Используется ручное смещение.",
+                ));
             }
             ui.add(
                 Slider::new(z, -720..=840)
                     .step_by(15.)
-                    .text(format!("Часы {} • минуты от UTC", i + 1)),
+                    .text(veladock::local_format!(
+                        "Часы {} • минуты от UTC",
+                        "Clock {} • minutes from UTC",
+                        i + 1
+                    )),
             );
         }
-        if ui.button("Дата и время Windows").clicked() {
+        if ui.button(tr("Дата и время Windows")).clicked() {
             shell::open("ms-settings:dateandtime");
         }
     }
@@ -546,14 +562,14 @@ impl Dock {
         let mut refresh = false;
         let old = self.cfg.ics.clone();
         u.horizontal_wrapped(|ui| {
-            ui.label("Локальный .ics");
+            ui.label(tr("Локальный .ics"));
             files::browse(ui, self.hwnd, &mut self.cfg.ics, &mut self.err, false);
             if !self.cfg.ics.is_empty() {
                 ui.label(short(stem(&self.cfg.ics), 17))
                     .on_hover_text(&self.cfg.ics);
                 if ui
                     .button("×")
-                    .on_hover_text("Убрать файл из календаря")
+                    .on_hover_text(tr("Убрать файл из календаря"))
                     .clicked()
                 {
                     self.cfg.ics.clear();
@@ -563,12 +579,12 @@ impl Dock {
         if self.cfg.ics != old {
             if !self.cfg.ics.is_empty() && !self.cfg.ics.to_lowercase().ends_with(".ics") {
                 self.cfg.ics = old;
-                self.err = "Выберите файл календаря .ics".into();
+                self.err = tr("Выберите файл календаря .ics").into();
             } else {
                 refresh = true;
             }
         }
-        u.weak("Повторы из .ics • за последний месяц и на год вперёд.");
+        u.weak(tr("Повторы из .ics • за последний месяц и на год вперёд."));
         u.horizontal_wrapped(|u| {
             for (i, label) in net::CALENDARS.iter().enumerate() {
                 if u.selectable_value(&mut self.calendar_service, i, *label)
@@ -584,8 +600,8 @@ impl Dock {
         let service = net::CALENDARS[self.calendar_service];
         let apple = service == net::ICLOUD;
         if apple {
-            u.label("Календарь по опубликованной ссылке iCloud доступен всем, кто её знает. Для закрытого календаря используйте локальный файл.");
-            u.weak("Ссылка хранится в диспетчере учётных данных Windows.");
+            u.label(tr("Календарь по опубликованной ссылке iCloud доступен всем, кто её знает. Для закрытого календаря используйте локальный файл."));
+            u.weak(tr("Ссылка хранится в диспетчере учётных данных Windows."));
         } else {
             self.sign_in(u, service);
         }
@@ -594,18 +610,18 @@ impl Dock {
                 .char_limit(2560)
                 .password(true)
                 .hint_text(if apple {
-                    "Ссылка webcal://… или https://…"
+                    tr("Ссылка webcal://… или https://…")
                 } else {
-                    "Токен OAuth для чтения событий"
+                    tr("Токен OAuth для чтения событий")
                 }),
         );
         u.horizontal_wrapped(|u| {
-            if u.add_enabled(!self.token.trim().is_empty(), Button::new("Подключить"))
+            if u.add_enabled(!self.token.trim().is_empty(), Button::new(tr("Подключить")))
                 .clicked()
             {
                 let value = self.token.trim();
                 if apple && agenda::icloud_link(value).is_none() {
-                    self.err = "Укажите ссылку на календарь с сервера iCloud".into();
+                    self.err = tr("Укажите ссылку на календарь с сервера iCloud").into();
                     return;
                 }
                 match net::save_key(service, value) {
@@ -619,7 +635,7 @@ impl Dock {
                     Err(e) => self.err = e.to_string(),
                 }
             }
-            if self.cfg.calendars[self.calendar_service] && u.button("Отключить").clicked()
+            if self.cfg.calendars[self.calendar_service] && u.button(tr("Отключить")).clicked()
             {
                 if self.login.as_ref().is_some_and(|l| l.service == service) {
                     self.login = None;
@@ -632,7 +648,7 @@ impl Dock {
                     Err(e) => self.err = e.to_string(),
                 }
             }
-            if u.add_enabled(!self.feeds.syncing(), Button::new("Обновить"))
+            if u.add_enabled(!self.feeds.syncing(), Button::new(tr("Обновить")))
                 .clicked()
             {
                 refresh = true;

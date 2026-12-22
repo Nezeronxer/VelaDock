@@ -1,4 +1,5 @@
 use crate::shell;
+use veladock::i18n::tr;
 pub mod sites;
 pub mod tray;
 pub enum Output {
@@ -256,9 +257,9 @@ fn camera(client: &IUIAutomation, allow: bool) -> Result<String> {
                 if pattern.CurrentToggleState()? == desired && shell::camera_access() == Some(allow)
                 {
                     return Ok(if allow {
-                        "Доступ к камере разрешён"
+                        tr("Доступ к камере разрешён")
                     } else {
-                        "Доступ к камере запрещён"
+                        tr("Доступ к камере запрещён")
                     }
                     .into());
                 }
@@ -359,18 +360,18 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
                         return Err(Error::from(E_FAIL));
                     }
                     let name = if matches!(action, Control::Saver(_)) {
-                        "Экономия энергии"
+                        tr("Экономия энергии")
                     } else if matches!(action, Control::Quiet(_)) {
-                        "Не беспокоить"
+                        tr("Не беспокоить")
                     } else {
-                        "Режим полёта"
+                        tr("Режим полёта")
                     };
                     format!(
                         "{name} • {}",
                         if now == ToggleState_On {
-                            "вкл."
+                            tr("вкл.")
                         } else {
-                            "выкл."
+                            tr("выкл.")
                         }
                     )
                 }
@@ -422,10 +423,10 @@ pub fn activate(action: Control, dock: HWND, task: tray::Request) -> Receiver<Ou
         let message = result.unwrap_or_else(|_| {
             match action {
                 Control::Camera(_) => {
-                    return Output::Message("Проверьте доступ в параметрах Windows".into());
+                    return Output::Message(tr("Проверьте доступ в параметрах Windows").into());
                 }
                 Control::Tray if !matches!(task, tray::Request::Native) => {
-                    return Output::Message("Откройте меню трея вручную".into());
+                    return Output::Message(tr("Откройте меню трея вручную").into());
                 }
                 Control::Tray => shell::shortcut(&[VK_LWIN, VK_B]),
                 Control::Saver(_) => {

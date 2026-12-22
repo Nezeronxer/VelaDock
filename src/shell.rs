@@ -1,4 +1,5 @@
 use std::{env, fs, mem::size_of, path::PathBuf, process::Command, ptr};
+use veladock::i18n::tr;
 use windows::{
     Win32::{
         Foundation::*,
@@ -908,7 +909,10 @@ pub fn session(action: veladock::search::SessionCommand) -> Result<()> {
                 }
                 // Only request standby. On a hibernate-only PC Windows can fall back to S4.
                 if !(states.SystemS1 || states.SystemS2 || states.SystemS3 || states.AoAc) {
-                    return Err(Error::new(E_FAIL, "Сон недоступен. Проверьте powercfg /a"));
+                    return Err(Error::new(
+                        E_FAIL,
+                        tr("Сон недоступен. Проверьте powercfg /a"),
+                    ));
                 }
                 if SetSuspendState(false, false, false) {
                     Ok(())
@@ -930,7 +934,7 @@ pub fn session(action: veladock::search::SessionCommand) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(Error::new(E_FAIL, "Windows отклонила команду"))
+        Err(Error::new(E_FAIL, tr("Windows отклонила команду")))
     }
 }
 
@@ -941,14 +945,19 @@ pub fn window_command(
 ) -> Result<()> {
     use veladock::search::WindowCommand::*;
     let Some(app) = windows().into_iter().find(|a| a.handle == target) else {
-        return Err(Error::new(E_FAIL, "Нет активного приложения"));
+        return Err(Error::new(E_FAIL, tr("Нет активного приложения")));
     };
     let process = pid(target);
-    if action == Close && !confirm(owner, &format!("Закрыть окно «{}»?", app.title)) {
+    if action == Close
+        && !confirm(
+            owner,
+            &veladock::local_format!("Закрыть окно «{}»?", "Close the “{}” window?", app.title),
+        )
+    {
         return Ok(());
     }
     if process == 0 || pid(target) != process {
-        return Err(Error::new(E_FAIL, "Окно уже закрыто"));
+        return Err(Error::new(E_FAIL, tr("Окно уже закрыто")));
     }
     unsafe {
         let show = match action {

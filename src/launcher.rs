@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use chrono::{DateTime, Local};
 
 // "|" cannot occur in a Windows path.
@@ -162,7 +163,7 @@ impl Options {
             folder.paths.push(from.into());
         } else {
             self.groups.push(Folder {
-                name: "Приложения".into(),
+                name: tr("Приложения").into(),
                 paths: vec![target.into(), from.into()],
             });
         }

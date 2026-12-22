@@ -1,4 +1,5 @@
 use super::*;
+use veladock::i18n::tr;
 use veladock::tray::{self, Pin, SIDE};
 use windows::core::Interface;
 
@@ -182,7 +183,7 @@ pub(super) fn inspect(
                 buttons_found[i].click(client, *context)?;
                 Ok(Output::Message(String::new()))
             } else {
-                Ok(Output::Message("Значок изменился или исчез".into()))
+                Ok(Output::Message(tr("Значок изменился или исчез").into()))
             }
         }
         Request::Native => Err(Error::from(E_FAIL)),
