@@ -1749,17 +1749,43 @@ mod vm {
                 }
                 if ending {
                     let marker = path.with_file_name(format!("guard-{pid}"));
+                    // Explorer may briefly reshow an auto-hidden taskbar at the screen edge
+                    // while handling the initial appbar request. Establish a stable baseline
+                    // before sending the first session message.
+                    let mut since = Instant::now();
+                    wait("stable taskbar before logoff", || {
+                        if state() != active {
+                            since = Instant::now();
+                            return false;
+                        }
+                        since.elapsed() >= Duration::from_millis(1100)
+                    })?;
                     session_message(h, WM_QUERYENDSESSION, false)?;
                     session_message(h, WM_ENDSESSION, false)?;
-                    sleep(Duration::from_millis(250));
-                    if state() != active || !marker.exists() || window(pid) != Some(h) {
-                        return Err("Cancelled logoff changed the dock".into());
+                    for _ in 0..6 {
+                        if state() != active || !marker.exists() || window(pid) != Some(h) {
+                            return Err("Cancelled logoff changed the dock".into());
+                        }
+                        sleep(Duration::from_millis(50));
                     }
                     session_message(h, WM_QUERYENDSESSION, false)?;
                     session_message(h, WM_ENDSESSION, true)?;
                     // The OS may terminate both processes as soon as the handler returns.
-                    if state() != initial || marker.exists() {
-                        return Err("Delayed taskbar recovery on logoff".into());
+                    let actual = state();
+                    let active_marker = marker.exists();
+                    if actual != initial || active_marker {
+                        let msg = format!(
+                            "Delayed recovery: initial={initial:?}, got {actual:?}, guard={active_marker}, hwnd={:?}",
+                            window(pid)
+                        );
+                        sleep(Duration::from_millis(500));
+                        return Err(format!(
+                            "{msg} +500ms {:?} guard={} live={:?}",
+                            state(),
+                            marker.exists(),
+                            window(pid)
+                        )
+                        .into());
                     }
                 } else if crash {
                     unsafe {
