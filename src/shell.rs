@@ -869,30 +869,92 @@ pub fn language(h: HWND) -> String {
         String::from_utf16_lossy(&b[..n - 1]).to_uppercase()
     }
 }
-// Keep Windows' own file selection and confirmation dialog.
-pub fn cleanup(drive: &str) -> bool {
-    if !local_path(drive) {
-        return false;
-    }
+fn system_tool(file: &'static str) -> Option<Command> {
     let mut buf = [0u16; 512];
     let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
     if !(1..buf.len()).contains(&len) {
-        return false;
+        return None;
     }
     let mut dir = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
     if cfg!(target_arch = "x86")
         && let Some(root) = dir.parent()
     {
         let native = root.join("Sysnative");
-        if native.join("cleanmgr.exe").is_file() {
+        if native.join(file).is_file() {
             dir = native;
         }
     }
-    Command::new(dir.join("cleanmgr.exe"))
-        .arg("/d")
-        .arg(&drive[..1])
-        .spawn()
-        .is_ok()
+    Some(Command::new(dir.join(file)))
+}
+
+// Keep Windows' own file selection and confirmation dialog.
+pub fn cleanup(drive: &str) -> bool {
+    local_path(drive)
+        && system_tool("cleanmgr.exe")
+            .is_some_and(|mut tool| tool.arg("/d").arg(&drive[..1]).spawn().is_ok())
+}
+
+pub fn session(action: veladock::search::SessionCommand) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use veladock::search::SessionCommand::*;
+    // A nonzero shutdown timeout implies force-close. Always allow apps to protect unsaved work.
+    let args: &[&str] = match action {
+        Lock => return unsafe { windows::Win32::System::Shutdown::LockWorkStation() },
+        Sleep => {
+            return unsafe {
+                if SetSuspendState(false, false, false) {
+                    Ok(())
+                } else {
+                    Err(Error::from_thread())
+                }
+            };
+        }
+        SignOut => &["/l"],
+        Restart => &["/r", "/t", "0"],
+        PowerOff => &["/s", "/t", "0"],
+    };
+    let status = system_tool("shutdown.exe")
+        .ok_or_else(Error::from_thread)?
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::new(E_FAIL, "Windows отклонила команду"))
+    }
+}
+
+pub fn window_command(
+    owner: HWND,
+    target: HWND,
+    action: veladock::search::WindowCommand,
+) -> Result<()> {
+    use veladock::search::WindowCommand::*;
+    let Some(app) = windows().into_iter().find(|a| a.handle == target) else {
+        return Err(Error::new(E_FAIL, "Нет активного приложения"));
+    };
+    let process = pid(target);
+    if action == Close && !confirm(owner, &format!("Закрыть окно «{}»?", app.title)) {
+        return Ok(());
+    }
+    if process == 0 || pid(target) != process {
+        return Err(Error::new(E_FAIL, "Окно уже закрыто"));
+    }
+    unsafe {
+        let show = match action {
+            Close => return PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0)),
+            Minimize => SW_MINIMIZE,
+            Maximize => SW_MAXIMIZE,
+            Restore => SW_RESTORE,
+        };
+        ShowWindowAsync(target, show).ok()?;
+        if action != Minimize {
+            let _ = SetForegroundWindow(target);
+        }
+    }
+    Ok(())
 }
 
 pub fn storage_roots() -> impl Iterator<Item = String> {

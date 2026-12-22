@@ -69,6 +69,140 @@ fn chord(keys: &[VIRTUAL_KEY]) -> io::Result<()> {
     }
     Ok(())
 }
+pub fn session(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+        return Err("Close VelaDock first".into());
+    }
+    let root = env::temp_dir().join(format!("vela-session-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let mut cfg = Settings {
+        layout: vec!["Search".into()],
+        mode: 0,
+        track: false,
+        ..Default::default()
+    };
+    cfg.style.names = false;
+    for binary in ["vela.exe", "vela32.exe"] {
+        cfg.save(&root.join("VelaDock/settings.json"))?;
+        let mut app = TestApp(
+            Command::new(env::current_exe()?.with_file_name(binary))
+                .env("LOCALAPPDATA", &root)
+                .spawn()?,
+        );
+        let pid = app.0.id();
+        wait("session dock", || window(pid).is_some_and(visible))?;
+        let dock = window(pid).ok_or("Missing dock")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || unsafe {
+            let Ok(document) = CreateWindowExW(
+                WS_EX_APPWINDOW,
+                w!("EDIT"),
+                w!("VelaDock QA document"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                130,
+                180,
+                350,
+                260,
+                None,
+                None,
+                None,
+                None,
+            ) else {
+                return;
+            };
+            if tx.send(document.0.addr()).is_err() {
+                return;
+            }
+            let mut message = MSG::default();
+            while IsWindow(Some(document)).as_bool() && GetMessageW(&mut message, None, 0, 0).0 > 0
+            {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        });
+        let document = HWND(rx.recv_timeout(Duration::from_secs(5))? as _);
+        let enter = |phrase: &str| -> io::Result<()> {
+            if !unsafe { IsWindowEnabled(dock).as_bool() } {
+                return Err(io::Error::other("Unexpected modal dialog"));
+            }
+            // Re-enter at the same point to catch lost clicks after CursorLeft.
+            click(dock, 80, 30).map_err(|e| io::Error::other(format!("{phrase}: {e}")))?;
+            let sent = Instant::now();
+            wait("dock input ready", || unsafe {
+                GetForegroundWindow() == dock && sent.elapsed() >= Duration::from_millis(270)
+            })?;
+            type_search(dock, phrase)
+        };
+        let focus = || -> io::Result<()> {
+            click(document, 76, 60).map_err(|e| io::Error::other(format!("Sample focus: {e}")))?;
+            let start = Instant::now();
+            wait("sample focus", || unsafe {
+                GetForegroundWindow() == document && start.elapsed() >= Duration::from_millis(500)
+            })?;
+            Ok(())
+        };
+        sleep(Duration::from_millis(920));
+        focus()?;
+        enter("разверни окно")?;
+        wait("maximize", || unsafe { IsZoomed(document).as_bool() })?;
+        focus()?;
+        enter("restore window")?;
+        wait("restore", || unsafe {
+            !IsZoomed(document).as_bool() && !IsIconic(document).as_bool()
+        })?;
+        focus()?;
+        enter("сверни окно")?;
+        wait("minimize", || unsafe { IsIconic(document).as_bool() })?;
+        report.push_str(&format!("{binary}  maximize, restore, minimize OK\n"));
+        unsafe {
+            let _ = ShowWindow(document, SW_RESTORE);
+        }
+        focus()?;
+        for phrase in [
+            "close window",
+            "заблокируй компьютер",
+            "sleep computer",
+            "перезагрузи компьютер",
+            "shut down computer",
+            "выйди из windows",
+        ] {
+            enter(phrase)?;
+            let mut dialog = HWND::default();
+            wait(phrase, || unsafe {
+                dialog = GetForegroundWindow();
+                let mut actual = 0;
+                GetWindowThreadProcessId(dialog, Some(&mut actual));
+                actual == pid
+                    && GetWindow(dialog, GW_OWNER) == Ok(dock)
+                    && GetDlgItem(Some(dialog), IDYES.0).is_ok()
+                    && GetDlgItem(Some(dialog), IDNO.0).is_ok()
+            })?;
+            // Only dismiss via the negative button belonging to this test process.
+            unsafe {
+                let no = GetDlgItem(Some(dialog), IDNO.0)?;
+                PostMessageW(Some(no), BM_CLICK, WPARAM(0), LPARAM(0))?;
+            }
+            wait("declined", || unsafe {
+                !IsWindow(Some(dialog)).as_bool() && IsWindowEnabled(dock).as_bool()
+            })?;
+            if !visible(document) || app.0.try_wait()?.is_some() {
+                return Err(format!("Unexpected action: {phrase}").into());
+            }
+            sleep(Duration::from_millis(250));
+        }
+        report.push_str("  Cancel close, lock, sleep, restart, power, sign out OK\n");
+        unsafe {
+            PostMessageW(Some(document), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            PostMessageW(Some(dock), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+        }
+        wait("sample exit", || worker.is_finished())?;
+        worker.join().map_err(|_| "sample failed")?;
+        wait("session exit", || app.0.try_wait().ok().flatten().is_some())?;
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 pub fn keys(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
         return Err("Close VelaDock first".into());

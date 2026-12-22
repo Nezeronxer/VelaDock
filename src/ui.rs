@@ -239,6 +239,14 @@ impl Dock {
             grab_x: 0.,
             offset: 0.,
         };
+        if d.cfg.talk_key
+            || d.cfg
+                .layout
+                .iter()
+                .any(|id| matches!(id.as_str(), "Talk" | "Search" | "Smart Search"))
+        {
+            d.shortcuts.scan();
+        }
         d.refresh();
         d.apply_taskbar();
         d
@@ -410,6 +418,7 @@ impl Dock {
         }
     }
     pub fn tick(&mut self) -> bool {
+        self.shortcuts.update(&mut self.programs);
         self.listen();
         if self
             .phone
@@ -515,7 +524,6 @@ impl Dock {
             }
         }
         self.poll_login();
-        self.shortcuts.update(&mut self.programs);
         if matches!(self.page.as_str(), "Audio Output" | "Microphone") {
             self.refresh_mixer();
         } else {

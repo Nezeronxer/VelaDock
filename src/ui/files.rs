@@ -592,6 +592,17 @@ impl Dock {
                 self.execute(action);
                 return;
             }
+            if !command && let Some(result) = veladock::search::lookup(q) {
+                match result {
+                    Ok(url) if shell::open(&url) => {
+                        input.clear();
+                        self.dismiss();
+                    }
+                    Ok(_) => self.alert("Не удалось открыть поиск"),
+                    Err(msg) => self.alert(msg),
+                }
+                return;
+            }
             if !command && veladock::search::calculate(q).is_some() {
                 let q = std::mem::take(input);
                 self.go("Smart Search");

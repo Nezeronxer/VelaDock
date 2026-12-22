@@ -13,6 +13,9 @@ pub enum Action {
     Brightness(u8),
     Track(bool),
     Display(usize),
+    ChangeMode,
+    Window(WindowCommand),
+    Session(SessionCommand),
     Desktop,
     Notifications,
     Start,
@@ -32,6 +35,35 @@ pub enum Action {
     Media,
 }
 use Action::*;
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum WindowCommand {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum SessionCommand {
+    Lock,
+    Sleep,
+    Restart,
+    PowerOff,
+    SignOut,
+}
+
+impl SessionCommand {
+    pub fn prompt(self) -> &'static str {
+        match self {
+            Self::Lock => "Заблокировать компьютер?",
+            Self::Sleep => "Перевести компьютер в спящий режим?",
+            Self::Restart => "Перезагрузить компьютер сейчас? Сохраните открытые документы.",
+            Self::PowerOff => "Выключить компьютер сейчас? Сохраните открытые документы.",
+            Self::SignOut => "Выйти из Windows сейчас? Сохраните открытые документы.",
+        }
+    }
+}
 
 impl Action {
     pub fn confirm_speech(self) -> bool {
@@ -195,6 +227,59 @@ pub const PHRASES: &[(&str, &str, Action)] = &[
     ("dark mode", "тёмный режим", Display(1)),
     ("light mode", "светлый режим", Display(0)),
     ("night mode", "ночной режим", Display(2)),
+    ("toggle theme", "переключи тему windows", ChangeMode),
+    (
+        "minimize window",
+        "сверни окно",
+        Window(WindowCommand::Minimize),
+    ),
+    (
+        "maximize window",
+        "разверни окно",
+        Window(WindowCommand::Maximize),
+    ),
+    (
+        "restore window",
+        "восстанови окно",
+        Window(WindowCommand::Restore),
+    ),
+    ("close window", "закрой окно", Window(WindowCommand::Close)),
+    (
+        "lock computer",
+        "заблокируй компьютер",
+        Session(SessionCommand::Lock),
+    ),
+    (
+        "sleep computer",
+        "переведи компьютер в спящий режим",
+        Session(SessionCommand::Sleep),
+    ),
+    (
+        "restart computer",
+        "перезагрузи компьютер",
+        Session(SessionCommand::Restart),
+    ),
+    (
+        "shut down computer",
+        "выключи компьютер",
+        Session(SessionCommand::PowerOff),
+    ),
+    (
+        "sign out",
+        "выйди из windows",
+        Session(SessionCommand::SignOut),
+    ),
+    ("empty recycle bin", "очисти корзину", Page("Recycle Bin")),
+    (
+        "open recycle bin",
+        "открой корзину",
+        Settings("shell:RecycleBinFolder"),
+    ),
+    (
+        "open youtube",
+        "открой ютуб",
+        Settings("https://www.youtube.com/"),
+    ),
     ("volume up", "увеличь громкость", VolumeStep(10)),
     ("volume down", "уменьши громкость", VolumeStep(-10)),
     ("brightness up", "увеличь яркость", BrightnessStep(10)),
@@ -293,6 +378,91 @@ pub const PHRASES: &[(&str, &str, Action)] = &[
         Settings("ms-settings:bluetooth"),
     ),
     (
+        "installed apps",
+        "установленные приложения",
+        Settings("ms-settings:appsfeatures"),
+    ),
+    (
+        "startup apps",
+        "автозагрузка приложений",
+        Settings("ms-settings:startupapps"),
+    ),
+    (
+        "power settings",
+        "параметры питания",
+        Settings("ms-settings:powersleep"),
+    ),
+    (
+        "storage settings",
+        "параметры хранилища",
+        Settings("ms-settings:storagesense"),
+    ),
+    (
+        "notification settings",
+        "настройки уведомлений",
+        Settings("ms-settings:notifications"),
+    ),
+    (
+        "personalization",
+        "персонализация",
+        Settings("ms-settings:personalization"),
+    ),
+    (
+        "taskbar settings",
+        "настройки панели задач",
+        Settings("ms-settings:taskbar"),
+    ),
+    (
+        "privacy settings",
+        "настройки конфиденциальности",
+        Settings("ms-settings:privacy"),
+    ),
+    (
+        "microphone settings",
+        "доступ к микрофону",
+        Settings("ms-settings:privacy-microphone"),
+    ),
+    (
+        "camera settings",
+        "доступ к камере",
+        Settings("ms-settings:privacy-webcam"),
+    ),
+    (
+        "printer settings",
+        "принтеры и сканеры",
+        Settings("ms-settings:printers"),
+    ),
+    (
+        "mouse settings",
+        "настройки мыши",
+        Settings("ms-settings:mousetouchpad"),
+    ),
+    (
+        "date and time",
+        "дата и время",
+        Settings("ms-settings:dateandtime"),
+    ),
+    (
+        "about this computer",
+        "об этом компьютере",
+        Settings("ms-settings:about"),
+    ),
+    (
+        "wifi settings",
+        "настройки вайфай",
+        Settings("ms-settings:network-wifi"),
+    ),
+    (
+        "default apps",
+        "приложения по умолчанию",
+        Settings("ms-settings:defaultapps"),
+    ),
+    (
+        "windows security",
+        "безопасность windows",
+        Settings("ms-settings:windowsdefender"),
+    ),
+    (
         "windows update",
         "обновления windows",
         Settings("ms-settings:windowsupdate"),
@@ -374,6 +544,46 @@ fn app_name(path: &str) -> Option<&str> {
     (ext.eq_ignore_ascii_case("lnk") && !name.trim().is_empty()).then_some(name)
 }
 
+/// Search only through fixed handlers. Never treat the query as a shell command.
+pub fn lookup(raw: &str) -> Option<Result<String, &'static str>> {
+    let input = raw.trim();
+    let normalized = input.to_lowercase();
+    let (prefix, files) = [
+        ("find file", true),
+        ("find folder", true),
+        ("найди файл", true),
+        ("найди папку", true),
+        ("play on youtube", false),
+        ("youtube", false),
+        ("включи на ютубе", false),
+        ("найди на ютубе", false),
+    ]
+    .into_iter()
+    .find(|(p, _)| {
+        normalized
+            .strip_prefix(*p)
+            .is_some_and(|s| s.is_empty() || s.starts_with(' '))
+    })?;
+    let name = input
+        .split_whitespace()
+        .skip(prefix.split_whitespace().count())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if name.is_empty() || name.len() > 1024 || name.contains('\0') {
+        return Some(Err("Введите название для поиска"));
+    }
+    if files {
+        if name.contains(['/', '\\', ':', '%', '"', '<', '>', '|']) {
+            return Some(Err("Укажите только имя файла или папки"));
+        }
+        let query: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+        return Some(Ok(format!("search-ms:query={}", query.replace('+', "%20"))));
+    }
+    let mut url = url::Url::parse("https://www.youtube.com/results").ok()?;
+    url.query_pairs_mut().append_pair("search_query", &name);
+    Some(Ok(url.into()))
+}
+
 pub fn parse(raw: &str) -> Option<Action> {
     let norm = raw.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
     let q = norm.as_str();
@@ -419,6 +629,14 @@ pub fn parse(raw: &str) -> Option<Action> {
         }
     }
     match q {
+        "toggle windows theme" | "переключи тему" => Some(ChangeMode),
+        "lock pc" => Some(Session(SessionCommand::Lock)),
+        "sleep pc" | "sleep" | "спящий режим" => Some(Session(SessionCommand::Sleep)),
+        "restart pc" | "reboot" | "перезагрузка" => {
+            Some(Session(SessionCommand::Restart))
+        }
+        "shut down pc" | "shut down" | "shutdown" => Some(Session(SessionCommand::PowerOff)),
+        "empty trash" => Some(Page("Recycle Bin")),
         "dock top" | "панель вверх" => Some(Top(true)),
         "dock bottom" | "панель внизу" => Some(Top(false)),
         "темная тема" => Some(Theme(2)),
@@ -607,6 +825,53 @@ pub fn calculate(input: &str) -> Option<f64> {
     let mut q = s.as_str();
     let n = expr(&mut q, 0, 0)?;
     q.is_empty().then_some(n)
+}
+
+#[test]
+fn lookup_keeps_the_handler_fixed() {
+    assert_eq!(
+        lookup("Найди файл A & B.txt").unwrap().unwrap(),
+        "search-ms:query=A%20%26%20B.txt"
+    );
+    assert_eq!(
+        lookup("find folder отчёт").unwrap().unwrap(),
+        "search-ms:query=%D0%BE%D1%82%D1%87%D1%91%D1%82"
+    );
+    assert_eq!(
+        lookup("PLAY ON YOUTUBE AC/DC & т").unwrap().unwrap(),
+        "https://www.youtube.com/results?search_query=AC%2FDC+%26+%D1%82"
+    );
+    assert!(lookup(r"find file \\server\test").unwrap().is_err());
+    assert!(lookup("find file x&crumb=location:other").unwrap().is_err());
+    assert!(lookup("find file").unwrap().is_err());
+    assert!(lookup("find filename").is_none());
+    assert!(lookup("youtube.com").is_none());
+}
+#[test]
+fn system_commands_match_only_explicit_actions() {
+    assert_eq!(parse("Закрой окно!"), Some(Window(WindowCommand::Close)));
+    assert_eq!(
+        parse("minimize window"),
+        Some(Window(WindowCommand::Minimize))
+    );
+    assert_eq!(
+        parse("shut down computer"),
+        Some(Session(SessionCommand::PowerOff))
+    );
+    assert_eq!(
+        parse("доступ к камере"),
+        Some(Settings("ms-settings:privacy-webcam"))
+    );
+    assert_eq!(parse("очисти корзину"), Some(Page("Recycle Bin")));
+    for text in [
+        "don't restart computer",
+        "restart computer && echo test",
+        "закрой окно после сохранения",
+        "open ms-settings:arbitrary",
+        "show desktop and restart",
+    ] {
+        assert_eq!(parse(text), None);
+    }
 }
 
 #[test]

@@ -48,6 +48,7 @@ fn main() {
         Some("--gallery-test") => vm::gallery::check(&mut report),
         Some("--commands-test") => vm::gallery::commands(&mut report),
         Some("--keys-test") => vm::gallery::keys(&mut report),
+        Some("--session-test") => vm::gallery::session(&mut report),
         Some("--msi") => vm::install(&mut report),
         Some("--talk-test") => vm::talk_test(&mut report),
         Some("--record-test") => vm::record_test(&mut report),
@@ -62,7 +63,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --quick-test, --gallery-test, --commands-test, --keys-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }

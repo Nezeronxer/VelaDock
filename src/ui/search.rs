@@ -119,12 +119,47 @@ impl Dock {
             }
             Action::Top(top) if !self.cfg.style.locked => self.cfg.top = top,
             Action::Top(_) => self.alert("Панель закреплена"),
-            Action::Page(page) => self.go(page),
+            Action::Page(page) => {
+                if page == "Recycle Bin" {
+                    self.bin = shell::trash();
+                }
+                self.go(page);
+            }
+            Action::Window(cmd) => {
+                if let Err(e) = shell::window_command(self.hwnd, self.last, cmd) {
+                    self.alert(&e.to_string());
+                }
+            }
+            Action::Session(cmd) => {
+                if !shell::confirm(self.hwnd, cmd.prompt()) {
+                    return;
+                }
+                self.save();
+                if !self.err.is_empty() {
+                    shell::show_error(&self.err);
+                    return;
+                }
+                use search::SessionCommand::*;
+                let exit = matches!(cmd, PowerOff | Restart | SignOut);
+                if exit && let Err(e) = self.taskbar.apply(0) {
+                    self.alert(&e.to_string());
+                    return;
+                }
+                match shell::session(cmd) {
+                    Ok(()) => self.quit = exit,
+                    Err(e) => self.alert(&e.to_string()),
+                }
+            }
             Action::Theme(theme) => {
                 self.cfg.style.clear = 0;
                 self.cfg.theme = theme;
             }
-            Action::Display(mode) => {
+            Action::Display(_) | Action::ChangeMode => {
+                let mode = if let Action::Display(mode) = action {
+                    mode
+                } else {
+                    usize::from(shell::light_theme())
+                };
                 if let Err(e) = self.set_display_mode(mode) {
                     self.alert(&e);
                 }
@@ -211,7 +246,9 @@ impl Dock {
                     .copied();
             }
             Action::Settings(uri) => {
-                shell::open(uri);
+                if !shell::open(uri) {
+                    self.alert("Не удалось открыть");
+                }
             }
         }
         self.save();
@@ -352,6 +389,17 @@ impl Dock {
                 self.execute(a);
                 return;
             }
+        } else if let Some(result) = search::lookup(&q) {
+            match result {
+                Ok(url) => {
+                    if enter || ui.button(format!("Искать   {q}")).clicked() {
+                        target = Some(url)
+                    }
+                }
+                Err(msg) => {
+                    ui.weak(msg);
+                }
+            }
         } else if shell::local_path(&q) && Path::new(&q).is_dir() {
             if enter || ui.button(format!("Открыть   {q}")).clicked() {
                 target = Some(q.clone());
@@ -403,6 +451,9 @@ impl Dock {
         }
         if !self.smart.answer.is_empty() {
             ui.label(&self.smart.answer);
+        }
+        if q.is_empty() {
+            ui.weak("Поиск по названию • «найди файл отчёт» или «включи на ютубе джаз».");
         }
         ui.collapsing("Спросить ИИ", |u| {
             u.weak(
