@@ -44,6 +44,7 @@ fn main() {
     }
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
+        Some("--desktop") => vm::desktop(&mut report),
         Some("--claude-test") => vm::claude_test(&mut report),
         Some("--quick-test") => vm::quick_test(&mut report),
         Some("--gallery-test") => vm::gallery::check(&mut report),
@@ -64,7 +65,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --desktop, --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -73,6 +74,9 @@ fn main() {
         report.push_str(&format!("\nFAIL  {e}"));
     }
     println!("{report}");
+    if std::env::args().nth(2).as_deref() == Some("--print") {
+        std::process::exit(i32::from(result.is_err()));
+    }
     let title = if result.is_ok() {
         w!("VelaDock - PASS")
     } else {
@@ -116,6 +120,52 @@ mod vm {
         core::w,
     };
     use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
+
+    // Each interactive check owns its COM apartment, test windows and input state.
+    pub fn desktop(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        // On Windows 10 the redirected child may not acquire a media transport session.
+        // Use the process owning the visible console and keep the session identity check.
+        let mut audio = String::new();
+        println!("Running audio-test");
+        audio_test(&mut audio)?;
+        print!("{audio}");
+        report.push_str("audio-test   OK\n");
+        let exe = env::current_exe()?;
+        for mode in [
+            "claude-test",
+            "quick-test",
+            "gallery-test",
+            "commands-test",
+            "keys-test",
+            "session-test",
+            "display-mode",
+            "capture-test",
+            "motion",
+            "motion-reduced",
+        ] {
+            unsafe {
+                SetCursorPos(220, 295)?;
+            }
+            println!("Running {mode}");
+            let start = Instant::now();
+            let result = Command::new(&exe)
+                .arg(format!("--{mode}"))
+                .arg("--print")
+                .output()?;
+            let text = String::from_utf8_lossy(&result.stdout);
+            print!("{text}");
+            if !result.status.success() {
+                return Err(
+                    format!("{mode}  {text}{}", String::from_utf8_lossy(&result.stderr)).into(),
+                );
+            }
+            report.push_str(&format!(
+                "{mode}    {} s    OK\n",
+                start.elapsed().as_secs()
+            ));
+        }
+        Ok(())
+    }
 
     struct TestApp(Child);
     impl Drop for TestApp {
@@ -869,11 +919,26 @@ mod vm {
         fs::remove_dir_all(folder)?;
         Ok(())
     }
+    fn bounds(h: HWND) -> io::Result<RECT> {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(h, &mut r)? }
+        Ok(r)
+    }
+    // Hover hints temporarily extend the dock's HWND to the entire monitor width.
+    fn click_bar(h: HWND, x: i32, y: i32) -> io::Result<()> {
+        unsafe {
+            SetCursorPos(220, 295)?;
+        }
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as i32;
+        wait("closed hint", || {
+            bounds(h).is_ok_and(|r| (r.bottom - r.top - 60 * dpi / 96).abs() <= 1)
+        })?;
+        click(h, x, y)
+    }
     fn click(h: HWND, x: i32, y: i32) -> io::Result<()> {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         unsafe {
-            let mut rect = RECT::default();
-            GetWindowRect(h, &mut rect)?;
+            let rect = bounds(h)?;
             let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h) as i32;
             let pt = POINT {
                 x: rect.left + x * dpi / 96,
@@ -923,9 +988,10 @@ mod vm {
             }
             Ok(flags & mask)
         };
-        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() || awake()? != 0 {
-            return Err("Close other docks and wake requests first".into());
+        if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+            return Err("Close VelaDock first".into());
         }
+        wait("no other wake requests", || awake().ok() == Some(0))?;
         let dir = env::temp_dir().join(format!("vela-buttons-{}", std::process::id()));
         fs::create_dir(&dir)?;
         let mut cfg = Settings {
@@ -948,11 +1014,11 @@ mod vm {
             let h = window(app.0.id()).ok_or("Missing dock")?;
             sleep(Duration::from_millis(850));
             for expected in [mask, 0, mask] {
-                click(h, 22, 30)?;
+                click_bar(h, 22, 30)?;
                 wait("execution state", || awake().ok() == Some(expected))?;
                 sleep(Duration::from_millis(310));
             }
-            click(h, 57, 30)?;
+            click_bar(h, 57, 30)?;
             wait("display shortcut", || unsafe {
                 let mut r = RECT::default();
                 GetWindowRect(h, &mut r).is_ok()
@@ -1033,7 +1099,7 @@ mod vm {
                 if hold {
                     keys(true)?;
                 } else {
-                    click(h, 49, 30)?;
+                    click_bar(h, 49, 30)?;
                 }
                 sleep(Duration::from_millis(2000));
                 let said = unsafe { voice.Speak(phrase, 0, None) };
@@ -1116,7 +1182,7 @@ mod vm {
                 return Err("Pre-existing test recording".into());
             }
             sleep(Duration::from_millis(650));
-            click(h, 34, 30)?;
+            click_bar(h, 34, 30)?;
             wait("WASAPI packets", || {
                 find()
                     .and_then(|p| p.metadata().ok())
@@ -1124,7 +1190,7 @@ mod vm {
             })?;
             let path = find().ok_or("No created memo")?;
             if binary == "vela.exe" {
-                click(h, 34, 30)?;
+                click_bar(h, 34, 30)?;
             }
             unsafe {
                 PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
@@ -1255,7 +1321,7 @@ mod vm {
             } else {
                 (126, 0.75)
             };
-            click(h, x, 45)?;
+            click_bar(h, x, 45)?;
             wait("volume", || unsafe {
                 sound
                     .speakers
@@ -1267,7 +1333,7 @@ mod vm {
             {
                 let initial = unsafe { endpoint.GetMute()?.as_bool() };
                 for on in [!initial, initial] {
-                    click(h, x, 30)?;
+                    click_bar(h, x, 30)?;
                     wait(label, || unsafe {
                         endpoint.GetMute().is_ok_and(|v| v.as_bool() == on)
                     })?;
@@ -1277,11 +1343,11 @@ mod vm {
                 "{binary}   volume, speaker and mic mute / restore   OK\n"
             ));
             for state in [MediaPlaybackState::Paused, MediaPlaybackState::Playing] {
-                click(h, 328, 30)?;
+                click_bar(h, 328, 30)?;
                 wait("play/pause", || session.PlaybackState().ok() == Some(state))?;
             }
             let index = list.CurrentItemIndex()?;
-            click(h, 561, 30)?;
+            click_bar(h, 561, 30)?;
             wait("next track", || {
                 list.CurrentItemIndex().ok() == Some((index + 1) % 3)
             })?;
@@ -1289,7 +1355,7 @@ mod vm {
                 session.PlaybackState().ok() == Some(MediaPlaybackState::Playing)
             })?;
             sleep(Duration::from_secs(2));
-            click(h, 487, 41)?;
+            click_bar(h, 487, 41)?;
             wait("seek", || {
                 session
                     .Position()

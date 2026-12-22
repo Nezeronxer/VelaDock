@@ -1,12 +1,6 @@
 use super::*;
 use windows::Win32::UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*};
 
-fn bounds(h: HWND) -> io::Result<RECT> {
-    let mut r = RECT::default();
-    unsafe { GetWindowRect(h, &mut r)? }
-    Ok(r)
-}
-
 fn type_search(h: HWND, text: &str) -> io::Result<()> {
     let mut input = Vec::new();
     let mut add = |key, scan, flags| {
@@ -392,14 +386,7 @@ pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         };
         let (mut app, h) = launch()?;
         let send = |x, phrase: &str, check: fn(&Settings) -> bool| -> io::Result<()> {
-            unsafe {
-                SetCursorPos(220, 295)?;
-            }
-            let dpi = unsafe { GetDpiForWindow(h) } as i32;
-            wait("closed hint", || {
-                bounds(h).is_ok_and(|r| (r.bottom - r.top - 60 * dpi / 96).abs() <= 1)
-            })?;
-            click(h, x, 30)?;
+            click_bar(h, x, 30)?;
             type_search(h, phrase)?;
             wait(phrase, || Settings::load(&path).is_ok_and(|s| check(&s)))?;
             sleep(Duration::from_millis(350));
