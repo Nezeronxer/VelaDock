@@ -458,7 +458,9 @@ impl View {
 }
 impl Frame {
     fn new(el: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let cfg = Settings::load(&shell::home().join("settings.json"))?;
+        let path = shell::home().join("settings.json");
+        let fresh = !path.try_exists()?;
+        let cfg = Settings::load(&path)?;
         veladock::i18n::set_english(cfg.english);
         let graphics = Graphics::new()?;
         let ctx = egui::Context::default();
@@ -467,6 +469,9 @@ impl Frame {
         set_fonts(&ctx);
         let root = View::new(el, &ctx, &graphics, 0)?;
         let mut dock = Dock::new(cfg, shell::hwnd(&root.window));
+        if fresh && let Some(m) = root.window.available_monitors().next() {
+            dock.fit_initial_layout(m.size().width as f32 / m.scale_factor() as f32);
+        }
         dock.backend = format!(
             "{} · {}",
             if graphics.software { "CPU" } else { "GPU" },

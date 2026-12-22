@@ -44,6 +44,7 @@ fn main() {
     }
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
+        Some("--first-run") => vm::first_run(&mut report),
         Some("--desktop") => vm::desktop(&mut report),
         Some("--claude-test") => vm::claude_test(&mut report),
         Some("--quick-test") => vm::quick_test(&mut report),
@@ -65,7 +66,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --desktop, --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --desktop, --first-run, --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -132,6 +133,7 @@ mod vm {
         report.push_str("audio-test   OK\n");
         let exe = env::current_exe()?;
         for mode in [
+            "first-run",
             "claude-test",
             "quick-test",
             "gallery-test",
@@ -194,6 +196,67 @@ mod vm {
             }
             sleep(Duration::from_millis(75));
         }
+    }
+    pub fn first_run(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        let root = env::temp_dir().join(format!("vela-fresh-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        for name in ["vela.exe", "vela32.exe"] {
+            let dir = root.join(name);
+            let file = dir.join("VelaDock/settings.json");
+            fs::create_dir(&dir)?;
+            let mut saved = Vec::new();
+            for fresh in [true, false] {
+                unsafe {
+                    SetCursorPos(220, 295)?;
+                }
+                let mut app = TestApp(
+                    Command::new(env::current_exe()?.with_file_name(name))
+                        .env("LOCALAPPDATA", &dir)
+                        .spawn()?,
+                );
+                wait("startup", || window(app.0.id()).is_some_and(visible))?;
+                let h = window(app.0.id()).ok_or("No dock")?;
+                sleep(Duration::from_millis(1050));
+                let rect = bounds(h)?;
+                let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as i32;
+                let dip = |px| (px * 96 + dpi / 2) / dpi;
+                let height = dip(rect.bottom - rect.top);
+                if fresh {
+                    let width = rect.right - rect.left;
+                    let screen = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+                    let x = if width >= screen { 28 } else { dip(width) - 67 };
+                    click(h, x, height / 2)?;
+                    wait("clock opens calendar", || {
+                        bounds(h).is_ok_and(|r| dip(r.bottom - r.top) > 400)
+                    })?;
+                    report.push_str(&format!(
+                        "{name}   {} x {height} DIP, calendar OK",
+                        dip(width)
+                    ));
+                } else if (height - 74).abs() > 1 {
+                    return Err(format!("Expected L on restart, got {height} DIP").into());
+                }
+                unsafe {
+                    PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+                }
+                wait("exit", || app.0.try_wait().ok().flatten().is_some())?;
+                if !file.is_file() {
+                    return Err("Missing settings after exit".into());
+                }
+                let mut cfg = Settings::load(&file)?;
+                if fresh {
+                    cfg.size = 2;
+                    cfg.layout.swap(0, 1);
+                    saved.clone_from(&cfg.layout);
+                    cfg.save(&file)?;
+                } else if cfg.size != 2 || cfg.layout != saved {
+                    return Err("Lost saved layout on restart".into());
+                }
+            }
+            report.push_str(", custom L retained\n");
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
     fn send_counters(
         folder: &std::path::Path,

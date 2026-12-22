@@ -716,6 +716,22 @@ impl Dock {
             .sum::<f32>()
             + self.gutters()
     }
+    pub fn fit_initial_layout(&mut self, screen: f32) {
+        if self.m.power.is_none() {
+            self.cfg.layout.retain(|id| id != "Battery");
+        }
+        // Leave space for another app when the shell is still restoring its windows.
+        if self.content_width() + self.tile_height() - 1. > screen {
+            self.cfg.size = 0;
+            self.height = self.cfg.height().into();
+            self.height_motion = veladock::motion::Tween::new(self.height);
+        }
+        if self.content_width() > screen {
+            self.cfg.layout.retain(|id| id != "Apps");
+            self.cfg.layout.push("Apps".into());
+            self.cfg.insert("Clock", 0);
+        }
+    }
     pub fn width_for(&self, screen: f32) -> f32 {
         if self.collapsed && self.alarm.is_empty() {
             return self.height().min(screen);
