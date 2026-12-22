@@ -521,6 +521,9 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     let path = root.join("VelaDock/settings.json");
     for (binary, top, query) in [("vela.exe", false, "таймер"), ("vela32.exe", true, "timer")]
     {
+        unsafe {
+            SetCursorPos(220, 295)?;
+        }
         let cfg = Settings {
             english: binary == "vela32.exe",
             layout: ["Notes", "CPU", "RAM", "Stopwatch"]
@@ -561,21 +564,34 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
                 logical(base.top - r.top) + 30,
             )
         };
-        let menu = |y| -> io::Result<()> {
-            bar(width - 22)?;
+        let choose = |y| -> io::Result<()> {
             wait("compact menu", || (250..260).contains(&size().1))?;
             click(h, size().0 - 110, if top { 68 + y } else { y })
         };
+        let pt = POINT {
+            x: base.right - 22 * dpi / 96,
+            y: (base.top + base.bottom) / 2,
+        };
         unsafe {
-            SetCursorPos(base.right - 22 * dpi / 96, (base.top + base.bottom) / 2)?;
+            SetCursorPos(pt.x, pt.y)?;
         }
         wait("menu name on hover", || (93..=95).contains(&size().1))?;
         sleep(Duration::from_millis(230));
         if !(93..=95).contains(&size().1) {
             return Err("Hint disappeared".into());
         }
-        menu(83)?;
-        report.push_str("Hover label, first click OK\n");
+        // Reproduce a late move in the old client coordinates, without moving the real mouse.
+        let old = (pt.x - base.left) | ((pt.y - base.top) << 16);
+        unsafe {
+            PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), LPARAM(old as isize))?;
+        }
+        sleep(Duration::from_millis(150));
+        if !(93..=95).contains(&size().1) {
+            return Err("Late mouse move dismissed the hint".into());
+        }
+        click_positioned(h, pt, false)?;
+        choose(83)?;
+        report.push_str("Hover label, late move, stationary click OK\n");
         wait("collapse", || size() == (60, 60))?;
         click(h, 30, 30)?;
         wait("restore", || size() == (width, height))?;
@@ -587,7 +603,8 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         bar(338)?;
         wait("toggle stopwatch card", || size().1 == height)?;
         report.push_str("Single-click panel change OK\n");
-        menu(20)?;
+        bar(width - 22)?;
+        choose(20)?;
         wait("gallery", || size().0 > width + 160 && size().1 > 460)?;
         click(h, 78, if top { 98 } else { 30 })?;
         type_search(h, query)?;

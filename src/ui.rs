@@ -1400,10 +1400,8 @@ impl Dock {
         if response.drag_stopped() {
             self.save()
         }
-        let cursor = ui.input(|i| i.pointer.hover_pos());
-        let mut hovered = cursor
-            .filter(|p| more.contains(*p))
-            .map(|_| (tr("Меню"), more));
+        let cursor = self.frame_pointer;
+        let mut hovered = more.contains(cursor).then_some((tr("Меню"), more));
         self.resize_bar(ui, r);
         let right = self.profile_button(ui, more);
         let area = Rect::from_min_max(r.min + vec2(self.inset() + 1., 0.), pos2(right, r.bottom()));
@@ -1504,7 +1502,7 @@ impl Dock {
                 rect
             };
             let resp = ui.interact(hit, Id::new(("tile", id)), Sense::click_and_drag());
-            if id != "Apps" && cursor.is_some_and(|p| rect.intersect(area).contains(p)) {
+            if id != "Apps" && rect.intersect(area).contains(cursor) {
                 hovered = Some((id.as_str(), rect));
             }
             if id == "Apps" {

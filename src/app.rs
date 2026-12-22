@@ -701,17 +701,20 @@ impl ApplicationHandler for Runner {
             f.views[idx].window.request_redraw();
         }
         let view = &mut f.views[idx];
-        // On re-entry at the same pixel winit can omit CursorMoved, while
-        // egui-winit clears its pointer position on CursorLeft and ignores the click.
-        let event = if let WindowEvent::CursorEntered { device_id } = event {
-            let p = shell::client_cursor(shell::hwnd(&view.window), 1.);
-            WindowEvent::CursorMoved {
-                device_id,
-                position: winit::dpi::PhysicalPosition::new(p.x.into(), p.y.into()),
-            }
-        } else {
-            event
-        };
+        // After a resize or re-entry the button event can precede the new client coordinates.
+        if let WindowEvent::CursorEntered { device_id }
+        | WindowEvent::MouseInput { device_id, .. } = event
+        {
+            let p = view.pointer();
+            let _ = view.input.on_window_event(
+                &view.window,
+                &WindowEvent::CursorMoved {
+                    device_id,
+                    position: winit::dpi::LogicalPosition::new(p.x, p.y)
+                        .to_physical(view.window.scale_factor()),
+                },
+            );
+        }
         let response = view.input.on_window_event(&view.window, &event);
         match event {
             WindowEvent::CloseRequested => el.exit(),

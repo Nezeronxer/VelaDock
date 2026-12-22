@@ -929,9 +929,9 @@ mod vm {
                         cfg.style.start = false;
                         cfg.pins.push(r"C:\Windows\System32\notepad.exe".into());
                     }
-                    unsafe {
-                        SetCursorPos(220, 295)?;
-                    }
+                }
+                unsafe {
+                    SetCursorPos(220, 295)?;
                 }
                 for id in items {
                     cfg.source
@@ -1032,16 +1032,21 @@ mod vm {
         click_button(h, x, y, false)
     }
     fn click_button(h: HWND, x: i32, y: i32, secondary: bool) -> io::Result<()> {
+        let rect = bounds(h)?;
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as i32;
+        let pt = POINT {
+            x: rect.left + x * dpi / 96,
+            y: rect.top + y * dpi / 96,
+        };
+        unsafe {
+            SetCursorPos(pt.x, pt.y)?;
+        }
+        sleep(Duration::from_millis(150));
+        click_positioned(h, pt, secondary)
+    }
+    fn click_positioned(h: HWND, pt: POINT, secondary: bool) -> io::Result<()> {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         unsafe {
-            let rect = bounds(h)?;
-            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h) as i32;
-            let pt = POINT {
-                x: rect.left + x * dpi / 96,
-                y: rect.top + y * dpi / 96,
-            };
-            SetCursorPos(pt.x, pt.y)?;
-            sleep(Duration::from_millis(150));
             wait("test target unobscured", || {
                 WindowFromPoint(pt) == h || !IsWindow(Some(h)).as_bool()
             })?;
