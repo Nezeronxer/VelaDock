@@ -307,6 +307,38 @@ fn restore(state: u32, visible: bool) {
         appbar(ABM_SETSTATE, state);
     }
 }
+fn restore_guard(pid: u32, state: u32, visible: bool) {
+    let marker = home().join(format!("guard-{pid}"));
+    if marker.exists() {
+        restore(state, visible);
+        let _ = fs::remove_file(marker);
+    }
+}
+
+// Logoff can terminate the watchdog too. Restore before returning to Windows,
+// while Explorer still handles appbar messages. A cancelled logoff does nothing.
+unsafe extern "system" fn session_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    original: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_ENDSESSION && w.0 != 0 {
+            restore_guard(
+                std::process::id(),
+                (original >> 1) as u32,
+                original & 1 != 0,
+            );
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        } else if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(session_proc), id);
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
+}
 pub fn watchdog(args: &[String]) {
     let [pid, original, shown] = args else { return };
     let (Ok(pid), Ok(state)) = (pid.parse::<u32>(), original.parse::<u32>()) else {
@@ -315,17 +347,13 @@ pub fn watchdog(args: &[String]) {
     if state > 3 {
         return;
     }
-    let marker = home().join(format!("guard-{pid}"));
     if let Ok(p) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
         unsafe {
             WaitForSingleObject(p, INFINITE);
             let _ = CloseHandle(p);
         }
     }
-    if marker.exists() {
-        restore(state, shown == "true");
-        let _ = fs::remove_file(marker);
-    }
+    restore_guard(pid, state, shown == "true");
 }
 pub struct Taskbar {
     state: u32,
@@ -346,6 +374,14 @@ impl Taskbar {
             scope: None,
             marker: home().join(format!("guard-{}", std::process::id())),
             guard: None,
+        }
+    }
+    pub fn watch_session(&self, hwnd: HWND) -> Result<()> {
+        // Pass a copy, never a pointer into the movable Rust UI.
+        let original = ((self.state as usize) << 1) | usize::from(self.visible);
+        unsafe {
+            SetProcessShutdownParameters(0x300, 0)?;
+            SetWindowSubclass(hwnd, Some(session_proc), 1, original).ok()
         }
     }
     pub fn apply(&mut self, mode: usize) -> std::io::Result<()> {

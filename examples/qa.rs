@@ -1637,6 +1637,26 @@ mod vm {
             "  {launch_ms} ms to visible / {mem:.1} MiB WS / {cpu:.2}% of one CPU\n"
         ))
     }
+    // Only the dock we launched receives the messages. The guest remains logged in.
+    fn session_message(h: HWND, message: u32, confirmed: bool) -> io::Result<()> {
+        let mut reply = 0;
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                h,
+                message,
+                WPARAM(confirmed as usize),
+                LPARAM(ENDSESSION_LOGOFF as isize),
+                SMTO_ABORTIFHUNG,
+                3000,
+                Some(&mut reply),
+            )
+        };
+        if sent.0 == 0 || (message == WM_QUERYENDSESSION && reply == 0) {
+            return Err(io::Error::other("Dock did not accept the session message"));
+        }
+        Ok(())
+    }
+
     pub fn run(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         let version = RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")?;
@@ -1689,9 +1709,10 @@ mod vm {
                     .spawn()
                     .map(TestApp)
             };
-            for crash in [false, true] {
+            for (mode, ending) in [(1, false), (2, false), (1, true), (2, true)] {
+                let crash = mode == 2 && !ending;
                 let mut settings = Settings {
-                    mode: if crash { 2 } else { 1 },
+                    mode,
                     top: crash,
                     autohide: crash,
                     track: false,
@@ -1711,9 +1732,8 @@ mod vm {
                 wait("dock startup", || window(pid).is_some_and(visible))?;
                 let launch_ms = started.elapsed().as_millis();
                 let h = window(pid).ok_or("Window disappeared")?;
-                wait("taskbar mode", || {
-                    state() == (initial.0 | ABS_AUTOHIDE, !crash)
-                })?;
+                let active = (initial.0 | ABS_AUTOHIDE, mode != 2);
+                wait("taskbar mode", || state() == active)?;
                 let mut rect = RECT::default();
                 unsafe {
                     GetWindowRect(h, &mut rect)?;
@@ -1727,7 +1747,21 @@ mod vm {
                 {
                     return Err(format!("Unexpected dock bounds {rect:?}").into());
                 }
-                if crash {
+                if ending {
+                    let marker = path.with_file_name(format!("guard-{pid}"));
+                    session_message(h, WM_QUERYENDSESSION, false)?;
+                    session_message(h, WM_ENDSESSION, false)?;
+                    sleep(Duration::from_millis(250));
+                    if state() != active || !marker.exists() || window(pid) != Some(h) {
+                        return Err("Cancelled logoff changed the dock".into());
+                    }
+                    session_message(h, WM_QUERYENDSESSION, false)?;
+                    session_message(h, WM_ENDSESSION, true)?;
+                    // The OS may terminate both processes as soon as the handler returns.
+                    if state() != initial || marker.exists() {
+                        return Err("Delayed taskbar recovery on logoff".into());
+                    }
+                } else if crash {
                     unsafe {
                         SetCursorPos(sw / 2, sh / 2)?;
                     }
@@ -1799,7 +1833,11 @@ mod vm {
                 {
                     return Err("Profile or guard error".into());
                 }
-                report.push_str(if crash {
+                report.push_str(if ending && mode == 1 {
+                    "  logoff cancel / restore auto-hide    OK\n"
+                } else if ending {
+                    "  logoff cancel / restore hidden    OK\n"
+                } else if crash {
                     "  crash recovery / profile    OK\n"
                 } else {
                     "  normal exit / profile    OK\n"

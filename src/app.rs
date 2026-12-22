@@ -469,6 +469,7 @@ impl Frame {
         set_fonts(&ctx);
         let root = View::new(el, &ctx, &graphics, 0)?;
         let mut dock = Dock::new(cfg, shell::hwnd(&root.window));
+        dock.taskbar.watch_session(shell::hwnd(&root.window))?;
         if fresh && let Some(m) = root.window.available_monitors().next() {
             dock.fit_initial_layout(m.size().width as f32 / m.scale_factor() as f32);
         }
