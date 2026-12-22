@@ -47,6 +47,50 @@ impl Card {
         Ok(c)
     }
 }
+/// Only the numeric version is used. Links always point to the project's release page.
+pub fn newer_release(doc: &Value, arch: &str, installed: &str) -> Result<Option<String>, String> {
+    fn version(s: &str) -> Option<[u32; 3]> {
+        let mut parts = s.split('.');
+        let mut n = [0; 3];
+        for value in &mut n {
+            let part = parts.next()?;
+            if !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            *value = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(n)
+    }
+    let invalid = tr("Некорректный ответ");
+    let current = version(installed).ok_or(invalid)?;
+    let packages = [
+        format!("VelaDock-{arch}.exe"),
+        format!("VelaDock-{arch}.msi"),
+        "SHA256SUMS".into(),
+    ];
+    let latest = doc
+        .as_array()
+        .ok_or(invalid)?
+        .iter()
+        .filter_map(|r| {
+            let v = version(r["tag_name"].as_str()?.strip_prefix('v')?)?;
+            if v <= current || r["draft"] != false || (r["prerelease"] != false && current[0] > 0) {
+                return None;
+            }
+            let files = r["assets"].as_array()?;
+            packages
+                .iter()
+                .all(|name| {
+                    files
+                        .iter()
+                        .any(|a| a["name"] == *name && a["state"] == "uploaded")
+                })
+                .then_some(v)
+        })
+        .max();
+    Ok(latest.map(|[a, b, c]| format!("v{a}.{b}.{c}")))
+}
+
 pub fn ticker(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 16
@@ -542,6 +586,35 @@ impl Card {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn updates_compare_numbers_and_require_complete_architecture() {
+        let release = |tag: &str, draft: bool, preview: bool| {
+            json!({
+                "tag_name":tag,"draft":draft,"prerelease":preview,
+                "assets":(["VelaDock-x64.exe","VelaDock-x64.msi","SHA256SUMS"].map(|name|json!({"name":name,"state":"uploaded"})))
+            })
+        };
+        let mut partial = release("v8.0.0", false, false);
+        partial["assets"][0]["state"] = json!("open");
+        let data = json!([
+            partial,
+            release("v7.0.0", true, false),
+            release("v9.9.9/unknown", false, false),
+            release("v0.10.0", false, true),
+            release("v0.9.8", false, false)
+        ]);
+        assert_eq!(
+            newer_release(&data, "x64", "0.9.9").unwrap().as_deref(),
+            Some("v0.10.0")
+        );
+        assert_eq!(newer_release(&data, "x86", "0.9.9").unwrap(), None);
+        assert_eq!(newer_release(&data, "x64", "0.10.0").unwrap(), None);
+        assert_eq!(
+            newer_release(&json!([release("v1.1.0", false, true)]), "x64", "1.0.0").unwrap(),
+            None
+        );
+        assert!(newer_release(&json!({"error":"offline"}), "x64", "0.1.0").is_err());
+    }
     #[test]
     fn mail_stops_at_the_week_boundary_and_skips_scheduled_and_duplicates() {
         let mail = |id: i32, date: &str, state: &str| json!({"id":id.to_string(),"created_at":format!("{date} 01:00:00+00"),"last_event":state});

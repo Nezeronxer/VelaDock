@@ -124,6 +124,8 @@ pub struct Dock {
     client_secret: String,
     login: Option<net::auth::Login>,
     permission: Option<crate::notifications::Permission>,
+    release_check: Option<Receiver<net::Release>>,
+    release: Option<net::Release>,
     mail: online::Mailbox,
     context: String,
     drag: Option<String>,
@@ -153,6 +155,8 @@ impl Dock {
             preview_page: 0,
             height: f32::from(cfg.height()),
             height_motion: veladock::motion::Tween::new(f32::from(cfg.height())),
+            release_check: cfg.check_updates.then(net::check_release),
+            release: None,
             cfg,
             hwnd,
             taskbar: shell::Taskbar::new(),
@@ -535,6 +539,26 @@ impl Dock {
             }
         }
         self.poll_login();
+        if let Some(check) = &self.release_check {
+            use std::sync::mpsc::TryRecvError;
+            let result = match check.try_recv() {
+                Ok(status) => Some(status),
+                Err(TryRecvError::Disconnected) => Some(Err(tr("Нет ответа от GitHub").into())),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(status) = result {
+                self.release_check = None;
+                if let Ok(Some(tag)) = &status
+                    && self.alarm.is_empty()
+                {
+                    self.alert(&veladock::local_format!(
+                        "Вышла VelaDock {tag}",
+                        "VelaDock {tag} available"
+                    ));
+                }
+                self.release = Some(status);
+            }
+        }
         if matches!(self.page.as_str(), "Audio Output" | "Microphone") {
             self.refresh_mixer();
         } else {
@@ -2112,6 +2136,45 @@ impl Dock {
                 shell::open("https://github.com/Nezeronxer/VelaDock/releases");
             }
         });
+        ui.horizontal_wrapped(|u| {
+            u.switch(
+                &mut self.cfg.check_updates,
+                tr("Проверять версию на GitHub при запуске"),
+            );
+            if u.add_enabled(
+                self.release_check.is_none(),
+                Button::new(tr("Проверить сейчас")),
+            )
+            .clicked()
+            {
+                self.release_check = Some(net::check_release());
+            }
+        });
+        if self.release_check.is_some() {
+            ui.weak(tr("Проверка версии…"));
+        } else if let Some(result) = &self.release {
+            match result {
+                Ok(Some(tag)) => {
+                    if ui
+                        .link(veladock::local_format!(
+                            "Открыть выпуск {tag} на GitHub",
+                            "View release {tag} on GitHub"
+                        ))
+                        .clicked()
+                    {
+                        shell::open(&format!(
+                            "https://github.com/Nezeronxer/VelaDock/releases/tag/{tag}"
+                        ));
+                    }
+                }
+                Ok(None) => {
+                    ui.weak(tr("Новых сборок для этой архитектуры нет"));
+                }
+                Err(error) => {
+                    ui.weak(error);
+                }
+            }
+        }
         ui.small(format!(
             "VelaDock {}   •   Direct3D 11   •   {}   •   {}",
             env!("CARGO_PKG_VERSION"),

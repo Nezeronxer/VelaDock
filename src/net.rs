@@ -204,6 +204,24 @@ fn download(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result
 fn json(host: &str, path: &str) -> Result<Value> {
     request(host, path, "Accept: application/json\r\n", None)
 }
+pub type Release = Result<Option<String>>;
+pub fn check_release() -> Receiver<Release> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let arch = if cfg!(target_arch = "x86") {
+            "x86"
+        } else {
+            "x64"
+        };
+        let result = json(
+            "api.github.com",
+            "/repos/Nezeronxer/VelaDock/releases?per_page=20",
+        )
+        .and_then(|doc| feeds::newer_release(&doc, arch, env!("CARGO_PKG_VERSION")));
+        let _ = tx.send(result);
+    });
+    rx
+}
 fn bearer(host: &str, path: &str, id: &str) -> Result<Value> {
     request(
         host,

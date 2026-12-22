@@ -623,6 +623,15 @@ fn in_english(text: &str) -> &str {
         "Обновить сети" => "Refresh networks",
         "Обновить список из Windows" => "Refresh list from Windows",
         "Обновления" => "Updates",
+        "Проверять версию на GitHub при запуске" => {
+            "Check GitHub for updates on startup"
+        }
+        "Проверить сейчас" => "Check now",
+        "Проверка версии…" => "Checking for updates…",
+        "Новых сборок для этой архитектуры нет" => {
+            "No newer builds for this architecture"
+        }
+        "Нет ответа от GitHub" => "No response from GitHub",
         "Обои" => "Wallpaper",
         "Обои недоступны" => "Wallpaper unavailable",
         "Обычно" => "Normal",
