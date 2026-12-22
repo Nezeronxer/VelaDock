@@ -115,6 +115,27 @@ impl Dock {
     }
     fn activity(&mut self, ui: &mut Ui, id: &str) {
         ui.switch(&mut self.cfg.track, "Учитывать активное время");
+        ui.horizontal_wrapped(|u| {
+            u.add_enabled_ui(self.cfg.track, |u| {
+                let mut collect = self.cfg.track_sites;
+                if u.switch(&mut collect, "Сайты в Edge и Firefox").changed()
+                    && (!collect || shell::confirm(self.hwnd,
+                        "Учитывать время по сайтам?\n\nVelaDock получает адрес открытой страницы активного окна Edge или Firefox. В локальном файле до 365 дней активности хранятся только домены и время. Приватные окна могут распознаваться не во всех версиях браузера."))
+                {
+                    self.cfg.track_sites = collect;
+                    self.sites = None;
+                    self.save();
+                }
+            });
+            if self.cfg.days.values().any(|d| !d.sites.is_empty())
+                && u.small_button("Стереть сайты").clicked()
+                && shell::confirm(self.hwnd, "Удалить статистику сайтов за все дни и отключить сбор?")
+            {
+                self.cfg.clear_sites();
+                self.sites = None;
+                self.save();
+            }
+        });
         let today = Local::now().date_naive();
         let week = chrono::Duration::weeks(1);
         ui.horizontal(|u| {
@@ -198,18 +219,28 @@ impl Dock {
                 response.on_hover_text(format!("{key}    {}", duration(*n)));
             }
         }
-        let mut apps: Vec<_> = apps.into_iter().collect();
-        apps.sort_by_key(|(_, s)| std::cmp::Reverse(*s));
-        for (app, n) in apps {
-            ui.horizontal(|u| {
-                u.monospace(duration(n));
-                u.add(
-                    ProgressBar::new(n as f32 / total.max(1) as f32)
-                        .desired_width(95.)
-                        .desired_height(6.),
-                );
-                u.label(app);
-            });
+        let sites = self.cfg.sites_from(
+            if self.weekly { monday } else { self.selected },
+            self.weekly,
+        );
+        for (label, items) in [("Сайты", sites), ("Приложения", apps)] {
+            if items.is_empty() {
+                continue;
+            }
+            ui.strong(label);
+            let mut rows: Vec<_> = items.into_iter().collect();
+            rows.sort_by_key(|(_, s)| std::cmp::Reverse(*s));
+            for (name, n) in rows {
+                ui.horizontal(|u| {
+                    u.monospace(duration(n));
+                    u.add(
+                        ProgressBar::new(n as f32 / total.max(1) as f32)
+                            .desired_width(95.)
+                            .desired_height(6.),
+                    );
+                    u.label(name);
+                });
+            }
         }
     }
     pub(super) fn productivity(&mut self, ui: &mut Ui, id: &str) {

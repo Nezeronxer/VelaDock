@@ -94,6 +94,7 @@ pub struct Dock {
     fx: [String; 2],
     selected: NaiveDate,
     weekly: bool,
+    sites: Option<controls::sites::Monitor>,
     event_time: [u32; 2],
     calendar_service: usize,
     calendar_options: bool,
@@ -206,6 +207,7 @@ impl Dock {
             fx: Default::default(),
             selected: Local::now().date_naive(),
             weekly: false,
+            sites: None,
             event_time: [12, 0],
             calendar_service: 0,
             calendar_options: false,
@@ -546,14 +548,21 @@ impl Dock {
         self.check_reminders(time);
         self.wallpaper_tick(time.date_naive());
         let date = time.format("%F").to_string();
+        if !(self.cfg.track && self.cfg.track_sites) {
+            self.sites = None;
+        }
         if self.cfg.track && shell::active() && self.last == h {
             let path = shell::exe(h);
             if let Some(app) = Path::new(&path).file_name() {
-                self.cfg.days.entry(date.clone()).or_default().track(
-                    time.hour() as _,
-                    &app.to_string_lossy(),
-                    dt.min(6) as _,
-                );
+                let day = self.cfg.days.entry(date).or_default();
+                let app = app.to_string_lossy();
+                let seconds = dt.min(6) as u32;
+                day.track(time.hour() as _, &app, seconds);
+                if self.cfg.track_sites
+                    && let Some(host) = controls::sites::Monitor::sample(&mut self.sites, h, &app)
+                {
+                    day.track_site(host, seconds);
+                }
             }
             while self.cfg.days.len() > 365 {
                 self.cfg.days.pop_first();

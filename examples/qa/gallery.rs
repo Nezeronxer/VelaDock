@@ -134,7 +134,21 @@ pub fn session(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             type_search(dock, phrase)
         };
         let focus = || -> io::Result<()> {
+            // Terminal can cover the second sample when the first process exits.
+            let raise = |order| unsafe {
+                SetWindowPos(
+                    document,
+                    Some(order),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+                )
+            };
+            raise(HWND_TOPMOST)?;
             click(document, 76, 60).map_err(|e| io::Error::other(format!("Sample focus: {e}")))?;
+            raise(HWND_NOTOPMOST)?;
             let start = Instant::now();
             wait("sample focus", || unsafe {
                 GetForegroundWindow() == document && start.elapsed() >= Duration::from_millis(500)

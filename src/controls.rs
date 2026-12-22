@@ -1,4 +1,5 @@
 use crate::shell;
+pub mod sites;
 pub mod tray;
 pub enum Output {
     Message(String),

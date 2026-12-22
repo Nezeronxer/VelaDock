@@ -14,6 +14,7 @@ pub mod phone;
 pub mod quick;
 pub mod revenue;
 pub mod search;
+pub mod sites;
 pub mod storage;
 pub mod timer;
 pub mod tray;
@@ -223,6 +224,8 @@ pub fn known(name: &str) -> bool {
 pub struct Day {
     pub hours: [u32; 24],
     pub apps: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sites: BTreeMap<String, u32>,
     pub rounds: u32,
     pub completed: u32,
     pub rounds_at: Vec<u16>,
@@ -319,6 +322,7 @@ pub struct Settings {
     pub recent: Vec<(String, i64)>,
     pub commands: BTreeMap<String, String>,
     pub track: bool,
+    pub track_sites: bool,
     pub days: BTreeMap<String, Day>,
     pub city: String,
     pub ticker: String,
@@ -399,6 +403,7 @@ impl Default for Settings {
             recent: vec![],
             commands: BTreeMap::new(),
             track: true,
+            track_sites: false,
             days: BTreeMap::new(),
             city: "Moscow".into(),
             ticker: "AAPL".into(),
