@@ -244,7 +244,13 @@ impl Dock {
                 }
             }
             id @ voice::APPS..=voice::LAST_APP if self.picker.is_none() => {
-                self.click_app((id - voice::APPS) as usize, false)
+                self.click_app((id - voice::APPS) as usize, false);
+                if matches!(self.page.as_str(), "stack" | "group" | "Apps") {
+                    unsafe {
+                        let _ =
+                            windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd);
+                    }
+                }
             }
             voice::TALK if self.cfg.talk_key && self.picker.is_none() => self.talk(true),
             voice::TODO if self.cfg.todo_key && self.picker.is_none() => {

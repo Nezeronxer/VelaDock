@@ -1028,6 +1028,14 @@ impl Dock {
             });
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if matches!(self.page.as_str(), "switch" | "stack" | "group")
+                && self.apps.iter().any(|a| a.handle == self.last)
+                && shell::foreground() == self.hwnd
+            {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.last);
+                }
+            }
             self.dismiss();
             self.alarm.clear();
         }

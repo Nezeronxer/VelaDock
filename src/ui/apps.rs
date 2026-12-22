@@ -896,6 +896,9 @@ impl Dock {
                 u.selectable_value(&mut self.cfg.apps.keys, i, label);
             }
         });
+        if self.cfg.apps.keys == 1 {
+            u.weak("Win+T и Win+цифра управляют панелью VelaDock, пока она запущена. Для передачи команды временно требуется свободная F24.");
+        }
         let busy = self.smart.keys.unavailable();
         if !busy.is_empty() {
             u.colored_label(RED, format!("Заняты системой • {busy}"));

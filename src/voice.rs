@@ -7,11 +7,9 @@ use veladock::{layout::Profile, search};
 use windows::{
     Media::SpeechRecognition::*,
     Win32::{
+        Foundation::{LPARAM, LRESULT, WPARAM},
         System::WinRT::*,
-        UI::{
-            Input::KeyboardAndMouse::*,
-            WindowsAndMessaging::{MSG, WM_HOTKEY},
-        },
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::HSTRING,
 };
@@ -22,7 +20,11 @@ pub const TALK: i32 = 0x5601;
 pub const TODO: i32 = 0x5602;
 pub const APPS: i32 = 0x5610;
 pub const LAST_APP: i32 = APPS + 10;
-thread_local! { static PRESSED:Cell<i32> = const {Cell::new(0)}; }
+thread_local! {
+    static PRESSED:Cell<i32> = const {Cell::new(0)};
+    static WIN_SLOT:Cell<i32> = const {Cell::new(0)};
+    static RELEASED:Cell<bool>=const {Cell::new(false)};
+}
 
 // Observe just our own registered shortcuts in winit's existing Windows message loop.
 pub fn hotkey(msg: &MSG) -> bool {
@@ -38,31 +40,93 @@ pub fn hotkey(msg: &MSG) -> bool {
     }
 }
 
+const APP_KEYS: &[u8; 11] = b"T1234567890";
+thread_local! { static HELD: Cell<u16> = const {Cell::new(0)}; }
+
+// Explorer reserves these combinations. This filter runs only in the opt-in Win mode.
+unsafe extern "system" fn app_shortcut(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 {
+            let vk = (*(data.0 as *const KBDLLHOOKSTRUCT)).vkCode;
+            if (vk == u32::from(VK_LWIN.0) || vk == u32::from(VK_RWIN.0))
+                && matches!(msg.0 as u32, WM_KEYUP | WM_SYSKEYUP)
+                && WIN_SLOT.get() != 0
+            {
+                RELEASED.set(true);
+            }
+            if let Some(slot) = APP_KEYS.iter().position(|&k| u32::from(k) == vk) {
+                let bit = 1u16 << slot;
+                let held = HELD.get();
+                let down = |key: VIRTUAL_KEY| GetAsyncKeyState(key.0.into()) < 0;
+                if held & bit != 0 {
+                    if matches!(msg.0 as u32, WM_KEYUP | WM_SYSKEYUP) {
+                        HELD.set(held & !bit);
+                    }
+                    return LRESULT(1);
+                }
+                if msg.0 as u32 == WM_KEYDOWN
+                    && (down(VK_LWIN) || down(VK_RWIN))
+                    && ![VK_SHIFT, VK_CONTROL, VK_MENU].into_iter().any(down)
+                {
+                    HELD.set(held | bit);
+                    // Stop Explorer from treating release as a bare Win press.
+                    WIN_SLOT.set(APPS + slot as i32);
+                    crate::shell::shortcut(&[VK_CONTROL]);
+                    return LRESULT(1);
+                }
+            }
+        }
+        CallNextHookEx(None, code, msg, data)
+    }
+}
+
 #[derive(Default)]
 pub struct Keys {
     registered: [bool; 2],
     mode: usize,
     apps: [bool; 11],
+    win: Option<HHOOK>,
+    pending: Option<(i32, Instant)>,
 }
 impl Keys {
     fn register_apps(&mut self, mode: usize) {
         if self.mode == mode {
             return;
         }
+        if let Some(h) = self.win.take() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(h);
+                if let Some((id, _)) = self.pending.take() {
+                    let _ = UnregisterHotKey(None, id);
+                }
+                WIN_SLOT.set(0);
+                RELEASED.set(false);
+            }
+            HELD.set(0);
+        }
         self.mode = mode;
-        for (i, key) in b"T1234567890".iter().enumerate() {
+        for (i, key) in APP_KEYS.iter().enumerate() {
             let id = APPS + i as i32;
             unsafe {
                 if self.apps[i] {
                     let _ = UnregisterHotKey(None, id);
                 }
-                let modifier = if mode == 1 {
-                    MOD_WIN
-                } else {
-                    MOD_CONTROL | MOD_ALT
-                };
-                self.apps[i] = mode != 0
-                    && RegisterHotKey(None, id, modifier | MOD_NOREPEAT, u32::from(*key)).is_ok();
+                self.apps[i] = mode == 2
+                    && RegisterHotKey(
+                        None,
+                        id,
+                        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                        u32::from(*key),
+                    )
+                    .is_ok();
+            }
+        }
+        if mode == 1 {
+            unsafe {
+                if RegisterHotKey(None, APPS, MOD_NOREPEAT, VK_F24.0.into()).is_ok() {
+                    let _ = UnregisterHotKey(None, APPS);
+                    self.win = SetWindowsHookExW(WH_KEYBOARD_LL, Some(app_shortcut), None, 0).ok();
+                }
             }
         }
     }
@@ -70,7 +134,7 @@ impl Keys {
         "T1234567890"
             .chars()
             .enumerate()
-            .filter(|(i, _)| self.mode != 0 && !self.apps[*i])
+            .filter(|(i, _)| self.mode != 0 && self.win.is_none() && !self.apps[*i])
             .map(|(_, c)| c.to_string())
             .collect::<Vec<_>>()
             .join(", ")
@@ -101,7 +165,31 @@ impl Keys {
             self.registered[i] = *enabled;
         }
         self.register_apps(settings.apps.keys);
-        PRESSED.replace(0)
+        let key = PRESSED.replace(0);
+        if let Some((action, at)) = self.pending
+            && (key == action || at.elapsed() >= Duration::from_secs(1))
+        {
+            unsafe {
+                let _ = UnregisterHotKey(None, action);
+            }
+            self.pending = None;
+        }
+        if self.pending.is_none() && key == 0 && RELEASED.replace(false) && WIN_SLOT.get() != 0 {
+            let action = WIN_SLOT.replace(0);
+            if crate::shell::pid(crate::shell::foreground()) == std::process::id() {
+                return action;
+            }
+            // Request foreground activation via WM_HOTKEY only for this command.
+            if unsafe { RegisterHotKey(None, action, MOD_NOREPEAT, VK_F24.0.into()) }.is_ok() {
+                self.pending = Some((action, Instant::now()));
+                crate::shell::shortcut(&[VK_F24]);
+            } else {
+                self.register_apps(0);
+                settings.apps.keys = 0;
+                *err = "Горячие клавиши Win отключены. F24 занята.".into();
+            }
+        }
+        key
     }
 }
 impl Drop for Keys {

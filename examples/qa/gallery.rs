@@ -39,6 +39,179 @@ fn type_search(h: HWND, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn chord(keys: &[VIRTUAL_KEY]) -> io::Result<()> {
+    for down in [true, false] {
+        for (idx, key) in keys.iter().enumerate() {
+            let code = if down {
+                *key
+            } else {
+                keys[keys.len() - 1 - idx]
+            };
+            let input = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: code,
+                        dwFlags: if down {
+                            KEYBD_EVENT_FLAGS(0)
+                        } else {
+                            KEYEVENTF_KEYUP
+                        },
+                        ..Default::default()
+                    },
+                },
+            };
+            if unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } != 1 {
+                return Err(io::Error::last_os_error());
+            }
+            sleep(Duration::from_millis(48));
+        }
+    }
+    Ok(())
+}
+pub fn keys(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+        return Err("Close VelaDock first".into());
+    }
+    let root = env::temp_dir().join(format!("vela-keys-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let pin = root.join("app");
+    fs::create_dir(&pin)?;
+    for binary in ["vela.exe", "vela32.exe"] {
+        for mode in [1, 2] {
+            let mut cfg = Settings {
+                layout: vec!["Apps".into()],
+                pins: vec![pin.to_string_lossy().into_owned()],
+                mode: 2,
+                track: false,
+                ..Default::default()
+            };
+            cfg.apps.windows_pins = false;
+            cfg.apps.keys = mode;
+            cfg.save(&root.join("VelaDock/settings.json"))?;
+            let mut app = TestApp(
+                Command::new(env::current_exe()?.with_file_name(binary))
+                    .env("LOCALAPPDATA", &root)
+                    .spawn()?,
+            );
+            let pid = app.0.id();
+            wait("hotkeys", || window(pid).is_some_and(visible))?;
+            let h = window(pid).ok_or("No window")?;
+            sleep(Duration::from_millis(1000));
+            let dpi = unsafe { GetDpiForWindow(h) } as i32;
+            let height = || {
+                bounds(h)
+                    .map(|r| (r.bottom - r.top) * 96 / dpi)
+                    .unwrap_or_default()
+            };
+            let press = |vk| {
+                if mode == 1 {
+                    chord(&[VK_LWIN, vk])
+                } else {
+                    chord(&[VK_CONTROL, VK_MENU, vk])
+                }
+            };
+            let f24_free = || unsafe {
+                RegisterHotKey(None, 3403, MOD_NOREPEAT, VK_F24.0.into())?;
+                UnregisterHotKey(None, 3403)
+            };
+            if mode == 1 {
+                f24_free()?;
+            }
+            let mut peak = 0;
+            let mut foreground = String::new();
+            let foreground_before = unsafe { GetForegroundWindow() };
+            press(VK_T)?;
+            wait("window switcher", || {
+                let current = height();
+                if current > peak {
+                    let mut caption = [0u16; 80];
+                    let len = unsafe { GetClassNameW(GetForegroundWindow(), &mut caption) };
+                    foreground = String::from_utf16_lossy(&caption[..len as usize]);
+                }
+                peak = peak.max(current);
+                current > 360 && unsafe { GetForegroundWindow() == h }
+            })
+            .map_err(|e| {
+                format!(
+                    "{binary} mode {mode}: {e}, height {}, peak {peak} at {foreground}, focused {}",
+                    height(),
+                    unsafe { GetForegroundWindow() == h }
+                )
+            })?;
+            sleep(Duration::from_millis(360));
+            if unsafe { GetForegroundWindow() != h } {
+                return Err("Switcher lost focus".into());
+            }
+            chord(&[VK_ESCAPE])?;
+            wait("switcher closed", || height() == 60)?;
+            sleep(Duration::from_millis(200));
+            if unsafe { GetForegroundWindow() != foreground_before } {
+                return Err(format!("{binary} mode {mode}: Esc did not return focus").into());
+            }
+            press(VK_1)?;
+            let mut peak = 0;
+            wait("first pinned folder", || {
+                let current = height();
+                peak = peak.max(current);
+                (212..=216).contains(&current)
+            })
+            .map_err(|e| {
+                format!(
+                    "{binary} mode {mode}: {e}, peak {peak}, focused {}",
+                    unsafe { GetForegroundWindow() == h }
+                )
+            })?;
+            sleep(Duration::from_millis(500));
+            if !(212..=216).contains(&height()) || unsafe { GetForegroundWindow() != h } {
+                return Err(format!("{binary} mode {mode}: folder obscured").into());
+            }
+            if mode == 1 {
+                f24_free()?;
+                chord(&[VK_LWIN])?;
+                wait("bare Win", || {
+                    let fg = unsafe { GetForegroundWindow() };
+                    !fg.is_invalid() && fg != h
+                })?;
+                sleep(Duration::from_millis(550));
+                let mut class = [0u16; 80];
+                let len = unsafe { GetClassNameW(GetForegroundWindow(), &mut class) };
+                let class = String::from_utf16_lossy(&class[..len as usize]);
+                if !matches!(
+                    class.as_str(),
+                    "Windows.UI.Core.CoreWindow"
+                        | "Windows.UI.Composition.DesktopWindowContentBridge"
+                        | "XamlExplorerHostIslandWindow"
+                ) {
+                    return Err(format!("{binary} bare Win: {class}").into());
+                }
+                chord(&[VK_ESCAPE])?;
+                sleep(Duration::from_millis(520));
+            }
+            report.push_str(&format!(
+                "{binary}  {} OK\n",
+                if mode == 1 {
+                    "Win+T, Esc focus, pin, Start, F24 free"
+                } else {
+                    "Ctrl+Alt+T, Esc focus, pin"
+                }
+            ));
+            unsafe {
+                PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            wait("hotkeys exit", || app.0.try_wait().ok().flatten().is_some())?;
+            if mode == 2 {
+                unsafe {
+                    RegisterHotKey(None, 3402, MOD_CONTROL | MOD_ALT, u32::from(VK_T.0))?;
+                    UnregisterHotKey(None, 3402)?;
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
         return Err("Close VelaDock first".into());
