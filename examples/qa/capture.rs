@@ -1,8 +1,8 @@
 use super::*;
 use windows::Win32::Graphics::Gdi::*;
 
-fn sample(rect: RECT) -> io::Result<u32> {
-    let mut bright = 0;
+pub(super) fn sample(rect: RECT, mut score: impl FnMut(u32) -> u32) -> io::Result<u32> {
+    let mut total = 0;
     unsafe {
         let src = GetDC(None);
         let mem = CreateCompatibleDC(Some(src));
@@ -24,12 +24,8 @@ fn sample(rect: RECT) -> io::Result<u32> {
         for y in (6..h - 6).step_by(2) {
             for x in (6..w - 6).step_by(2) {
                 let pixel = GetPixel(mem, x, y).0;
-                if pixel != u32::MAX
-                    && (pixel & 255) > 140
-                    && ((pixel >> 8) & 255) > 140
-                    && ((pixel >> 16) & 255) > 140
-                {
-                    bright += 1;
+                if pixel != u32::MAX {
+                    total += score(pixel);
                 }
             }
         }
@@ -39,7 +35,7 @@ fn sample(rect: RECT) -> io::Result<u32> {
         ReleaseDC(None, src);
         result?;
     }
-    Ok(bright)
+    Ok(total)
 }
 
 pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
@@ -97,7 +93,13 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             unsafe {
                 GetWindowRect(h, &mut rect)?;
             }
-            let value = sample(rect)?;
+            let value = sample(rect, |pixel| {
+                u32::from(
+                    (pixel & 255) > 140
+                        && ((pixel >> 8) & 255) > 140
+                        && ((pixel >> 16) & 255) > 140,
+                )
+            })?;
             measurements.push(value);
             unsafe {
                 PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;

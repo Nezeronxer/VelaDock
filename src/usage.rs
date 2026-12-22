@@ -487,7 +487,7 @@ mod tests {
             "Claude  7d 76%"
         );
         let last = fs::read_to_string(&path).unwrap();
-        assert!(!last.contains("321"));
+        assert!(!last.contains("context_window"));
         assert_eq!(
             parse("Claude Usage", &serde_json::from_str(&last).unwrap())
                 .unwrap()

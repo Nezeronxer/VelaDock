@@ -170,7 +170,7 @@ pub struct Metrics {
     pub muted: bool,
     pub mic_muted: Option<bool>,
     pub song: Song,
-    pub power: Option<(u8, bool)>,
+    pub power: Option<shell::Battery>,
     pub history: Vec<f32>,
     pub incoming: Vec<f32>,
     pub outgoing: Vec<f32>,

@@ -90,7 +90,7 @@ impl Dock {
         let step = self.tile_height() - 1.;
         let count = self.launchers.len() + usize::from(self.cfg.style.start);
         let width = self.tile_width("Apps");
-        let local = shell::client_cursor(self.hwnd, ui.ctx().pixels_per_point());
+        let local = self.frame_pointer;
         let inside = local.x >= x.max(area.left())
             && local.x <= (x + width).min(area.right())
             && (area.y_range().contains(local.y)
@@ -174,7 +174,7 @@ impl Dock {
         } else {
             (r.width() - 8.) / count.max(1) as f32
         };
-        let pointer = shell::client_cursor(self.hwnd, u.ctx().pixels_per_point());
+        let pointer = self.frame_pointer;
         let gap = if live && self.launch.external {
             self.drop_index(pointer)
         } else {
@@ -650,7 +650,7 @@ impl Dock {
             return;
         };
         let step = self.tile_height() - 1.;
-        let p = shell::client_cursor(self.hwnd, u.ctx().pixels_per_point());
+        let p = self.frame_pointer;
         let rel = p.x - rect.left() - 4.;
         let to = rect
             .contains(p)

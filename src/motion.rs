@@ -86,6 +86,49 @@ pub fn lens(distance: f32, radius: f32) -> f32 {
     (1. + (std::f32::consts::PI * distance / radius).cos()) * 0.5
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Water {
+    pub front: f32,
+    pub back: f32,
+    pub bob: f32,
+    pub bubbles: f32,
+    last: Option<f64>,
+}
+impl Water {
+    pub fn advance(&mut self, now: f64, charging: bool, active: bool) -> Option<f64> {
+        if !active {
+            self.last = Some(now);
+            return None;
+        }
+        let interval = if charging { 1. / 16. } else { 1. / 8. };
+        let elapsed = (now - *self.last.get_or_insert(now)).clamp(0., 0.5);
+        if elapsed < interval {
+            return Some(interval - elapsed);
+        }
+        // Other widgets may redraw at the monitor rate. Keep the water on its own clock.
+        let remainder = elapsed % interval;
+        self.last = Some(now - remainder);
+        let dt = (elapsed - remainder) as f32;
+        let (a, b, f) = if charging {
+            (21., 13., 0.55)
+        } else {
+            (8., 5., 0.3)
+        };
+        self.front = (self.front + a * dt) % 64.;
+        self.back = (self.back + b * dt) % 64.;
+        self.bob = (self.bob + f * dt) % 1.;
+        if charging {
+            self.bubbles += dt;
+        }
+        Some(interval - remainder)
+    }
+    pub fn wave(x: f32) -> f32 {
+        let t = x.rem_euclid(16.) / 8. - 1.;
+        let sign = if x.rem_euclid(32.) < 16. { -1. } else { 1. };
+        sign * (1. - t * t)
+    }
+}
+
 pub fn flip_angle(seconds: f32) -> f32 {
     let t = seconds / 0.260;
     if t < 1. {
@@ -309,6 +352,24 @@ pub fn glass_map(width: u32, height: u32, radius: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn water_mirrors_the_two_surfaces_and_keeps_time_across_power_changes() {
+        use super::Water;
+        let mut w = Water::default();
+        assert_eq!(w.advance(1., false, true), Some(0.125));
+        assert_eq!(w.advance(1.0625, false, true), Some(0.0625));
+        assert_eq!(w.front, 0.);
+        w.advance(1.5, false, true);
+        assert_eq!((w.front, w.back, w.bubbles), (4., 2.5, 0.));
+        w.advance(9., true, false);
+        assert_eq!((w.front, w.back, w.bubbles), (4., 2.5, 0.));
+        w.advance(9.5, true, true);
+        assert_eq!((w.front, w.back, w.bubbles), (14.5, 9., 0.5));
+        assert_eq!(Water::wave(-8.), Water::wave(56.));
+        assert_eq!(Water::wave(8.), -1.);
+        assert_eq!(Water::wave(24.), 1.);
+        assert_eq!(Water::wave(32.), 0.);
+    }
     #[test]
     fn glass_bends_edges_and_rounds_corners_only() {
         let pixels = super::glass_map(120, 60, 18).unwrap();

@@ -46,6 +46,7 @@ pub struct Dock {
     height_motion: veladock::motion::Tween,
     pub anchor: Option<f32>,
     pub geometry: [f32; 4],
+    pub frame_pointer: Pos2,
     selected_tile: Option<usize>,
     profile_selection: usize,
     confirm_remove: bool,
@@ -164,7 +165,10 @@ impl Dock {
             rx: metrics::sample(demand.clone()),
             demand,
             cover: None,
-            m: Metrics::default(),
+            m: Metrics {
+                power: shell::battery(),
+                ..Default::default()
+            },
             mixer: None,
             last: shell::foreground(),
             apps: vec![],
@@ -196,6 +200,7 @@ impl Dock {
             screen_width: 1024.,
             anchor: None,
             geometry: [0.; 4],
+            frame_pointer: Pos2::ZERO,
             selected_tile: None,
             profile_selection: 0,
             confirm_remove: false,
@@ -1521,7 +1526,7 @@ impl Dock {
                 && self.drag.is_none()
                 && let Some(pos) = self.launch.hit.and_then(|bounds| {
                     // Resize/move can precede WM_MOUSEMOVE when the preview opens.
-                    let pos = shell::client_cursor(self.hwnd, ui.ctx().pixels_per_point());
+                    let pos = self.frame_pointer;
                     bounds.contains(pos).then_some(pos)
                 })
             {
@@ -2237,7 +2242,7 @@ impl Dock {
             }
             "Top CPU" | "Top RAM" => self.process_tile(ui, r, fg, id == "Top CPU"),
             "Device Batteries" => {
-                let pc = m.power.map(|(v, _)| (tr("ПК"), v));
+                let pc = m.power.map(|b| (tr("ПК"), b.level));
                 let levels = pc
                     .into_iter()
                     .chain(self.batteries.levels.iter().map(|(n, v)| (n.as_str(), *v)));
@@ -2285,8 +2290,13 @@ impl Dock {
             "Temperature" => system::temperature(ui, r, fg, m, self.cfg.fahrenheit),
             "Network" => system::network(ui, r, fg, m),
             "Battery" | "Battery Ring" | "Battery Core" | "Battery Gauge" | "Battery Dots" => {
-                if let Some((n, ac)) = m.power {
-                    system::battery(ui, r, id, fg, n, ac);
+                let sample = (face == Face::Preview).then_some(shell::Battery {
+                    level: 67,
+                    ac: true,
+                    charging: true,
+                });
+                if let Some(b) = m.power.or(sample) {
+                    system::battery(ui, r, id, fg, b, radius, self.saver);
                 } else {
                     symbol("AC")
                 }
@@ -2998,7 +3008,7 @@ impl Dock {
                 }
             }
             "Device Batteries" => {
-                if let Some((n, ac)) = self.m.power {
+                if let Some(shell::Battery { level: n, ac, .. }) = self.m.power {
                     ui.strong(veladock::local_format!(
                         "ПК    {n}%    {}",
                         "PC    {n}%    {}",
@@ -3029,7 +3039,7 @@ impl Dock {
             id if id.starts_with("Battery") => {
                 ui.label(self.m.power.map_or(
                     tr("Батарея не обнаружена").into(),
-                    |(v, ac)| {
+                    |shell::Battery { level: v, ac, .. }| {
                         format!(
                             "{v}% • {}",
                             if ac {

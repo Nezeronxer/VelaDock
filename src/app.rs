@@ -444,12 +444,15 @@ impl View {
         }
     }
     fn pointer(&self) -> egui::Pos2 {
-        let p = shell::cursor();
         let scale = self.window.scale_factor() as f32;
-        let origin = self.window.inner_position().unwrap_or_default();
+        if !self.deferred {
+            return shell::client_cursor(shell::hwnd(&self.window), scale);
+        }
+        // A pending resize paints at the next origin before Windows moves the HWND.
+        let p = shell::cursor();
         egui::pos2(
-            (p.x - origin.x) as f32 / scale,
-            (p.y - origin.y) as f32 / scale,
+            (p.x - self.last[0]) as f32 / scale,
+            (p.y - self.last[1]) as f32 / scale,
         )
     }
 }
@@ -567,17 +570,16 @@ impl Frame {
         let mut input = view.input.take_egui_input(&view.window);
         let [x, y, w, h, ..] = view.last;
         view.glass.origin = view.deferred.then_some([x, y]);
+        self.dock.frame_pointer = view.pointer();
         if view.deferred {
             let scale = view.window.scale_factor() as f32;
             input.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(w as f32, h as f32) / scale,
             ));
-            let p = shell::cursor();
-            input.events.push(egui::Event::PointerMoved(egui::pos2(
-                (p.x - x) as f32 / scale,
-                (p.y - y) as f32 / scale,
-            )));
+            input
+                .events
+                .push(egui::Event::PointerMoved(self.dock.frame_pointer));
         }
         self.dock.composed = view.surface.transparent();
         view.glass.prepare(

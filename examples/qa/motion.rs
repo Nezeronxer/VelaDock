@@ -185,6 +185,12 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         return Err("Close VelaDock first".into());
     }
     let animate = animations()?;
+    let mut power = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    unsafe {
+        windows::Win32::System::Power::GetSystemPowerStatus(&mut power)?;
+    }
+    // The VM's ACPI fixture reports 43 Wh remaining of 50 Wh.
+    let water = power.BatteryLifePercent == 86 && matches!(power.BatteryFlag, 1 | 9);
     report.push_str(if animate {
         "Windows motion on\n"
     } else {
@@ -219,6 +225,9 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             theme: 3,
             ..Default::default()
         };
+        if water {
+            cfg.layout.push("Battery".into());
+        }
         cfg.style.previews = true;
         cfg.apps.windows_pins = false;
         cfg.apps.zoom = 90;
@@ -253,8 +262,9 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("Magnification: {width}, {grow:?}").into());
         }
         unsafe {
-            SetCursorPos(base.right - 20 * dpi / 96, middle)?;
+            SetCursorPos(base.right - 2 * dpi / 96, middle)?;
         }
+        // The menu hint has its own hit region. Measure the strip from its neutral padding.
         let shrink = trace(|| widths(h), 660);
         if widths(h) != Some(width)
             || (animate && shrink.len() < 3)
@@ -267,6 +277,44 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             grow.len(),
             shrink.len()
         ));
+        if water {
+            let x = base.right - 70 * dpi / 96;
+            let area = RECT {
+                left: x - 16 * dpi / 96 - 6,
+                right: x + 16 * dpi / 96 + 6,
+                top: middle - 24 * dpi / 96 - 6,
+                bottom: middle - 12 * dpi / 96 + 6,
+            };
+            let mut found = false;
+            let samples = trace(
+                || {
+                    let score = capture::sample(area, |pixel| {
+                        let blue = ((pixel >> 16) & 255).saturating_sub(pixel & 255);
+                        found |= blue > 90;
+                        blue
+                    })
+                    .ok()?;
+                    Some(score as i32)
+                },
+                1450,
+            );
+            if !found || (animate && samples.len() < 3) || (!animate && samples.len() != 1) {
+                return Err(format!(
+                    "Battery detected={found} at {x},{middle}, {} changes",
+                    samples.len().saturating_sub(1)
+                )
+                .into());
+            }
+            report.push_str(&format!(
+                "  Battery {}   {} water changes   OK\n",
+                if power.BatteryFlag == 9 {
+                    "charging"
+                } else {
+                    "draining"
+                },
+                samples.len().saturating_sub(1)
+            ));
+        }
         let hover = Instant::now();
         unsafe {
             SetCursorPos(base.left + 137 * dpi / 96, middle)?;
@@ -282,7 +330,7 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             return Err("Preview closed under stationary pointer".into());
         }
         unsafe {
-            SetCursorPos(base.right - 20 * dpi / 96, middle)?;
+            SetCursorPos(base.right - 2 * dpi / 96, middle)?;
         }
         wait("preview dismissed", || {
             !preview() && widths(h) == Some(width)

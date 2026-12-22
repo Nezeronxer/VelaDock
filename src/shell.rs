@@ -850,12 +850,23 @@ impl Removable {
     }
 }
 
-pub fn battery() -> Option<(u8, bool)> {
+#[derive(Clone, Copy)]
+pub struct Battery {
+    pub level: u8,
+    pub ac: bool,
+    pub charging: bool,
+}
+pub fn battery() -> Option<Battery> {
     let mut b = SYSTEM_POWER_STATUS::default();
     unsafe {
         GetSystemPowerStatus(&mut b).ok()?;
     }
-    (b.BatteryLifePercent <= 100).then_some((b.BatteryLifePercent, b.ACLineStatus == 1))
+    const BATTERY_FLAG_CHARGING: u8 = 8;
+    (b.BatteryLifePercent <= 100 && b.BatteryFlag != 128).then_some(Battery {
+        level: b.BatteryLifePercent,
+        ac: b.ACLineStatus == 1,
+        charging: b.BatteryFlag != 255 && b.BatteryFlag & BATTERY_FLAG_CHARGING != 0,
+    })
 }
 pub fn language(h: HWND) -> String {
     unsafe {
