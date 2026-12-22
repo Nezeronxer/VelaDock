@@ -172,9 +172,14 @@ impl Magnifier {
         cells: (usize, f32),
         growth: (f32, f32),
         speed: f32,
+        expand: bool,
     ) -> bool {
         let (count, step) = cells;
-        let (icon, max_scale) = growth;
+        let (icon, mut max_scale) = growth;
+        if !expand {
+            // Without DirectComposition the surface is fixed. Leave a gap between neighbours.
+            max_scale = max_scale.min(((step - 4.) / icon.max(1.) - 1.).max(0.));
+        }
         let (duration, curve) = match (x.is_some(), self.entered) {
             (false, _) => (0.32, GLIDE),
             (true, false) => (0.26, GLIDE),
@@ -191,7 +196,7 @@ impl Magnifier {
             let goal = if goal < 0.004 { 0. } else { goal };
             let value = tween.update(now, goal, duration * speed, curve);
             busy |= value != goal;
-            let grow = icon * value;
+            let grow = if expand { icon * value } else { 0. };
             self.slots
                 .push((middle + self.extra + grow * 0.5, 1. + value));
             self.extra += grow;
@@ -409,10 +414,10 @@ mod tests {
     fn pointer_hits_moving_icon_through_rise_and_return() {
         let mut row = Magnifier::default();
         let args = ((8, 50.), (32., 0.75));
-        assert!(row.update(0., Some(175.), args.0, args.1, 1.));
+        assert!(row.update(0., Some(175.), args.0, args.1, 1., true));
         for ms in [50, 150, 260, 310, 530, 630] {
             let cursor = (ms <= 260).then_some(175.);
-            row.update(ms as f64 / 1000., cursor, args.0, args.1, 1.);
+            row.update(ms as f64 / 1000., cursor, args.0, args.1, 1., true);
             for (i, (x, _)) in row.slots.iter().enumerate() {
                 assert_eq!(row.nearest(*x), Some(i));
             }
@@ -422,6 +427,20 @@ mod tests {
             }
         }
         assert_eq!(row.extra, 0.);
+    }
+
+    #[test]
+    fn fixed_surface_keeps_the_clock_and_volume_in_place_during_zoom() {
+        let mut row = Magnifier::default();
+        for (time, x) in [(0., 25.), (0.3, 25.), (0.4, 225.), (0.6, 225.)] {
+            row.update(time, Some(x), (5, 50.), (32., 2.), 1., false);
+            assert_eq!(row.extra, 0.);
+            for (i, &(center, scale)) in row.slots.iter().enumerate() {
+                assert_eq!(center, 25. + i as f32 * 50.);
+                assert!(scale * 32. <= 46.);
+            }
+        }
+        assert_eq!(row.slots[4].1 * 32., 46.);
     }
 
     #[test]

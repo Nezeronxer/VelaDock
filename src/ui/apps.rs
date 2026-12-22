@@ -103,10 +103,7 @@ impl Dock {
             && self.cfg.apps.zoom > 0
             && self.alarm.is_empty();
         let icon = self.icon_size();
-        let mut gain = f32::from(self.cfg.apps.zoom) * 0.01;
-        if !self.composed {
-            gain = gain.min(((self.height() - 13.) / icon - 1.).max(0.));
-        }
+        let gain = f32::from(self.cfg.apps.zoom) * 0.01;
         let speed = if self.animate && allowed {
             [1.7, 1., 0.55][self.cfg.apps.speed]
         } else {
@@ -118,6 +115,7 @@ impl Dock {
             (count, step),
             (icon, gain),
             speed,
+            self.composed,
         );
         let keys = self.cfg.apps.keys(&self.launchers, self.cfg.style.start);
         let moving = self.launch.row.layout(
@@ -264,10 +262,12 @@ impl Dock {
                 pt.y += (pointer.y - pt.y).clamp(-4., 4.);
                 u.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
-            let cell = Rect::from_center_size(
-                pt,
-                vec2(step + (scale - 1.) * self.icon_size(), r.height()),
-            );
+            let growth = if self.composed {
+                (scale - 1.) * self.icon_size()
+            } else {
+                0.
+            };
+            let cell = Rect::from_center_size(pt, vec2(step + growth, r.height()));
             if !u.is_rect_visible(cell) {
                 continue;
             }
@@ -304,7 +304,7 @@ impl Dock {
                 veladock::motion::OUT,
             );
             let pixels = base * scale * (1. - 0.08 * press + 0.12 * group + 0.12 * lift);
-            let dy = (scale - 1.) * base * 0.5 * if self.cfg.top { 1. } else { -1. };
+            let dy = growth * 0.5 * if self.cfg.top { 1. } else { -1. };
             let icon = Rect::from_center_size(pt + vec2(0., dy), Vec2::splat(pixels));
             let hot = effects::tween(
                 u,
