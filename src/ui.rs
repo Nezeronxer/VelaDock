@@ -34,8 +34,8 @@ pub struct Dock {
     walls: wallpaper::Gallery,
     hover: Option<(HWND, Instant)>,
     hint: Option<(Id, f64)>,
-    previews: Vec<(HWND, shell::Thumbnail)>,
-    preview_time: Instant,
+    previews: Vec<files::Preview>,
+    preview_left: Option<Instant>,
     preview_page: usize,
     pub cfg: Settings,
     pub hwnd: HWND,
@@ -151,7 +151,7 @@ impl Dock {
             hover: None,
             hint: None,
             previews: vec![],
-            preview_time: Instant::now(),
+            preview_left: None,
             preview_page: 0,
             height: f32::from(cfg.height()),
             height_motion: veladock::motion::Tween::new(f32::from(cfg.height())),
@@ -1076,9 +1076,7 @@ impl Dock {
                 Err(e) => self.alert(&short(&e, 26)),
             }
         }
-        if self.page != "preview" {
-            self.previews.clear();
-        }
+        self.reset_previews();
         if self.scan.as_ref().is_some_and(|scan| {
             !scan.valid(Path::new(&self.cfg.drive)) || (!scan.done() && self.page != "Storage")
         }) {
@@ -1571,34 +1569,36 @@ impl Dock {
                 })
             {
                 let i = self.app_position(pos.x - rect.left());
-                if let Some(app) = self.launcher_window(i) {
-                    let delay = std::time::Duration::from_millis(420);
-                    if let Some((h, since)) = self.hover
-                        && h == app.handle
-                    {
-                        let remaining = delay.saturating_sub(since.elapsed());
-                        if !remaining.is_zero() {
-                            // An intermediate zoom frame supersedes the previous repaint request.
-                            ui.ctx().request_repaint_after(remaining);
-                        } else if !resp.dragged() && !resp.clicked() {
-                            self.anchor = Some(
-                                rect.left() - self.geometry[0]
-                                    + 4.
-                                    + self
-                                        .lens
-                                        .slots
-                                        .get(self.app_slot(pos.x - rect.left()))
-                                        .map_or(0., |v| v.0),
-                            );
-                            self.page = "preview".into();
-                            self.preview_time = Instant::now();
+                if let Some(handle) = self.launcher_window(i).map(|app| app.handle) {
+                    let since = match self.hover {
+                        Some((h, since)) if h == handle => since,
+                        _ => {
+                            self.preview_page = 0;
+                            Instant::now()
                         }
-                    } else {
-                        self.hover = Some((app.handle, Instant::now()));
-                        self.preview_page = 0;
-                        ui.ctx().request_repaint_after(delay);
+                    };
+                    self.hover = Some((handle, since));
+                    let remaining =
+                        veladock::motion::preview_wait(self.page == "preview", since.elapsed());
+                    if !remaining.is_zero() {
+                        // An intermediate zoom frame supersedes the previous repaint request.
+                        ui.ctx().request_repaint_after(remaining);
+                    } else if !resp.dragged() && !resp.clicked() {
+                        self.anchor = Some(
+                            rect.left() - self.geometry[0]
+                                + 4.
+                                + self
+                                    .lens
+                                    .slots
+                                    .get(self.app_slot(pos.x - rect.left()))
+                                    .map_or(0., |v| v.0),
+                        );
+                        if self.page.is_empty() {
+                            self.page = "preview".into();
+                        }
+                        self.preview_left = None;
                     }
-                } else {
+                } else if self.page.is_empty() {
                     self.hover = None;
                 }
             } else if id == "Apps" && self.page.is_empty() {

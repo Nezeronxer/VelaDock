@@ -375,7 +375,8 @@ impl View {
                 && !picking
                 && self.last[6] != 0
                 && (self.deferred
-                    || resize && (panel != self.last[5] || raised[2] != self.last[14]));
+                    || resize && (panel != self.last[5] || raised[2] != self.last[14])
+                    || popup && dock.page == "preview" && (resize || panel_left != self.last[9]));
             self.last = key;
             if self.deferred {
                 self.window.request_redraw();
@@ -650,9 +651,14 @@ impl Frame {
             let _ = self.dock.taskbar.apply(0);
             shell::show_error(&e.to_string());
             el.exit();
-        } else if view.deferred {
-            view.deferred = false;
-            view.position(true, true, true);
+        } else {
+            if view.deferred {
+                view.deferred = false;
+                view.position(true, true, true);
+            }
+            if idx == self.active {
+                self.dock.present_previews();
+            }
         }
     }
 }

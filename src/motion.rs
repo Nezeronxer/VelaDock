@@ -79,6 +79,15 @@ impl Tween {
     }
 }
 
+pub fn preview_wait(open: bool, hovered: std::time::Duration) -> std::time::Duration {
+    use std::time::Duration;
+    if open {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(150).saturating_sub(hovered)
+    }
+}
+
 pub fn lens(distance: f32, radius: f32) -> f32 {
     if distance.abs() >= radius {
         return 0.;
@@ -357,6 +366,18 @@ pub fn glass_map(width: u32, height: u32, radius: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_waits_only_for_the_first_icon() {
+        use super::preview_wait;
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(preview_wait(false, ms(0)), ms(150));
+        assert_eq!(preview_wait(false, ms(149)), ms(1));
+        assert_eq!(preview_wait(false, ms(150)), ms(0));
+        assert_eq!(preview_wait(false, ms(500)), ms(0));
+        assert_eq!(preview_wait(true, ms(0)), ms(0));
+    }
+
     #[test]
     fn water_mirrors_the_two_surfaces_and_keeps_time_across_power_changes() {
         use super::Water;

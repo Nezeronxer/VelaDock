@@ -82,9 +82,6 @@ impl Dock {
             self.launch.row = Default::default();
             return 0.;
         }
-        if self.hold_icons() {
-            return self.launch.shift;
-        }
         let time = ui.input(|i| i.time);
         let x = origin + self.tiles.position("Apps", time).map_or(0., |slot| slot.x);
         let step = self.tile_height() - 1.;
@@ -95,7 +92,13 @@ impl Dock {
             && local.x <= (x + width).min(area.right())
             && (area.y_range().contains(local.y)
                 || self.launch.hit.is_some_and(|r| r.contains(local)));
-        let allowed = self.page.is_empty()
+        // The thumbnail opens while the entry animation is still running. Freeze the row
+        // only when crossing the gap to the card or using the app menu.
+        let preview = self.page == "preview";
+        if self.hold_icons() && !(preview && inside) {
+            return self.launch.shift;
+        }
+        let allowed = (self.page.is_empty() || preview)
             && self.drag.is_none()
             && self.launch.drag.is_none()
             && !self.launch.external

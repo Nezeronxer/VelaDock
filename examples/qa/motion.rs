@@ -321,23 +321,37 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             SetCursorPos(base.left + 137 * dpi / 96, middle)?;
         }
         let preview = || rect(h).is_ok_and(|r| r.bottom - r.top > 150 * dpi / 96);
-        wait("preview after zoom", preview)?;
+        wait("preview during zoom", preview)?;
         let opened = hover.elapsed().as_millis();
-        if opened < 360 {
-            return Err(format!("Preview appeared too early ({opened} ms)").into());
+        // Include the guest's render latency and the wait loop's 75 ms polling interval.
+        if !(125..420).contains(&opened) {
+            return Err(format!("Unexpected preview delay ({opened} ms)").into());
         }
         sleep(Duration::from_millis(850));
         if !preview() {
             return Err("Preview closed under stationary pointer".into());
         }
+        // Cross the gap and hold the pointer over the live DWM thumbnail past its close delay.
+        unsafe {
+            let offset = if top { 140 } else { -140 };
+            SetCursorPos(base.left + 137 * dpi / 96, middle + offset * dpi / 96)?;
+        }
+        sleep(Duration::from_millis(620));
+        if !preview() {
+            return Err("Preview closed while inspecting the thumbnail".into());
+        }
+        let leave = Instant::now();
         unsafe {
             SetCursorPos(base.right - 2 * dpi / 96, middle)?;
         }
-        wait("preview dismissed", || {
-            !preview() && widths(h) == Some(width)
-        })?;
+        wait("preview dismissed", || !preview())?;
+        let closed = leave.elapsed().as_millis();
+        if !(360..700).contains(&closed) {
+            return Err(format!("Unexpected preview dismissal ({closed} ms)").into());
+        }
+        wait("zoom returned", || widths(h) == Some(width))?;
         report.push_str(&format!(
-            "  live preview in {opened} ms / stayed / closed   OK\n"
+            "  preview {opened} ms / icon + card / out {closed} ms  OK\n"
         ));
         flash(
             sample,

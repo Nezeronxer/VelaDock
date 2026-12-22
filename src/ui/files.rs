@@ -187,7 +187,31 @@ pub(super) fn installed() -> Vec<String> {
     v
 }
 
+pub(super) struct Preview {
+    window: HWND,
+    thumb: shell::Thumbnail,
+    next: Option<(windows::Win32::Foundation::RECT, u8)>,
+    failed: bool,
+}
+
 impl Dock {
+    pub(super) fn reset_previews(&mut self) {
+        for item in &mut self.previews {
+            item.next = None;
+        }
+    }
+
+    pub fn present_previews(&mut self) {
+        // Only the last layout pass describes the frame actually presented to Windows.
+        self.previews.retain_mut(|item| {
+            let Some((target, opacity)) = item.next.take() else {
+                return false;
+            };
+            item.failed = item.thumb.update(target, opacity).is_err();
+            true
+        });
+    }
+
     pub(super) fn preview_apps(&self) -> impl Iterator<Item = &shell::App> {
         let hovered = self
             .hover
@@ -200,10 +224,16 @@ impl Dock {
         })
     }
     pub(super) fn preview(&mut self, ui: &mut Ui, transform: emath::TSTransform, opacity: f32) {
-        if ui.rect_contains_pointer(ui.max_rect()) {
-            self.preview_time = Instant::now();
-        }
-        if self.preview_time.elapsed().as_millis() > 700 {
+        // The icon and the thumbnail share one grace period across the gap.
+        if ui.clip_rect().contains(self.frame_pointer) {
+            self.preview_left = None;
+        } else if self
+            .preview_left
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_millis()
+            >= 400
+        {
             self.page.clear();
             self.hover = None;
             return;
@@ -225,7 +255,6 @@ impl Dock {
                 }
             });
         }
-        let mut keep = Vec::new();
         let list = self
             .preview_apps()
             .skip(self.preview_page * 3)
@@ -262,16 +291,25 @@ impl Dock {
                         top: (dst.top() * s).round() as _,
                         bottom: (dst.bottom() * s).round() as _,
                     };
-                    if !self.previews.iter().any(|(a, _)| *a == h)
+                    if !self.previews.iter().any(|item| item.window == h)
                         && let Ok(thumb) = shell::Thumbnail::register(self.hwnd, h)
                     {
-                        self.previews.push((h, thumb));
+                        self.previews.push(Preview {
+                            window: h,
+                            thumb,
+                            next: None,
+                            failed: false,
+                        });
                     }
-                    if let Some((_, thumb)) = self.previews.iter_mut().find(|(a, _)| *a == h)
-                        && thumb.update(target, (opacity * 255.).round() as u8).is_ok()
-                    {
-                        keep.push(h);
-                    } else {
+                    let available = self
+                        .previews
+                        .iter_mut()
+                        .find(|item| item.window == h)
+                        .is_some_and(|item| {
+                            item.next = Some((target, (opacity * 255.).round() as u8));
+                            !item.failed
+                        });
+                    if !available {
                         text(
                             u,
                             r.center(),
@@ -283,7 +321,6 @@ impl Dock {
                 });
             }
         });
-        self.previews.retain(|(h, _)| keep.contains(h));
     }
     pub(super) fn bin_panel(&mut self, u: &mut Ui) {
         let empty = self.bin.is_some_and(|(n, _)| n == 0);
