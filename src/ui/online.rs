@@ -773,9 +773,10 @@ impl Dock {
                 u.label(tr("Файл Codex .jsonl, папка sessions или JSON с лимитами. В папке проверяются пять последних сессий. Содержимое чатов не передаётся."));
             }
             "Claude Usage" | "Claude Plan Usage" => {
-                u.label(tr(
-                    "JSON со счётчиками rate_limits из строки состояния Claude Code.",
-                ));
+                u.label(tr("Для Claude Code укажите VelaDock.exe --claude-status в statusLine и оставьте поле пустым. Для ручной загрузки выберите JSON с rate_limits."));
+                if u.link(tr("Как подключить Claude Code")).clicked() {
+                    shell::open("https://github.com/Nezeronxer/VelaDock/blob/main/docs/claude.md");
+                }
             }
             "Gemini Usage" => {
                 u.label(tr("Локальная статистика квот в JSON с полем buckets."));

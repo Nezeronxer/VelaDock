@@ -439,6 +439,13 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     }
     let invalid = tr("Нет данных");
     let opt = source(cfg, id);
+    let report;
+    let opt = if opt.is_empty() && matches!(id, "Claude Usage" | "Claude Plan Usage") {
+        report = crate::shell::home().join(veladock::usage::CLAUDE_REPORT);
+        report.to_str().ok_or(invalid)?
+    } else {
+        opt
+    };
     let lower = opt.to_lowercase();
     if lower.ends_with(".json") {
         let bytes = local_file(opt, 1 << 20)?;

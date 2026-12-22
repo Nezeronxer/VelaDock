@@ -44,6 +44,7 @@ fn main() {
     }
     let mut report = String::new();
     let result = match std::env::args().nth(1).as_deref() {
+        Some("--claude-test") => vm::claude_test(&mut report),
         Some("--quick-test") => vm::quick_test(&mut report),
         Some("--gallery-test") => vm::gallery::check(&mut report),
         Some("--commands-test") => vm::gallery::commands(&mut report),
@@ -63,7 +64,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -143,6 +144,65 @@ mod vm {
             }
             sleep(Duration::from_millis(75));
         }
+    }
+    fn send_counters(
+        folder: &std::path::Path,
+        binary: &str,
+        percent: i32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::{
+            io::{Read, Write},
+            process::Stdio,
+        };
+        let now = chrono::Utc::now().timestamp();
+        let line = serde_json::json!({
+            "rate_limits": {
+                "five_hour": {"used_percentage": percent, "resets_at": now+3700},
+                "seven_day": {"used_percentage": 21, "resets_at": now+182000}
+            },
+            "session_id": "private",
+            "context_window": {"total_input_tokens": 8412, "total_output_tokens": 180}
+        });
+        let mut proc = TestApp(
+            Command::new(env::current_exe()?.with_file_name(binary))
+                .arg("--claude-status")
+                .env("LOCALAPPDATA", folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        proc.0
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(line.to_string().as_bytes())?;
+        wait("status line", || proc.0.try_wait().ok().flatten().is_some())?;
+        let mut output = String::new();
+        proc.0.stdout.take().unwrap().read_to_string(&mut output)?;
+        let data =
+            fs::read_to_string(folder.join("VelaDock").join(veladock::usage::CLAUDE_REPORT))?;
+        let card = veladock::usage::parse("Claude Plan Usage", &serde_json::from_str(&data)?)?;
+        if !proc.0.wait()?.success()
+            || output.trim() != format!("Claude  5h {percent}%  7d 21%")
+            || data.contains("private")
+            || card.value != format!("{percent}% / 21%")
+        {
+            return Err(format!("Unexpected status line {output:?}").into());
+        }
+        Ok(())
+    }
+    pub fn claude_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = env::temp_dir().join(format!("vela-claude-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        for binary in ["vela.exe", "vela32.exe"] {
+            send_counters(&dir, binary, 19)?;
+            send_counters(&dir, binary, 20)?;
+            report.push_str(&format!(
+                "{binary}  stdin, stdout, replace, numeric limits OK\n"
+            ));
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
     fn state() -> (u32, bool) {
         let mut d = APPBARDATA {
@@ -322,6 +382,7 @@ mod vm {
                 "GitHub Activity",
                 "LeetCode Stats",
             ],
+            "claude" => &["Claude Usage", "Claude Plan Usage"],
             "limits" => &[
                 "AI Limits",
                 "ChatGPT Usage",
@@ -591,6 +652,9 @@ mod vm {
         }
         d.rounds = 2;
         d.rounds_at = vec![600, 655];
+        if preset == "claude" {
+            send_counters(&folder, "vela.exe", 39)?;
+        }
         if preset == "limits" {
             use serde_json::json;
             let t = now.timestamp();

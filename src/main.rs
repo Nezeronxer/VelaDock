@@ -43,6 +43,16 @@ fn main() {
         core::w,
     };
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) == Some("--claude-status") {
+        use std::io::{self, Write};
+        match veladock::usage::claude_status(io::stdin().lock(), &shell::home()) {
+            Ok(line) => {
+                let _ = writeln!(io::stdout().lock(), "{line}");
+            }
+            Err(_) => std::process::exit(1),
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--guard") {
         shell::watchdog(&args[1..]);
         return;

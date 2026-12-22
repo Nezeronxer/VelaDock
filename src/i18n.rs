@@ -83,9 +83,10 @@ fn in_english(text: &str) -> &str {
         }
         "ID канала" => "Channel ID",
         "II   Пауза" => "II   Pause",
-        "JSON со счётчиками rate_limits из строки состояния Claude Code." => {
-            "JSON with rate_limits from the Claude Code status line."
+        "Для Claude Code укажите VelaDock.exe --claude-status в statusLine и оставьте поле пустым. Для ручной загрузки выберите JSON с rate_limits." => {
+            "Set statusLine to VelaDock.exe --claude-status in Claude Code and leave the field blank. Or select a JSON file with rate_limits."
         }
+        "Как подключить Claude Code" => "Connect Claude Code",
         "PKCE недоступен" => "PKCE unavailable",
         "PNG, ICO, BMP или JPEG с локального диска" => {
             "PNG, ICO, BMP or JPEG on a local drive"

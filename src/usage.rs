@@ -100,6 +100,60 @@ fn meter(c: &mut Card, label: &str, percent: f64, at: &Value) {
     }
 }
 
+pub const CLAUDE_REPORT: &str = "claude-usage.json";
+
+// Only numeric counters may leave stdin. A status line may also contain private paths and names.
+pub fn claude_status(input: impl Read, dir: &std::path::Path) -> std::io::Result<String> {
+    use std::{
+        fs,
+        io::{self, Write},
+    };
+    let mut data = Vec::new();
+    input.take(65537).read_to_end(&mut data)?;
+    if data.len() > 65536 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let raw: Value = serde_json::from_slice(&data)?;
+    let mut report = serde_json::json!({});
+    let mut line = String::from("Claude");
+    for (key, label) in [("five_hour", "5h"), ("seven_day", "7d")] {
+        let window = &raw["rate_limits"][key];
+        if let Some(p) = window["used_percentage"]
+            .as_f64()
+            .filter(|p| (0.0..=100.).contains(p))
+        {
+            report["rate_limits"][key]["used_percentage"] = window["used_percentage"].clone();
+            if let Some(t) = window["resets_at"]
+                .as_i64()
+                .filter(|&t| t > 0 && DateTime::from_timestamp(t, 0).is_some())
+            {
+                report["rate_limits"][key]["resets_at"] = t.into();
+            }
+            line.push_str(&format!("  {label} {p:.0}%"));
+        }
+    }
+    if report.get("rate_limits").is_none() {
+        return Ok(line);
+    }
+    for key in ["total_input_tokens", "total_output_tokens"] {
+        if let Some(n) = raw["context_window"][key].as_u64() {
+            report["context_window"][key] = n.into();
+        }
+    }
+    report["updated_at"] = Utc::now().timestamp().into();
+    fs::create_dir_all(dir)?;
+    let path = dir.join(CLAUDE_REPORT);
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let write = file.write_all(&serde_json::to_vec(&report)?);
+    drop(file);
+    if let Err(e) = write.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(e);
+    }
+    Ok(line)
+}
+
 pub fn parse(id: &str, v: &Value) -> Result<Card> {
     let mut c = Card::new(id, "");
     match id {
@@ -139,8 +193,27 @@ pub fn parse(id: &str, v: &Value) -> Result<Card> {
                 {
                     meter(&mut c, label, p, &w["resets_at"]);
                 }
-                if id == "Claude Usage" {
+                if id == "Claude Usage" && !c.meters.is_empty() {
                     break;
+                }
+            }
+            if let Some(t) = reset(&v["updated_at"]) {
+                let time = t.with_timezone(&Local).format("%d.%m %H:%M");
+                c.rows.push(crate::local_format!(
+                    "Обновлено   {time}",
+                    "Updated   {time}"
+                ));
+            }
+            if id == "Claude Usage" {
+                let ctx = &v["context_window"];
+                if let (Some(i), Some(o)) = (
+                    ctx["total_input_tokens"].as_u64(),
+                    ctx["total_output_tokens"].as_u64(),
+                ) {
+                    c.rows.push(crate::local_format!(
+                        "Токены в контексте   {i} на входе, {o} на выходе",
+                        "Context tokens   {i} input, {o} output"
+                    ));
                 }
             }
             if let Some(model) = v["model"]["display_name"].as_str() {
@@ -380,6 +453,49 @@ mod tests {
             .value,
             "21%"
         );
+    }
+    #[test]
+    fn status_line_keeps_only_counters_and_protects_last_good_report() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("vela-limits-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(CLAUDE_REPORT);
+        let send = |s: &str| claude_status(s.as_bytes(), &dir);
+        assert_eq!(send(r#"{"session_id":"private"}"#).unwrap(), "Claude");
+        assert!(!path.exists());
+        assert_eq!(send(r#"{"session_id":"private","rate_limits":{"five_hour":{"used_percentage":14.51,"sample":"private","resets_at":2000000000},"seven_day":{"used_percentage":0,"resets_at":"private"}},"context_window":{"total_input_tokens":321,"total_output_tokens":46,"contents":"private"}}"#).unwrap(), "Claude  5h 15%  7d 0%");
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("private"));
+        let report = serde_json::from_str(&raw).unwrap();
+        let card = parse("Claude Usage", &report).unwrap();
+        assert_eq!(card.meters[0].at.unwrap().timestamp(), 2000000000);
+        assert!(
+            card.rows
+                .iter()
+                .any(|s| s.contains("321") && s.contains("46"))
+        );
+        assert_eq!(
+            parse("Claude Plan Usage", &report).unwrap().value,
+            "15% / 0%"
+        );
+        assert!(send("{").is_err());
+        assert!(send(&format!("{{}}{}", " ".repeat(65535))).is_err());
+        assert_eq!(send(r#"{"rate_limits":{"five_hour":{"used_percentage":-5},"seven_day":{"used_percentage":105}}}"#).unwrap(), "Claude");
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        assert_eq!(
+            send(r#"{"rate_limits":{"seven_day":{"used_percentage":76}}}"#).unwrap(),
+            "Claude  7d 76%"
+        );
+        let last = fs::read_to_string(&path).unwrap();
+        assert!(!last.contains("321"));
+        assert_eq!(
+            parse("Claude Usage", &serde_json::from_str(&last).unwrap())
+                .unwrap()
+                .value,
+            "76%"
+        );
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn reports() {
