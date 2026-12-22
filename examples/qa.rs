@@ -63,10 +63,11 @@ fn main() {
         Some("--motion") => vm::motion::check(&mut report),
         Some("--motion-reduced") => vm::motion::reduced(&mut report),
         Some("--mixer") => vm::mixer::check(&mut report),
-        Some("--catalog") => vm::catalog(&mut report),
+        Some("--catalog") => vm::catalog(&mut report, false),
+        Some("--panels") => vm::catalog(&mut report, true),
         _ => {
             eprintln!(
-                "Use --desktop, --first-run, --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --desktop, --first-run, --vm-test, --claude-test, --quick-test, --gallery-test, --commands-test, --keys-test, --session-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --panels, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -882,7 +883,7 @@ mod vm {
         fs::remove_dir_all(folder)?;
         Ok(())
     }
-    pub fn catalog(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn catalog(report: &mut String, panels: bool) -> Result<(), Box<dyn std::error::Error>> {
         use veladock::{GROUPS, THEMES};
         if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
             return Err("Close the running dock first.".into());
@@ -904,9 +905,11 @@ mod vm {
         if all.len() != 126 {
             return Err("Check the catalogue count.".into());
         }
+        let group = if panels { 1 } else { 3 };
         for binary in ["vela.exe", "vela32.exe"] {
             let mut count = 0;
-            for (i, items) in all.chunks(3).enumerate() {
+            let mut menus = 0;
+            for (i, items) in all.chunks(group).enumerate() {
                 let mut cfg = Settings {
                     english: binary == "vela32.exe",
                     layout: items.iter().map(|s| String::from(*s)).collect(),
@@ -917,6 +920,19 @@ mod vm {
                     track: false,
                     ..Default::default()
                 };
+                if panels {
+                    cfg.style.names = false;
+                    cfg.style.previews = false;
+                    cfg.apps.zoom = 0;
+                    cfg.apps.windows_pins = false;
+                    if items[0] == "Apps" {
+                        cfg.style.start = false;
+                        cfg.pins.push(r"C:\Windows\System32\notepad.exe".into());
+                    }
+                    unsafe {
+                        SetCursorPos(220, 295)?;
+                    }
+                }
                 for id in items {
                     cfg.source
                         .insert((*id).into(), local.to_string_lossy().into_owned());
@@ -931,7 +947,7 @@ mod vm {
                 wait("dock startup", || window(pid).is_some_and(visible))
                     .map_err(|e| format!("{binary} {items:?} {e}"))?;
                 let h = window(pid).ok_or("No window")?;
-                sleep(Duration::from_millis(1250));
+                sleep(Duration::from_millis(if panels { 650 } else { 1250 }));
                 let mut rect = RECT::default();
                 unsafe {
                     GetWindowRect(h, &mut rect)?;
@@ -957,6 +973,14 @@ mod vm {
                         )
                         .into());
                     }
+                }
+                if panels {
+                    menus += usize::from(
+                        gallery::panel(h, items[0], cfg.height() as i32)
+                            .map_err(|e| format!("{binary} {items:?} {e}"))?,
+                    );
+                }
+                unsafe {
                     PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
                 }
                 wait("exit", || app.0.try_wait().ok().flatten().is_some())?;
@@ -975,9 +999,15 @@ mod vm {
             report.push_str(&format!(
                 "{binary}   {}   {count} widgets / {} layouts / {} themes / 3 sizes   OK\n",
                 if binary == "vela32.exe" { "EN" } else { "RU" },
-                all.chunks(3).len(),
+                all.chunks(group).len(),
                 THEMES.len()
             ));
+            if panels {
+                report.push_str(&format!(
+                    "  {} cards / {menus} context menus opened and dismissed   OK\n",
+                    count - menus
+                ));
+            }
         }
         fs::remove_dir_all(folder)?;
         Ok(())
@@ -999,6 +1029,9 @@ mod vm {
         click(h, x, y)
     }
     fn click(h: HWND, x: i32, y: i32) -> io::Result<()> {
+        click_button(h, x, y, false)
+    }
+    fn click_button(h: HWND, x: i32, y: i32, secondary: bool) -> io::Result<()> {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         unsafe {
             let rect = bounds(h)?;
@@ -1017,7 +1050,12 @@ mod vm {
             if current.x != pt.x || current.y != pt.y || WindowFromPoint(current) != h {
                 return Err(io::Error::other("Test target moved or obscured"));
             }
-            let events = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
+            let buttons = if secondary {
+                [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP]
+            } else {
+                [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]
+            };
+            let events = buttons.map(|flags| INPUT {
                 r#type: INPUT_MOUSE,
                 Anonymous: INPUT_0 {
                     mi: MOUSEINPUT {

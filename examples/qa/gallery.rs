@@ -63,6 +63,58 @@ fn chord(keys: &[VIRTUAL_KEY]) -> io::Result<()> {
     }
     Ok(())
 }
+pub(super) fn panel(h: HWND, id: &str, height: i32) -> io::Result<bool> {
+    // Direct actions have separate scenarios. Never switch devices or start a
+    // recording as a side effect of walking through the gallery.
+    let context = matches!(
+        id,
+        "Apps"
+            | "Talk"
+            | "Recorder"
+            | "Tray"
+            | "Now Playing Mini"
+            | "Microphone"
+            | "Notifications"
+            | "Show Desktop"
+            | "Keyboard"
+            | "Language"
+            | "Quick Toggles"
+            | "CPU"
+            | "RAM"
+            | "System Stats"
+            | "Top CPU"
+            | "Top RAM"
+            | "Do Not Disturb"
+            | "Theme Toggle"
+            | "Screenshot Capture"
+            | "Recent Screenshots"
+            | "Currency"
+    );
+    let dpi = unsafe { GetDpiForWindow(h) } as i32;
+    let closed = bounds(h)?;
+    let x = match id {
+        "Audio Output" => height * 3 / 2,
+        "Search" | "Commands" => 16,
+        _ => 30,
+    };
+    click_button(h, x, height / 3, context)?;
+    wait("interactive card", || unsafe {
+        GetForegroundWindow() == h
+            && bounds(h).is_ok_and(|r| r.bottom - r.top >= (height + 114) * dpi / 96)
+    })?;
+    unsafe {
+        SetCursorPos(220, 295)?;
+    }
+    if unsafe { GetForegroundWindow() } != h {
+        return Err(io::Error::other("Card lost focus"));
+    }
+    chord(&[VK_ESCAPE])?;
+    wait("dismissed card", || {
+        bounds(h).is_ok_and(|r| r.bottom - r.top == closed.bottom - closed.top)
+    })?;
+    Ok(context)
+}
+
 pub fn session(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
         return Err("Close VelaDock first".into());
