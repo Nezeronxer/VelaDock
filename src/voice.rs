@@ -3,7 +3,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
-use veladock::search::PHRASES;
+use veladock::{layout::Profile, search};
 use windows::{
     Media::SpeechRecognition::*,
     Win32::{
@@ -123,13 +123,13 @@ pub struct Listening {
     hold: bool,
 }
 impl Listening {
-    pub fn start(hold: bool) -> Self {
+    pub fn start(hold: bool, programs: Vec<String>, profiles: Vec<Profile>) -> Self {
         let (send, result) = mpsc::channel();
         let (finish, rx) = mpsc::channel();
         std::thread::spawn(move || unsafe {
             let heard = match RoInitialize(RO_INIT_MULTITHREADED) {
                 Ok(()) => {
-                    let heard = recognize(rx).map_err(|e| e.to_string());
+                    let heard = recognize(rx, &programs, &profiles).map_err(|e| e.to_string());
                     RoUninitialize();
                     heard
                 }
@@ -155,7 +155,11 @@ impl Listening {
     }
 }
 
-fn recognize(stop: Receiver<()>) -> Result<String, Box<dyn std::error::Error>> {
+fn recognize(
+    stop: Receiver<()>,
+    programs: &[String],
+    profiles: &[Profile],
+) -> Result<String, Box<dyn std::error::Error>> {
     let recognizer = SpeechRecognizer::new()?;
     let lang = recognizer.CurrentLanguage()?.LanguageTag()?.to_string();
     let russian = lang.starts_with("ru");
@@ -164,20 +168,10 @@ fn recognize(stop: Receiver<()>) -> Result<String, Box<dyn std::error::Error>> {
             format!("Выберите русский или английский пакет речи Windows. Сейчас {lang}.").into(),
         );
     }
-    let mut words: Vec<HSTRING> = PHRASES
-        .iter()
-        .map(|(en, ru, _)| HSTRING::from(if russian { *ru } else { *en }))
+    let words: Vec<_> = search::grammar(russian, programs, profiles)
+        .into_iter()
+        .map(HSTRING::from)
         .collect();
-    for n in (0..=100).step_by(5) {
-        words.push(HSTRING::from(format!(
-            "{} {n}",
-            if russian {
-                "громкость"
-            } else {
-                "volume"
-            }
-        )));
-    }
     let commands = IIterable::<HSTRING>::from(words);
     let grammar = SpeechRecognitionListConstraint::Create(&commands)?;
     recognizer.Constraints()?.Append(&grammar)?;

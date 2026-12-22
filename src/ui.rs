@@ -450,7 +450,8 @@ impl Dock {
         let now = self.since.elapsed().as_secs();
         let dt = now - self.now;
         let ms = self.millis();
-        let mut elapsed = self.layout_has("Brightness") && self.brightness.tick(self.hwnd, now);
+        let mut elapsed = (self.layout_has("Brightness") || self.brightness.active_request())
+            && self.brightness.tick(self.hwnd, now);
         for target in shell::apps::take_flashes() {
             if target != self.last && self.apps.iter().any(|app| app.handle == target) {
                 self.launch
@@ -1713,7 +1714,7 @@ impl Dock {
             "Keyboard" => {
                 shell::shortcut(&[VK_LWIN, VK_CONTROL, VK_O]);
             }
-            "Do Not Disturb" => self.control(Control::Quiet),
+            "Do Not Disturb" => self.control(Control::Quiet(None)),
             "Theme Toggle" => {
                 if let Err(e) = self.set_display_mode(usize::from(self.light_theme)) {
                     self.alert(&e);

@@ -6,6 +6,7 @@ pub(super) struct Switches {
     pub(super) live: radio::Summary,
     pending: Option<Receiver<radio::Summary>>,
     pub(super) awake: bool,
+    by_command: bool,
     next: u64,
     pub(super) row: veladock::motion::Row,
 }
@@ -25,6 +26,7 @@ impl Dock {
         use std::sync::mpsc::TryRecvError;
         let mut changed = false;
         if self.switches.awake
+            && !self.switches.by_command
             && (!self.cfg.switches[AWAKE]
                 || !self.cfg.layout.iter().any(|id| id == "Quick Toggles"))
             && shell::keep_awake(false).is_ok()
@@ -79,6 +81,21 @@ impl Dock {
         let (tab, details) = hit(&self.buttons(), portion).unwrap_or((WIFI, true));
         self.switch_action(tab, details);
     }
+    pub(super) fn awake(&mut self, enable: bool, by_command: bool) {
+        if shell::keep_awake(enable).is_ok() {
+            self.switches.awake = enable;
+            self.switches.by_command = enable && by_command;
+            if by_command {
+                self.alert(if enable {
+                    "Режим сна приостановлен"
+                } else {
+                    "Обычный режим сна"
+                });
+            }
+        } else {
+            self.alert("Режим сна не изменён");
+        }
+    }
     fn switch_action(&mut self, tab: usize, details: bool) {
         if self.updating.is_some() {
             return;
@@ -86,7 +103,7 @@ impl Dock {
         if !details {
             let action = match tab {
                 WIFI | BLUETOOTH => match self.switches.live.wireless[tab].as_slice() {
-                    [(r, on)] => Some(radio::Action::Change(r.clone(), !*on)),
+                    [(r, on)] => Some(radio::Action::Change(Some(r.clone()), !*on)),
                     _ => None,
                 },
                 HOTSPOT => self
@@ -94,10 +111,10 @@ impl Dock {
                     .live
                     .hotspot
                     .map(|on| radio::Action::Hotspot(!on)),
-                FLIGHT => return self.control(Control::Flight),
-                SAVER => return self.control(Control::Saver),
-                QUIET => return self.control(Control::Quiet),
-                DESKTOP => Some(radio::Action::Desktop),
+                FLIGHT => return self.control(Control::Flight(None)),
+                SAVER => return self.control(Control::Saver(None)),
+                QUIET => return self.control(Control::Quiet(None)),
+                DESKTOP => Some(radio::Action::Desktop(None)),
                 DISPLAY => return self.go("display_mode"),
                 MIC => {
                     match metrics::mute(true) {
@@ -106,15 +123,7 @@ impl Dock {
                     }
                     return;
                 }
-                AWAKE => {
-                    let enable = !self.switches.awake;
-                    if shell::keep_awake(enable).is_ok() {
-                        self.switches.awake = enable;
-                    } else {
-                        self.alert("Режим сна не изменён");
-                    }
-                    return;
-                }
+                AWAKE => return self.awake(!self.switches.awake, false),
                 _ => None,
             };
             if let Some(action) = action {
@@ -264,7 +273,7 @@ impl Dock {
             for (radio, title, on) in &self.radios.controls {
                 let mut active = *on;
                 if ui.switch(&mut active, title).changed() {
-                    action = Some(Action::Change(radio.clone(), active));
+                    action = Some(Action::Change(Some(radio.clone()), active));
                 }
             }
             for (name, on, level) in &self.radios.devices {

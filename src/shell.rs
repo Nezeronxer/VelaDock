@@ -92,6 +92,16 @@ pub fn shortcut(keys: &[VIRTUAL_KEY]) {
         SendInput(&input, size_of::<INPUT>() as i32);
     }
 }
+pub fn confirm(owner: HWND, msg: &str) -> bool {
+    unsafe {
+        MessageBoxW(
+            Some(owner),
+            &HSTRING::from(msg),
+            w!("VelaDock"),
+            MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
 pub fn show_error(msg: &str) {
     unsafe {
         MessageBoxW(

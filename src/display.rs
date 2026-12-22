@@ -166,6 +166,7 @@ pub struct Backlight {
     pub value: Option<f32>,
     pending: Option<Receiver<Option<f32>>>,
     next: Option<f32>,
+    adjustment: i8,
     monitor: isize,
     read_at: u64,
 }
@@ -175,6 +176,18 @@ impl Backlight {
         let v = v.clamp(0., 1.);
         self.value = Some(v);
         self.next = Some(v);
+        self.adjustment = 0;
+    }
+    pub fn adjust(&mut self, delta: i8) {
+        if let Some(level) = self.value {
+            self.set(level + f32::from(delta) / 100.)
+        } else {
+            self.adjustment = delta;
+            self.refresh();
+        }
+    }
+    pub fn active_request(&self) -> bool {
+        self.next.is_some() || self.pending.is_some()
     }
     pub fn refresh(&mut self) {
         self.read_at = 0;
@@ -197,6 +210,10 @@ impl Backlight {
                         changed = true;
                     }
                     self.pending = None;
+                    let adjustment = std::mem::take(&mut self.adjustment);
+                    if adjustment != 0 && self.value.is_some() {
+                        self.adjust(adjustment);
+                    }
                 }
             }
         }

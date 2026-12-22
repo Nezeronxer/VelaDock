@@ -584,7 +584,10 @@ impl Dock {
         };
         if clicked || response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             let q = input.trim();
-            if !command && let Some(action) = veladock::search::parse(q) {
+            if !command
+                && let Some(action) = veladock::search::parse(q)
+                    .or_else(|| veladock::search::named(q, &self.programs, &self.cfg.profiles))
+            {
                 input.clear();
                 self.execute(action);
                 return;

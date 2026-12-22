@@ -201,9 +201,9 @@ pub struct State {
 }
 pub enum Action {
     Read,
-    Change(Radio, bool),
+    Change(Option<Radio>, bool),
     Join(Profile),
-    Desktop,
+    Desktop(Option<bool>),
     Hotspot(bool),
 }
 fn hotspot() -> windows::core::Result<NetworkOperatorTetheringManager> {
@@ -376,6 +376,15 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
                     if access != RadioAccessStatus::Allowed {
                         return Err("Windows запретила переключение".into());
                     }
+                    let r = if let Some(r) = r {
+                        r
+                    } else {
+                        let mut state = status(tab)?;
+                        if state.controls.len() != 1 {
+                            return Err("Выберите доступный адаптер в переключателях".into());
+                        }
+                        state.controls.remove(0).0
+                    };
                     let value = if on { RadioState::On } else { RadioState::Off };
                     if r.SetStateAsync(value).map_err(err)?.join().map_err(err)?
                         != RadioAccessStatus::Allowed
@@ -404,9 +413,13 @@ pub fn start(tab: usize, action: Action) -> Receiver<Result<State>> {
                         ));
                     }
                 }
-                Action::Desktop => {
-                    crate::shell::desktop_icons(true)
-                        .map_err(|_| "Проводник не переключил значки рабочего стола")?;
+                Action::Desktop(desired) => {
+                    if desired.is_none()
+                        || desired != Some(crate::shell::desktop_icons(false).map_err(err)?)
+                    {
+                        crate::shell::desktop_icons(true)
+                            .map_err(|_| "Проводник не переключил значки рабочего стола")?;
+                    }
                 }
                 Action::Read => {}
             }

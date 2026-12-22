@@ -46,6 +46,7 @@ fn main() {
     let result = match std::env::args().nth(1).as_deref() {
         Some("--quick-test") => vm::quick_test(&mut report),
         Some("--gallery-test") => vm::gallery::check(&mut report),
+        Some("--commands-test") => vm::gallery::commands(&mut report),
         Some("--msi") => vm::install(&mut report),
         Some("--talk-test") => vm::talk_test(&mut report),
         Some("--record-test") => vm::record_test(&mut report),
@@ -60,7 +61,7 @@ fn main() {
         Some("--catalog") => vm::catalog(&mut report),
         _ => {
             eprintln!(
-                "Use --vm-test, --quick-test, --gallery-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
+                "Use --vm-test, --quick-test, --gallery-test, --commands-test, --capture-test, --audio-test, --record-test, --talk-test, --catalog, --msi, --display-mode, --displays, --motion, --motion-reduced, --mixer or --show PRESET on a disposable Windows VM."
             );
             std::process::exit(2);
         }
@@ -836,7 +837,6 @@ mod vm {
         sleep(Duration::from_millis(220));
         Ok(())
     }
-    // Requires an isolated virtual cable from the guest speaker to its microphone.
     pub fn quick_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         use veladock::quick::{AWAKE, DISPLAY};
         use windows::Win32::{System::Power::*, UI::HiDpi::GetDpiForWindow};
@@ -903,6 +903,7 @@ mod vm {
         fs::remove_dir_all(dir)?;
         Ok(())
     }
+    // Requires an isolated virtual cable from the guest speaker to its microphone.
     pub fn talk_test(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         use windows::Win32::{Media::Speech::*, System::Com::*};
         if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
@@ -960,32 +961,46 @@ mod vm {
             wait("Talk window", || window(pid).is_some_and(visible))?;
             let h = window(pid).ok_or("No window")?;
             sleep(Duration::from_secs(1));
-            if hold {
-                keys(true)?;
-            } else {
-                click(h, 49, 30)?;
-            }
-            sleep(Duration::from_millis(2000));
-            let said = unsafe { voice.Speak(w!("dock to the top"), 0, None) };
-            if hold {
-                sleep(Duration::from_millis(450));
-                keys(false)?;
-            }
-            said?;
+            let speak = |phrase| -> Result<(), Box<dyn std::error::Error>> {
+                if hold {
+                    keys(true)?;
+                } else {
+                    click(h, 49, 30)?;
+                }
+                sleep(Duration::from_millis(2000));
+                let said = unsafe { voice.Speak(phrase, 0, None) };
+                if hold {
+                    sleep(Duration::from_millis(450));
+                    keys(false)?;
+                }
+                said?;
+                Ok(())
+            };
+            speak(w!("dock to the top"))?;
             wait("spoken command", || {
                 Settings::load(&config).is_ok_and(|cfg| cfg.top)
             })?;
-            let mut rect = RECT::default();
-            unsafe {
-                GetWindowRect(h, &mut rect)?;
-            }
-            if rect.top > 100 {
-                return Err("Dock didn't move".into());
-            }
+            let saved = Instant::now();
+            wait("dock at the top", || {
+                let mut r = RECT::default();
+                unsafe {
+                    GetWindowRect(h, &mut r).is_ok()
+                        && (0..=100).contains(&r.top)
+                        && r.bottom - r.top <= 120
+                        && visible(h)
+                }
+            })?;
             report.push_str(&format!(
-                "{binary}   {}   'dock to the top' moved the dock   OK\n",
-                if hold { "Alt+Space" } else { "click" }
+                "{binary}   {}  dock at top after save +{} ms   OK\n",
+                if hold { "Alt+Space" } else { "click" },
+                saved.elapsed().as_millis()
             ));
+            sleep(Duration::from_millis(750));
+            speak(w!("large icons"))?;
+            wait("spoken icon size", || {
+                Settings::load(&config).is_ok_and(|cfg| cfg.top && cfg.apps.icon_size == 2)
+            })?;
+            report.push_str("  large icons saved   OK\n");
             unsafe {
                 PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
             }

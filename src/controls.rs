@@ -20,9 +20,9 @@ use windows::{
 #[derive(Clone, Copy)]
 pub enum Control {
     Tray,
-    Quiet,
-    Flight,
-    Saver,
+    Quiet(Option<bool>),
+    Flight(Option<bool>),
+    Saver(Option<bool>),
     Camera(bool),
 }
 
@@ -270,10 +270,16 @@ fn camera(client: &IUIAutomation, allow: bool) -> Result<String> {
 }
 fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
     let modern = shell::windows_build() >= 22000;
+    let requested = match action {
+        // Windows 10 Focus Assist cycles through three modes, so a binary request opens Settings.
+        Control::Quiet(Some(_)) if !modern => return Err(E_FAIL.into()),
+        Control::Quiet(v) | Control::Saver(v) | Control::Flight(v) => v,
+        _ => None,
+    };
     let (key, id) = match action {
-        Control::Quiet if modern => (VK_N, "DoNotDisturbButton"),
-        Control::Quiet => (VK_A, "Microsoft.QuickAction.QuietHours"),
-        Control::Saver => (VK_A, "Microsoft.QuickAction.BatterySaver"),
+        Control::Quiet(_) if modern => (VK_N, "DoNotDisturbButton"),
+        Control::Quiet(_) => (VK_A, "Microsoft.QuickAction.QuietHours"),
+        Control::Saver(_) => (VK_A, "Microsoft.QuickAction.BatterySaver"),
         _ => (VK_A, "Microsoft.QuickAction.AirplaneMode"),
     };
     let condition =
@@ -333,24 +339,27 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
                 button.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
             {
                 let before = pattern.CurrentToggleState()?;
-                pattern.Toggle()?;
                 let mut now = before;
-                for _ in 0..10 {
-                    thread::sleep(Duration::from_millis(65));
-                    now = pattern.CurrentToggleState()?;
-                    if now != before {
-                        break;
+                let change = requested.is_none_or(|on| on != (before == ToggleState_On));
+                if change {
+                    pattern.Toggle()?;
+                    for _ in 0..10 {
+                        thread::sleep(Duration::from_millis(65));
+                        now = pattern.CurrentToggleState()?;
+                        if now != before {
+                            break;
+                        }
                     }
                 }
-                if !modern && matches!(action, Control::Quiet) {
+                if !modern && matches!(action, Control::Quiet(_)) {
                     button.CurrentName()?.to_string()
                 } else {
-                    if now == before {
+                    if change && now == before {
                         return Err(Error::from(E_FAIL));
                     }
-                    let name = if matches!(action, Control::Saver) {
+                    let name = if matches!(action, Control::Saver(_)) {
                         "Экономия энергии"
-                    } else if matches!(action, Control::Quiet) {
+                    } else if matches!(action, Control::Quiet(_)) {
                         "Не беспокоить"
                     } else {
                         "Режим полёта"
@@ -364,6 +373,9 @@ fn toggle(client: &IUIAutomation, action: Control) -> Result<String> {
                         }
                     )
                 }
+            } else if requested.is_some() {
+                shell::shortcut(&[VK_ESCAPE]);
+                return Err(E_FAIL.into());
             } else {
                 button
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
@@ -415,13 +427,13 @@ pub fn activate(action: Control, dock: HWND, task: tray::Request) -> Receiver<Ou
                     return Output::Message("Откройте меню трея вручную".into());
                 }
                 Control::Tray => shell::shortcut(&[VK_LWIN, VK_B]),
-                Control::Saver => {
+                Control::Saver(_) => {
                     shell::open("ms-settings:powersleep");
                 }
-                Control::Flight => {
+                Control::Flight(_) => {
                     shell::open("ms-settings:network-airplanemode");
                 }
-                Control::Quiet => {
+                Control::Quiet(_) => {
                     shell::open(if shell::windows_build() >= 22000 {
                         "ms-settings:notifications"
                     } else {

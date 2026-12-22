@@ -30,12 +30,101 @@ fn type_search(h: HWND, text: &str) -> io::Result<()> {
     add(VK_RETURN, 0, KEYEVENTF_KEYUP);
     unsafe {
         if GetForegroundWindow() != h {
-            return Err(io::Error::other("Gallery lost focus"));
+            return Err(io::Error::other("Test window lost focus"));
         }
         if SendInput(&input, size_of::<INPUT>() as i32) != input.len() as u32 {
             return Err(io::Error::last_os_error());
         }
     }
+    Ok(())
+}
+
+pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    if unsafe { FindWindowW(None, w!("VelaDock")) }.is_ok() {
+        return Err("Close VelaDock first".into());
+    }
+    let root = env::temp_dir().join(format!("vela-commands-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let path = root.join("VelaDock/settings.json");
+    for binary in ["vela.exe", "vela32.exe"] {
+        let cfg = Settings {
+            layout: vec!["Search".into(), "Smart Search".into()],
+            mode: 0,
+            track: false,
+            ..Default::default()
+        };
+        cfg.save(&path)?;
+        let launch = || -> io::Result<(TestApp, HWND)> {
+            let app = TestApp(
+                Command::new(env::current_exe()?.with_file_name(binary))
+                    .env("LOCALAPPDATA", &root)
+                    .spawn()?,
+            );
+            let pid = app.0.id();
+            wait("search", || window(pid).is_some_and(visible))?;
+            sleep(Duration::from_millis(850));
+            Ok((
+                app,
+                window(pid).ok_or_else(|| io::Error::other("Missing dock"))?,
+            ))
+        };
+        let (mut app, h) = launch()?;
+        let send = |x, phrase: &str, check: fn(&Settings) -> bool| -> io::Result<()> {
+            click(h, x, 30)?;
+            type_search(h, phrase)?;
+            wait(phrase, || Settings::load(&path).is_ok_and(|s| check(&s)))?;
+            sleep(Duration::from_millis(350));
+            Ok(())
+        };
+        send(82, "включи чистый стиль", |s| {
+            s.style.clean
+        })?;
+        send(82, "corner radius 32", |s| s.style.radius == 32)?;
+        send(82, "dock to the top", |s| s.top)?;
+        wait("top", || {
+            bounds(h).is_ok_and(|r| (0..=100).contains(&r.top))
+        })?;
+        report.push_str(&format!("{binary}  inline EN/RU, shape and top OK\n"));
+        send(244, "таймер на 20 минут", |s| s.timer == 1200)?;
+        wait("timer panel", || {
+            bounds(h).is_ok_and(|r| r.bottom - r.top >= 460)
+        })?;
+        report.push_str("   Smart Search opened timer at 20 min OK\n");
+        unsafe {
+            PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+        }
+        wait("exit", || app.0.try_wait().ok().flatten().is_some())?;
+        let saved = Settings::load(&path)?;
+        if !saved.style.clean
+            || !saved.top
+            || saved.style.radius != 32
+            || saved.timer != 1200
+            || saved.layout != cfg.layout
+        {
+            return Err("Changes did not persist".into());
+        }
+        let (mut app, h) = launch()?;
+        let base = bounds(h)?;
+        if !(0..=100).contains(&base.top) {
+            return Err("Position after restart".into());
+        }
+        click(h, 82, 30)?;
+        type_search(h, "добавь виджет Таймер")?;
+        wait("widget via command", || {
+            Settings::load(&path).is_ok_and(|s| {
+                s.layout == ["Timer", "Search", "Smart Search"]
+                    && s.timer == 1200
+                    && s.style.clean
+                    && s.style.radius == 32
+            }) && bounds(h).is_ok_and(|r| r.right - r.left > base.right - base.left + 140)
+        })?;
+        unsafe {
+            PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+        }
+        wait("restart exit", || app.0.try_wait().ok().flatten().is_some())?;
+        report.push_str("   Relaunch position and add widget OK\n");
+    }
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 

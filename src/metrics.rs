@@ -32,6 +32,13 @@ pub fn mute(mic: bool) -> Result<()> {
         d.SetMute(!d.GetMute()?.as_bool(), ptr::null())
     }
 }
+pub fn set_mute(mic: bool, mute: bool) -> Result<()> {
+    unsafe { endpoint(mic)?.SetMute(mute, ptr::null()) }
+}
+pub fn step_volume(n: i8) -> Result<()> {
+    let current = unsafe { endpoint(false)?.GetMasterVolumeLevelScalar()? };
+    volume(current + f32::from(n) / 100.)
+}
 pub fn volume(v: f32) -> Result<()> {
     unsafe {
         let d = endpoint(false)?;
