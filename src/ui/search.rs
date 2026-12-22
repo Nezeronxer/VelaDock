@@ -44,6 +44,9 @@ impl Dock {
             Cards => self.cfg.apps.cards = on,
             Alerts => self.cfg.default_alert = on,
             Clock24 => self.cfg.use12 = !on,
+            Names => self.cfg.style.names = on,
+            Badges => self.cfg.style.badges = on,
+            ProfileSwitcher => self.cfg.style.switcher = on,
             Recordings => self.cfg.style.recordings = on,
             Startup => shell::autorun(on).map_err(|e| e.to_string())?,
             Awake => self.awake(on, true),
@@ -134,6 +137,7 @@ impl Dock {
             Action::Set(k, n) => match k {
                 Level::Height => self.cfg.style.height = n,
                 Level::Zoom => self.cfg.apps.zoom = n as u8,
+                Level::Padding => self.cfg.style.padding = n as u8,
                 Level::Spacing => self.cfg.style.spacing = n as u8,
                 Level::Radius => self.cfg.style.radius = n as u8,
                 Level::Lift => self.cfg.lift = n,

@@ -243,6 +243,13 @@ pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         };
         let (mut app, h) = launch()?;
         let send = |x, phrase: &str, check: fn(&Settings) -> bool| -> io::Result<()> {
+            unsafe {
+                SetCursorPos(220, 295)?;
+            }
+            let dpi = unsafe { GetDpiForWindow(h) } as i32;
+            wait("closed hint", || {
+                bounds(h).is_ok_and(|r| (r.bottom - r.top - 60 * dpi / 96).abs() <= 1)
+            })?;
             click(h, x, 30)?;
             type_search(h, phrase)?;
             wait(phrase, || Settings::load(&path).is_ok_and(|s| check(&s)))?;
@@ -252,6 +259,18 @@ pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         send(82, "включи чистый стиль", |s| {
             s.style.clean
         })?;
+        send(82, "disable names on hover", |s| !s.style.names)?;
+        send(82, "выключи счётчики приложений", |s| !s.style.badges)?;
+        send(82, "turn off profile switcher", |s| !s.style.switcher)?;
+        let normal = bounds(h)?;
+        send(82, "padding 50", |s| s.style.padding == 50)?;
+        wait("padding applied", || {
+            bounds(h).is_ok_and(|r| r.right - r.left + 20 < normal.right - normal.left)
+        })?;
+        send(82, "внутренний отступ 25", |s| {
+            s.style.padding == 25
+        })?;
+        report.push_str("   Hover, badges, profile button and padding OK\n");
         send(82, "corner radius 32", |s| s.style.radius == 32)?;
         send(82, "dock to the top", |s| s.top)?;
         wait("top", || {
@@ -270,6 +289,9 @@ pub fn commands(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         let saved = Settings::load(&path)?;
         if !saved.style.clean
             || !saved.top
+            || saved.style.names
+            || saved.style.badges
+            || saved.style.switcher
             || saved.style.radius != 32
             || saved.timer != 1200
             || saved.layout != cfg.layout
@@ -354,7 +376,16 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             wait("compact menu", || (250..260).contains(&size().1))?;
             click(h, size().0 - 110, if top { 68 + y } else { y })
         };
+        unsafe {
+            SetCursorPos(base.right - 22 * dpi / 96, (base.top + base.bottom) / 2)?;
+        }
+        wait("menu name on hover", || (93..=95).contains(&size().1))?;
+        sleep(Duration::from_millis(230));
+        if !(93..=95).contains(&size().1) {
+            return Err("Hint disappeared".into());
+        }
         menu(83)?;
+        report.push_str("Hover label, first click OK\n");
         wait("collapse", || size() == (60, 60))?;
         click(h, 30, 30)?;
         wait("restore", || size() == (width, height))?;

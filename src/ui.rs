@@ -32,6 +32,7 @@ pub struct Dock {
     shot: shots::Shot,
     walls: wallpaper::Gallery,
     hover: Option<(HWND, Instant)>,
+    hint: Option<(Id, f64)>,
     previews: Vec<(HWND, shell::Thumbnail)>,
     preview_time: Instant,
     preview_page: usize,
@@ -143,6 +144,7 @@ impl Dock {
             recent: Default::default(),
             shot: Default::default(),
             hover: None,
+            hint: None,
             previews: vec![],
             preview_time: Instant::now(),
             preview_page: 0,
@@ -578,8 +580,17 @@ impl Dock {
             veladock::motion::OUT,
         );
     }
+    fn inset(&self) -> f32 {
+        self.cfg.style.inset(self.height())
+    }
+    fn tile_height(&self) -> f32 {
+        self.height() - 2. * self.inset()
+    }
+    fn gutters(&self) -> f32 {
+        36. + 2. * self.inset() + self.profile_width()
+    }
     fn tile_width(&self, id: &str) -> f32 {
-        let h = self.height();
+        let h = self.tile_height() + 8.;
         let ratio = match id {
             "Apps" => {
                 return (self.launchers.len() + usize::from(self.cfg.style.start)).max(1) as f32
@@ -652,8 +663,7 @@ impl Dock {
             .iter()
             .map(|w| self.tile_width(w) + f32::from(self.cfg.style.spacing))
             .sum::<f32>()
-            + 44.
-            + self.profile_width()
+            + self.gutters()
     }
     pub fn width_for(&self, screen: f32) -> f32 {
         if self.collapsed && self.alarm.is_empty() {
@@ -672,7 +682,7 @@ impl Dock {
     fn app_slot(&self, x: f32) -> usize {
         self.lens
             .nearest(x - 4.)
-            .unwrap_or(((x - 4.) / (self.height() - 9.)) as usize)
+            .unwrap_or(((x - 4.) / (self.tile_height() - 1.)) as usize)
     }
     fn app_at(&self, slot: usize) -> usize {
         let start = self
@@ -789,6 +799,7 @@ impl Dock {
         self.client_secret.clear();
         self.mail = Default::default();
         self.hover = None;
+        self.hint = None;
         self.drag = None;
         if !self.page.is_empty() {
             self.page.clear();
@@ -922,16 +933,16 @@ impl Dock {
                 text(ui, r.center(), "•••", 16., ui.visuals().text_color());
                 return;
             }
-            let margin = 37. + self.profile_width();
+            let margin = 33. + self.inset() + self.profile_width();
             text(
                 ui,
-                r.right_center() - vec2(22., 0.),
+                r.right_center() - vec2(18. + self.inset(), 0.),
                 "•••",
                 15.,
                 ui.visuals().text_color(),
             );
-            if self.cfg.profiles.len() > 1 {
-                let p = r.right_center() - vec2(53., 0.);
+            if self.profile_width() > 0. {
+                let p = r.right_center() - vec2(49. + self.inset(), 0.);
                 ui.painter().circle_filled(p, 12., self.accent());
                 text(
                     ui,
@@ -948,17 +959,20 @@ impl Dock {
                 r.min.x += 215.;
             }
             let content = self.content_width();
-            let mut x = r.left() + 5. + self.cfg.style.offset(r.width() - content)
+            let mut x = r.left() + self.inset() + 1. + self.cfg.style.offset(r.width() - content)
                 - self.offset.min((content - r.width()).max(0.));
             ui.set_clip_rect(Rect::from_min_max(
-                r.min + vec2(5., 0.),
+                r.min + vec2(self.inset() + 1., 0.),
                 r.max - vec2(margin, 0.),
             ));
             for id in self.cfg.layout.clone() {
                 let width = self.tile_width(&id);
                 self.paint(
                     ui,
-                    Rect::from_min_size(pos2(x, r.top() + 4.), vec2(width, r.height() - 8.)),
+                    Rect::from_min_size(
+                        pos2(x, r.top() + self.inset()),
+                        vec2(width, self.tile_height()),
+                    ),
                     &id,
                     false,
                     Face::Standard,
@@ -1201,6 +1215,74 @@ impl Dock {
             }
         });
     }
+    fn show_hint(&mut self, ui: &Ui, bar: Rect, hovered: Option<(&str, Rect)>, prior: f32) {
+        if ui.input(|i| i.pointer.any_down()) {
+            // Moving the HWND between press and release cancels clicks and slider drags.
+            if self.hint.is_some() && self.page.is_empty() && self.raised[2] == 0. {
+                self.raised = [0., 0., prior];
+            }
+            return;
+        }
+        let Some((id, tile)) = hovered.filter(|_| {
+            self.composed
+                && self.cfg.style.names
+                && self.page.is_empty()
+                && self.drag.is_none()
+                && self.raised[2] == 0.
+        }) else {
+            self.hint = None;
+            return;
+        };
+        let key = Id::new(("hint", id));
+        let now = ui.input(|i| i.time);
+        if self.hint.is_none_or(|(old, _)| old != key) {
+            self.hint = Some((key, now));
+        }
+        let elapsed = now - self.hint.unwrap().1 - 0.45;
+        if elapsed < 0. {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(-elapsed));
+            return;
+        }
+        let progress = if self.animate {
+            veladock::motion::OUT.at((elapsed as f32 / 0.12).min(1.))
+        } else {
+            1.
+        };
+        if progress < 1. {
+            ui.ctx().request_repaint();
+        }
+        let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, key));
+        let label = short(veladock::catalog::title(id), 40);
+        let name = layer.layout_no_wrap(label, FontId::proportional(12.), Color32::WHITE);
+        let width = (name.size().x + 20.).ceil().min(self.screen_width);
+        let min_x = self.geometry[0] - self.cfg.style.offset(self.screen_width - self.geometry[1]);
+        let left = (tile.center().x - width / 2.)
+            .clamp(min_x, min_x + (self.screen_width - width).max(0.))
+            .round();
+        let rise = 3. * (1. - progress);
+        let top = if self.cfg.top {
+            bar.bottom() + 6. - rise
+        } else {
+            bar.top() - 32. + rise
+        };
+        self.raised = [
+            left - self.geometry[0] - 1.,
+            left - self.geometry[0] + width + 1.,
+            34.,
+        ];
+        let rect = Rect::from_min_size(pos2(left, top), vec2(width, 26.));
+        layer.rect_filled(
+            rect,
+            9,
+            Color32::from_rgba_unmultiplied(28, 28, 30, (239. * progress) as _),
+        );
+        layer.galley_with_override_text_color(
+            rect.center() - name.size() * 0.5,
+            name,
+            Color32::from_white_alpha((255. * progress) as _),
+        );
+    }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let h = r.height();
         // Repositioning the window on press can cancel the click while another popup is open.
@@ -1210,6 +1292,7 @@ impl Dock {
             self.anchor = Some(p.x - self.geometry[0]);
         }
         if self.collapsed && self.alarm.is_empty() {
+            self.hint = None;
             let response = ui
                 .interact(r, Id::new("restore"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -1237,7 +1320,7 @@ impl Dock {
             }
             return;
         }
-        let more = Rect::from_min_size(pos2(r.right() - 37., r.top()), vec2(31., h));
+        let more = Rect::from_min_size(pos2(r.right() - 33. - self.inset(), r.top()), vec2(31., h));
         let response = ui.interact(more, Id::new("menu"), Sense::click_and_drag());
         text(ui, more.center(), "•••", 15., ui.visuals().text_color());
         if response.clicked() || response.secondary_clicked() {
@@ -1251,12 +1334,11 @@ impl Dock {
         if response.drag_stopped() {
             self.save()
         }
-        if self.page.is_empty() {
-            response.on_hover_text("Меню • потяните к верхнему или нижнему краю");
-        }
+        let cursor = ui.input(|i| i.pointer.hover_pos());
+        let mut hovered = cursor.filter(|p| more.contains(*p)).map(|_| ("Меню", more));
         self.resize_bar(ui, r);
         let right = self.profile_button(ui, more);
-        let area = Rect::from_min_max(r.min + vec2(5., 0.), pos2(right, r.bottom()));
+        let area = Rect::from_min_max(r.min + vec2(self.inset() + 1., 0.), pos2(right, r.bottom()));
         let mut sub = ui.new_child(UiBuilder::new().max_rect(area));
         sub.set_clip_rect(area);
         let ui = &mut sub;
@@ -1299,15 +1381,17 @@ impl Dock {
             layout
                 .last()
                 .and_then(|key| self.tiles.position(key, time))
-                .map_or(content, |slot| {
-                    slot.x + slot.width + 44. + self.profile_width()
-                })
+                .map_or(content, |slot| slot.x + slot.width + self.gutters())
         };
         let base = area.left() - self.offset + self.cfg.style.offset(r.width() - occupied);
+        let prior = self.raised[2];
         let mut x = base - self.update_apps(ui, area, base);
         for (id, slot) in self.tiles.departing(time) {
             let w = (slot.width - self.cfg.style.spacing as f32).max(1.);
-            let rect = Rect::from_min_size(pos2(x + slot.x, r.top() + 4.), vec2(w, h - 8.));
+            let rect = Rect::from_min_size(
+                pos2(x + slot.x, r.top() + self.inset()),
+                vec2(w, self.tile_height()),
+            );
             ui.with_visual_transform(
                 effects::around(rect.center(), 0.5 + slot.opacity * 0.5, 0.),
                 |u| {
@@ -1329,7 +1413,10 @@ impl Dock {
                 w += self.lens.extra;
                 x += self.lens.extra;
             }
-            let rect = Rect::from_min_size(pos2(left, r.top() + 4.), vec2(w, h - 8.));
+            let rect = Rect::from_min_size(
+                pos2(left, r.top() + self.inset()),
+                vec2(w, self.tile_height()),
+            );
             if !area.intersects(rect) {
                 continue;
             }
@@ -1349,6 +1436,9 @@ impl Dock {
                 rect
             };
             let resp = ui.interact(hit, Id::new(("tile", id)), Sense::click_and_drag());
+            if id != "Apps" && cursor.is_some_and(|p| rect.intersect(area).contains(p)) {
+                hovered = Some((id.as_str(), rect));
+            }
             if id == "Apps" {
                 self.launch.bar = Some(rect);
                 self.launch.hit = Some(hit.intersect(ui.clip_rect()));
@@ -1536,6 +1626,7 @@ impl Dock {
                 }
             }
         }
+        self.show_hint(ui, r, hovered, prior);
         if let Some(id) = self.drag.clone() {
             let release = ui.input(|i| i.pointer.any_released());
             if let Some(p) = pointer {
@@ -1549,7 +1640,7 @@ impl Dock {
                 );
                 let rect = Rect::from_center_size(
                     center,
-                    vec2(self.tile_width(&id).min(area.width()), h - 8.),
+                    vec2(self.tile_width(&id).min(area.width()), self.tile_height()),
                 );
                 let mut ghost = ui.new_child(
                     UiBuilder::new()
@@ -2111,7 +2202,7 @@ impl Dock {
                 }
                 for (i, (name, v)) in levels.take(4).enumerate() {
                     let pt = pos2(
-                        r.left() + (i as f32 + 0.5) * self.height() * 1.1,
+                        r.left() + (i as f32 + 0.5) * (self.tile_height() + 8.) * 1.1,
                         c.y - 5. * s,
                     );
                     arc(ui, pt, 16. * s, 1., fg.gamma_multiply(0.16));

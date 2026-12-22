@@ -38,7 +38,7 @@ impl Dock {
             return None;
         }
         let n = self.launchers.len() + usize::from(self.cfg.style.start);
-        Some((((p.x - r.left() - 4.) / (self.height() - 9.)).round() as usize).min(n))
+        Some((((p.x - r.left() - 4.) / (self.tile_height() - 1.)).round() as usize).min(n))
     }
     pub(super) fn icon_at(&mut self, u: &Ui, target: &str, r: Rect) -> bool {
         let image = self
@@ -68,7 +68,7 @@ impl Dock {
         }
     }
     fn icon_size(&self) -> f32 {
-        [24., 31., 39.][self.cfg.apps.icon_size] * (self.height() - 8.) / 52.
+        [24., 31., 39.][self.cfg.apps.icon_size] * self.tile_height() / 52.
     }
     pub fn hold_icons(&self) -> bool {
         (self.page == "preview" || (self.page == "menu" && self.context == "Apps"))
@@ -87,7 +87,7 @@ impl Dock {
         }
         let time = ui.input(|i| i.time);
         let x = origin + self.tiles.position("Apps", time).map_or(0., |slot| slot.x);
-        let step = self.height() - 9.;
+        let step = self.tile_height() - 1.;
         let count = self.launchers.len() + usize::from(self.cfg.style.start);
         let width = self.tile_width("Apps");
         let local = shell::client_cursor(self.hwnd, ui.ctx().pixels_per_point());
@@ -170,7 +170,7 @@ impl Dock {
         let count = self.launchers.len() + usize::from(self.cfg.style.start);
         let count = if live { count } else { count.min(4) };
         let step = if live {
-            self.height() - 9.
+            self.tile_height() - 1.
         } else {
             (r.width() - 8.) / count.max(1) as f32
         };
@@ -446,11 +446,13 @@ impl Dock {
                     self.accent(),
                 );
             }
-            let badge = item
-                .windows
-                .iter()
-                .filter_map(|n| veladock::launcher::badge(&self.apps[*n].title))
-                .next();
+            let badge = if self.cfg.style.badges {
+                item.windows
+                    .iter()
+                    .find_map(|n| veladock::launcher::badge(&self.apps[*n].title))
+            } else {
+                None
+            };
             if item.ordinal > 0 || badge.is_some() {
                 let number = item.ordinal.to_string();
                 let label = badge.unwrap_or(&number);
@@ -643,7 +645,7 @@ impl Dock {
             self.launch.stop_drag();
             return;
         };
-        let step = self.height() - 9.;
+        let step = self.tile_height() - 1.;
         let p = shell::client_cursor(self.hwnd, u.ctx().pixels_per_point());
         let rel = p.x - rect.left() - 4.;
         let to = rect
@@ -913,6 +915,7 @@ impl Dock {
                 self.regroup();
             }
             u.switch(&mut self.cfg.apps.cards, "Подложка");
+            u.switch(&mut self.cfg.style.badges, "Счётчики приложений");
             if u.switch(&mut self.cfg.apps.windows_pins, "Закреплённые в Windows")
                 .changed()
             {

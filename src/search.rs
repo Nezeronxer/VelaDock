@@ -71,6 +71,9 @@ pub enum Switch {
     Cards,
     Alerts,
     Clock24,
+    Names,
+    Badges,
+    ProfileSwitcher,
     Recordings,
     Startup,
     Awake,
@@ -87,6 +90,13 @@ pub enum Switch {
 }
 
 const SWITCHES: &[(&str, &str, Switch)] = &[
+    ("names on hover", "названия при наведении", Switch::Names),
+    ("app badges", "счётчики приложений", Switch::Badges),
+    (
+        "profile switcher",
+        "кнопку профилей",
+        Switch::ProfileSwitcher,
+    ),
     ("magnification", "увеличение значков", Switch::Zoom),
     ("auto hide", "автоскрытие", Switch::AutoHide),
     (
@@ -121,6 +131,7 @@ pub enum Level {
     Height,
     Zoom,
     Spacing,
+    Padding,
     Radius,
     Lift,
     Opacity,
@@ -129,6 +140,7 @@ const LEVELS: &[(&str, &str, Level, u16, u16)] = &[
     ("dock size", "размер панели", Level::Height, 40, 112),
     ("magnification", "увеличение", Level::Zoom, 0, 200),
     ("spacing", "интервал", Level::Spacing, 0, 24),
+    ("padding", "внутренний отступ", Level::Padding, 0, 100),
     ("corner radius", "скругление", Level::Radius, 0, 50),
     ("edge distance", "отступ от края", Level::Lift, 0, 100),
     ("opacity", "непрозрачность", Level::Opacity, 35, 100),

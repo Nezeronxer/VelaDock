@@ -9,6 +9,7 @@ pub struct Style {
     pub keep_taskbar: bool,
     pub align: i8,
     pub spacing: u8,
+    pub padding: u8,
     pub radius: u8,
     pub height: u16,
     pub width: u16,
@@ -21,6 +22,9 @@ pub struct Style {
     pub recordings: bool,
     pub accent: [u8; 3],
     pub previews: bool,
+    pub names: bool,
+    pub badges: bool,
+    pub switcher: bool,
     pub start: bool,
 }
 
@@ -31,6 +35,7 @@ impl Default for Style {
             keep_taskbar: true,
             align: 0,
             spacing: 4,
+            padding: 25,
             radius: 16,
             height: 0,
             width: 0,
@@ -43,12 +48,20 @@ impl Default for Style {
             recordings: false,
             accent: [10, 132, 255],
             previews: true,
+            names: true,
+            badges: true,
+            switcher: true,
             start: true,
         }
     }
 }
 
 impl Style {
+    pub fn inset(&self, height: f32) -> f32 {
+        (f32::from(self.padding) * 0.16)
+            .round()
+            .min(((height - 32.) * 0.5).floor().max(0.))
+    }
     pub fn offset(&self, extra: f32) -> f32 {
         extra.max(0.) * (1. + f32::from(self.align)) / 2.
     }
@@ -115,6 +128,7 @@ impl Settings {
         self.style.clear = self.style.clear.min(3);
         self.style.align = self.style.align.clamp(-1, 1);
         self.style.spacing = self.style.spacing.min(24);
+        self.style.padding = self.style.padding.min(100);
         self.style.radius = self.style.radius.min(50);
         if self.style.width > 0 {
             self.style.width = self.style.width.max(130);
@@ -180,6 +194,19 @@ mod tests {
             shot_slots("Screenshot Capture", false, 2),
             [0, 1, 2, 3, 4, 5]
         );
+    }
+    #[test]
+    fn old_style_keeps_shortcuts_labels_and_badges() {
+        let s: Style = serde_json::from_str(r#"{"radius":22}"#).unwrap();
+        assert!(s.names && s.switcher && s.badges);
+        assert_eq!(s.radius, 22);
+        assert_eq!(s.inset(60.), 4.);
+        let large = Style {
+            padding: 100,
+            ..Style::default()
+        };
+        assert_eq!(large.inset(40.), 4.);
+        assert_eq!(large.inset(70.), 16.);
     }
     #[test]
     fn profiles_preserve_widgets_order_and_shared_data() {

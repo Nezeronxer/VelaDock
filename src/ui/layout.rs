@@ -47,6 +47,8 @@ impl Dock {
                 self.cfg.style.height = height;
             }
             u.switch(&mut self.cfg.style.clean, "Без фона виджетов");
+            u.switch(&mut self.cfg.style.names, "Названия при наведении");
+            u.switch(&mut self.cfg.style.switcher, "Кнопка профилей");
         });
         ui.horizontal_wrapped(|u| {
             u.label("Позиция");
@@ -75,6 +77,9 @@ impl Dock {
                 u.add(
                     Slider::new(&mut self.cfg.style.spacing, 0..=24)
                         .text("Расстояние между виджетами"),
+                );
+                u.add(
+                    Slider::new(&mut self.cfg.style.padding, 0..=100).text("Внутренний отступ, %"),
                 );
                 u.add(Slider::new(&mut self.cfg.style.radius, 0..=50).text("Скругление углов"));
                 u.add(Slider::new(&mut self.cfg.lift, 0..=100).text("Отступ от края"));
@@ -171,11 +176,15 @@ impl Dock {
         });
     }
     pub(super) fn profile_width(&self) -> f32 {
-        if self.cfg.profiles.len() > 1 { 32. } else { 0. }
+        if self.cfg.style.switcher && self.cfg.profiles.len() > 1 {
+            32.
+        } else {
+            0.
+        }
     }
     pub(super) fn profile_button(&mut self, u: &mut Ui, more: Rect) -> f32 {
         let left = more.left() - self.profile_width();
-        if self.cfg.profiles.len() > 1 {
+        if self.profile_width() > 0. {
             let rect = more.translate(vec2(-self.profile_width(), 0.));
             let active = self.cfg.active;
             let response = u

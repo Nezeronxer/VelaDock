@@ -375,7 +375,7 @@ impl View {
                 && !picking
                 && self.last[6] != 0
                 && (self.deferred
-                    || resize && (panel != self.last[5] || (raised[2] > 0) != (self.last[14] > 0)));
+                    || resize && (panel != self.last[5] || raised[2] != self.last[14]));
             self.last = key;
             if self.deferred {
                 self.window.request_redraw();
