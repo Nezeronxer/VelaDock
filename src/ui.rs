@@ -566,7 +566,8 @@ impl Dock {
     }
     fn alert(&mut self, label: &str) {
         self.alarm = label.into();
-        self.alarm_until = self.now + 4;
+        // A native dialog may have paused tick while the user was deciding.
+        self.alarm_until = self.since.elapsed().as_secs() + 4;
     }
     pub fn height(&self) -> f32 {
         self.height.round()

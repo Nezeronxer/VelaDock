@@ -902,6 +902,14 @@ pub fn session(action: veladock::search::SessionCommand) -> Result<()> {
         Lock => return unsafe { windows::Win32::System::Shutdown::LockWorkStation() },
         Sleep => {
             return unsafe {
+                let mut states = SYSTEM_POWER_CAPABILITIES::default();
+                if !GetPwrCapabilities(&mut states) {
+                    return Err(Error::from_thread());
+                }
+                // Only request standby. On a hibernate-only PC Windows can fall back to S4.
+                if !(states.SystemS1 || states.SystemS2 || states.SystemS3 || states.AoAc) {
+                    return Err(Error::new(E_FAIL, "Сон недоступен. Проверьте powercfg /a"));
+                }
                 if SetSuspendState(false, false, false) {
                     Ok(())
                 } else {

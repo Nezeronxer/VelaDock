@@ -147,7 +147,7 @@ impl Dock {
                 }
                 match shell::session(cmd) {
                     Ok(()) => self.quit = exit,
-                    Err(e) => self.alert(&e.to_string()),
+                    Err(e) => shell::show_error(&e.to_string()),
                 }
             }
             Action::Theme(theme) => {
