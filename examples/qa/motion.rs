@@ -37,7 +37,7 @@ fn flash(
     use windows::Win32::Graphics::Gdi::*;
     let other = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             w!("EDIT"),
             w!("Foreground test"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -60,7 +60,7 @@ fn flash(
     } else {
         unsafe { GetSystemMetrics(SM_CYSCREEN) - 1 }
     };
-    click(other, 80, 60)?;
+    click(other, 80, 60).map_err(|e| format!("Foreground fixture: {e}"))?;
     wait("focus separate window", || unsafe {
         GetForegroundWindow() == other
     })?;
@@ -91,7 +91,7 @@ fn flash(
     unsafe {
         DestroyWindow(other)?;
     }
-    click(sample, 70, 60)?;
+    click(sample, 70, 60).map_err(|e| format!("Preview fixture: {e}"))?;
     wait("focus clicked source", || unsafe {
         GetForegroundWindow() == sample
     })?;
@@ -198,7 +198,8 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     });
     let sample = unsafe {
         CreateWindowExW(
-            WS_EX_APPWINDOW,
+            // Keep both click targets above Windows Terminal in the combined test.
+            WS_EX_APPWINDOW | WS_EX_TOPMOST,
             w!("EDIT"),
             w!("VelaDock preview test"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
