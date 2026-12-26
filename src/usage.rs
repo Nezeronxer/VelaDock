@@ -310,6 +310,8 @@ pub fn codex_folder(dir: &std::path::Path) -> Result<Card> {
                 && let Ok(stamp) = e.metadata().and_then(|m| m.modified())
             {
                 candidates.push((stamp, e.path()));
+                candidates.sort_unstable_by(|a, b| b.cmp(a));
+                candidates.truncate(5);
             }
         }
     }
@@ -319,8 +321,7 @@ pub fn codex_folder(dir: &std::path::Path) -> Result<Card> {
     if budget == 0 {
         return Err(tr("Слишком много сессий. Укажите папку за месяц.").into());
     }
-    candidates.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, file) in candidates.into_iter().take(5) {
+    for (_, file) in candidates {
         if let Ok(f) = fs::File::open(file)
             && let Ok(card) = codex(f)
         {
@@ -331,25 +332,57 @@ pub fn codex_folder(dir: &std::path::Path) -> Result<Card> {
 }
 
 pub fn codex(mut file: impl Read + Seek) -> Result<Card> {
-    // Bound reads even for long sessions. Only token_count events are deserialized.
+    const SCAN_CAP: u64 = 4 << 20;
+    const CHUNK: usize = 32 << 10;
+    const MAX_LINE: usize = 65536;
+
+    fn parse_line(reversed: &mut [u8]) -> Option<Card> {
+        reversed.reverse();
+        if reversed.windows(13).any(|w| w == b"\"token_count\"") {
+            serde_json::from_slice::<Value>(reversed)
+                .ok()
+                .filter(|v| v["type"] == "event_msg" && v["payload"]["type"] == "token_count")
+                .and_then(|v| parse("ChatGPT Usage", &v).ok())
+        } else {
+            None
+        }
+    }
+
     let end = file.seek(SeekFrom::End(0)).map_err(|_| tr(EMPTY))?;
-    file.seek(SeekFrom::Start(end.saturating_sub(4 << 20)))
-        .map_err(|_| tr(EMPTY))?;
-    let mut bytes = Vec::new();
-    file.take(4 << 20)
-        .read_to_end(&mut bytes)
-        .map_err(|_| tr(EMPTY))?;
-    for b in bytes.rsplit(|b| *b == b'\n') {
-        if b.len() > 65536 || !b.windows(13).any(|w| w == b"\"token_count\"") {
-            continue;
+    let start = end.saturating_sub(SCAN_CAP);
+    let mut position = end;
+    let mut chunk = [0u8; CHUNK];
+    let mut line = Vec::with_capacity(MAX_LINE);
+    let mut oversized = false;
+    while position > start {
+        let count = ((position - start) as usize).min(CHUNK);
+        position -= count as u64;
+        file.seek(SeekFrom::Start(position))
+            .map_err(|_| tr(EMPTY))?;
+        file.read_exact(&mut chunk[..count])
+            .map_err(|_| tr(EMPTY))?;
+        for &byte in chunk[..count].iter().rev() {
+            if byte == b'\n' {
+                if !oversized && let Some(card) = parse_line(&mut line) {
+                    return Ok(card);
+                }
+                line.clear();
+                oversized = false;
+            } else if !oversized {
+                if line.len() == MAX_LINE {
+                    line.clear();
+                    oversized = true;
+                } else {
+                    line.push(byte);
+                }
+            }
         }
-        if let Ok(v) = serde_json::from_slice::<Value>(b)
-            && v["type"] == "event_msg"
-            && v["payload"]["type"] == "token_count"
-            && let Ok(card) = parse("ChatGPT Usage", &v)
-        {
-            return Ok(card);
-        }
+    }
+    if start == 0
+        && !oversized
+        && let Some(card) = parse_line(&mut line)
+    {
+        return Ok(card);
     }
     Err(tr(EMPTY).into())
 }
@@ -419,6 +452,23 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]
+    fn newest_five_only_and_no_unrelated_json() {
+        let folder = std::env::temp_dir().join(format!("vela-codex-recent-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let event = br#"{"type":"event_msg","payload":{"type":"token_count","primary":{"used_percent":15}}}"#;
+        for i in 0..6 {
+            let f = std::fs::File::create(folder.join(format!("rollout-{i}.jsonl"))).unwrap();
+            use std::io::Write;
+            (&f).write_all(if i == 0 { event } else { b"{}" }).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1700000000 + i))
+                .unwrap();
+        }
+        assert!(codex_folder(&folder).is_err());
+        std::fs::write(folder.join("rollout-6.jsonl"), event).unwrap();
+        assert_eq!(codex_folder(&folder).unwrap().value, "15%");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
     fn combined_meter_resets() {
         let t = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         let codex = parse(
@@ -436,6 +486,39 @@ mod tests {
         );
         assert_eq!(card.meters[1].percent, None);
     }
+    #[test]
+    fn codex_scans_backwards_in_bounded_chunks() {
+        struct Tracked(std::io::Cursor<Vec<u8>>, usize);
+        impl Read for Tracked {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = self.1.max(buf.len());
+                self.0.read(buf)
+            }
+        }
+        impl Seek for Tracked {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+
+        // This valid event is longer than a read chunk, so its line crosses a chunk boundary.
+        let split = format!(
+            "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"primary\":{{\"used_percent\":11}},\"padding\":\"{}\"}}}}\n",
+            "x".repeat(40000)
+        );
+        let older =
+            r#"{"type":"event_msg","payload":{"type":"token_count","primary":{"used_percent":4}}}"#;
+        let latest = r#"{"type":"event_msg","payload":{"type":"token_count","primary":{"used_percent":27}}}"#;
+        let input = format!("{split}{older}\n{latest}\n{}", "z".repeat(70000));
+        let mut reader = Tracked(std::io::Cursor::new(input.into_bytes()), 0);
+        assert_eq!(codex(&mut reader).unwrap().value, "27%");
+        assert!(reader.1 <= 32768, "read request was {} bytes", reader.1);
+
+        assert_eq!(codex(std::io::Cursor::new(split)).unwrap().value, "11%");
+        let outside = format!("{older}\n{}", "x".repeat(4 << 20));
+        assert!(codex(std::io::Cursor::new(outside)).is_err());
+    }
+
     #[test]
     fn codex_reads_only_usage() {
         let data = concat!(

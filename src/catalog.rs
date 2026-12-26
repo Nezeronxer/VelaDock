@@ -86,6 +86,7 @@ pub fn title(id: &str) -> &str {
         "GitHub Overview" => "Обзор GitHub",
         "LeetCode Stats" => "Статистика LeetCode",
         "AI Limits" => "Лимиты ИИ",
+        "ChatGPT Usage" => "Лимиты ChatGPT",
         "Claude Plan Usage" => "План Claude",
         "DeepSeek Balance" => "Баланс DeepSeek",
         "OpenCode Plan Usage" => "План OpenCode",

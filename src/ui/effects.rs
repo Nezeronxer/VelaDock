@@ -47,14 +47,7 @@ pub(super) fn switch_at(
         p.rect_filled(
             r,
             13,
-            track.lerp_to_gamma(
-                if u.visuals().dark_mode {
-                    rgb(47, 207, 92)
-                } else {
-                    rgb(32, 145, 69)
-                },
-                k,
-            ),
+            track.lerp_to_gamma(u.visuals().selection.stroke.color, k),
         );
         if response.has_focus() && u.input(|i| !i.pointer.any_down()) {
             p.rect_stroke(

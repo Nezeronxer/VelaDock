@@ -6,6 +6,8 @@ mod audio;
 #[cfg(windows)]
 mod controls;
 #[cfg(windows)]
+mod cpu;
+#[cfg(windows)]
 mod display;
 #[cfg(windows)]
 mod graphics;
@@ -38,10 +40,18 @@ fn main() {
     use windows::{
         Win32::{
             Foundation::*,
-            System::{Com::*, Threading::*},
+            System::{Com::*, LibraryLoader::*, Threading::*},
         },
         core::w,
     };
+    // Delayed system imports must not resolve relative to a shortcut's working directory.
+    if unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS)
+    }
+    .is_err()
+    {
+        std::process::exit(1);
+    }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().map(String::as_str) == Some("--claude-status") {
         use std::io::{self, Write};

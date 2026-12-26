@@ -384,7 +384,7 @@ impl Glass {
             self.last = None;
             self.image = None;
             self.mesh = None;
-            self.previous.clear();
+            self.previous = Vec::new();
             self.stable = 0;
             if active {
                 let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };

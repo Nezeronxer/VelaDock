@@ -22,7 +22,10 @@ pub(super) fn sample(id: &str) -> veladock::feeds::Card {
             "Resend" => "287 / 291",
             "Linear" => "4 / 12",
             "Supabase" => "OK",
-            "X Profile" | "TikTok" | "Instagram" | "YouTube" => "12 348",
+            "X Profile" => "3 208",
+            "TikTok" => "28 510",
+            "YouTube" => "12 348",
+            "Instagram" => "6 415",
             "DataFast" | "DataFast Chart" | "Plausible" => "3 107",
             "Search Console" | "Dub" => tr("457 кликов"),
             _ => "$ 1 249",
@@ -264,16 +267,16 @@ impl Dock {
                 resp.widget_info(|| {
                     WidgetInfo::selected(WidgetType::SelectableLabel, true, on, name)
                 });
-                let fg = if on {
-                    Color32::WHITE
-                } else {
-                    u.visuals().text_color()
-                };
+                let fg = u.visuals().text_color();
                 if on || resp.hovered() || resp.has_focus() {
                     u.painter().rect_filled(
                         r,
                         9,
-                        if on { accent } else { fg.gamma_multiply(0.065) },
+                        if on {
+                            accent.gamma_multiply(0.28)
+                        } else {
+                            fg.gamma_multiply(0.065)
+                        },
                     );
                 }
                 tiles::glyph(

@@ -266,6 +266,8 @@ impl Dock {
     pub fn taskbar_mode(&self) -> usize {
         if matches!(self.system_action, Some((Control::Tray, _))) {
             0
+        } else if self.cfg.mode == 1 && self.taskbar.conflict {
+            2
         } else {
             self.cfg.mode
         }
@@ -348,6 +350,9 @@ impl Dock {
             .attention
             .retain(|h, _| self.apps.iter().any(|a| a.handle.0.addr() == *h));
         self.regroup();
+        if self.cfg.mode == 1 && self.now.is_multiple_of(3) {
+            self.taskbar.detect_conflict();
+        }
         self.taskbar.refresh();
         if self.layout_has("Storage") || self.page == "widgets" {
             self.storage = shell::storage(&self.cfg.drive);
@@ -717,18 +722,21 @@ impl Dock {
             + self.gutters()
     }
     pub fn fit_initial_layout(&mut self, screen: f32) {
+        if shell::codex_sessions().is_some() || shell::chatgpt_installed() {
+            self.cfg.insert("ChatGPT Usage", 1);
+        }
         if self.m.power.is_none() {
             self.cfg.layout.retain(|id| id != "Battery");
         }
-        // Leave space for another app when the shell is still restoring its windows.
-        if self.content_width() + self.tile_height() - 1. > screen {
-            self.cfg.size = 0;
-            self.height = self.cfg.height().into();
-            self.height_motion = veladock::motion::Tween::new(self.height);
+        // Keep launchers in view while Explorer is still restoring its windows.
+        let margin = self.tile_height() - 1.;
+        for optional in ["Year Progress", "Screen Time", "CPU", "RAM", "Audio Output"] {
+            if self.content_width() + margin <= screen {
+                break;
+            }
+            self.cfg.layout.retain(|id| id != optional);
         }
-        if self.content_width() > screen {
-            self.cfg.layout.retain(|id| id != "Apps");
-            self.cfg.layout.push("Apps".into());
+        if self.content_width() >= screen {
             self.cfg.insert("Clock", 0);
         }
     }
@@ -979,6 +987,26 @@ impl Dock {
         let radius = self.cfg.style.radius;
         if !glass.render(ui, hwnd, r, self.live_glass(), radius, self.saver) {
             ui.painter().rect_filled(r, radius, self.background());
+            if self.composed && self.cfg.style.clear != 0 {
+                let menu = if self.collapsed && self.alarm.is_empty() {
+                    r.shrink(self.inset())
+                } else {
+                    let center = r.right_center() - vec2(17.5 + self.inset(), 0.);
+                    Rect::from_center_size(center, vec2(31., self.tile_height()))
+                };
+                let fill = if self.light_tile() {
+                    rgb(248, 248, 250)
+                } else {
+                    Color32::from_rgba_unmultiplied(23, 22, 36, 224)
+                };
+                ui.painter().rect_filled(menu, radius, fill);
+                ui.painter().rect_stroke(
+                    menu,
+                    radius,
+                    Stroke::new(1., Color32::from_white_alpha(34)),
+                    StrokeKind::Inside,
+                );
+            }
             return;
         }
         let tint = self.cfg.opacity.saturating_mul(2);
@@ -1096,7 +1124,24 @@ impl Dock {
             } else {
                 rgb(245, 246, 250)
             });
+            visuals.window_corner_radius = CornerRadius::same(16);
+            for state in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+                &mut visuals.widgets.open,
+            ] {
+                state.corner_radius = CornerRadius::same(8);
+                state.bg_stroke = Stroke::NONE;
+            }
+            if !light {
+                visuals.extreme_bg_color = rgb(19, 19, 29);
+                visuals.widgets.inactive.bg_fill = rgb(50, 49, 66);
+                visuals.widgets.inactive.weak_bg_fill = rgb(50, 49, 66);
+                visuals.widgets.hovered.weak_bg_fill = rgb(68, 66, 89);
+            }
             ctx.set_visuals(visuals);
+            ctx.style_mut(|s| s.spacing.button_padding = vec2(9., 5.));
         }
         let accent = self.accent();
         let selection = accent.gamma_multiply(if light { 0.22 } else { 0.44 });
@@ -1104,6 +1149,7 @@ impl Dock {
             ctx.style_mut(|s| {
                 s.visuals.selection.bg_fill = selection;
                 s.visuals.hyperlink_color = accent;
+                s.visuals.selection.stroke = Stroke::new(1., accent);
             });
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -1166,8 +1212,26 @@ impl Dock {
                         if light {
                             rgb(249, 248, 251)
                         } else {
-                            rgb(26, 26, 29)
+                            Color32::from_rgba_unmultiplied(
+                                24,
+                                23,
+                                36,
+                                if self.composed { 243 } else { 255 },
+                            )
                         },
+                    );
+                    ui.painter().rect_stroke(
+                        panel,
+                        self.cfg.style.radius,
+                        Stroke::new(
+                            1.,
+                            if light {
+                                Color32::from_black_alpha(30)
+                            } else {
+                                Color32::from_white_alpha(38)
+                            },
+                        ),
+                        StrokeKind::Inside,
                     );
                     let mut u = ui.new_child(
                         UiBuilder::new()
@@ -2099,11 +2163,16 @@ impl Dock {
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
-        ui.horizontal(|u| {
+        ui.horizontal_wrapped(|u| {
             u.label(tr("Язык интерфейса"));
             let old = self.cfg.english;
             u.selectable_value(&mut self.cfg.english, false, "Русский");
             u.selectable_value(&mut self.cfg.english, true, "English");
+            u.separator();
+            if u.button(tr("Компактные островки")).clicked() {
+                self.cfg.compact_islands();
+                self.save();
+            }
             if old != self.cfg.english {
                 veladock::i18n::set_english(self.cfg.english);
                 self.save();
@@ -2142,6 +2211,9 @@ impl Dock {
             }
             if ui.button(tr("Вернуть начальный набор")).clicked() {
                 self.cfg.layout = Settings::default().layout;
+                self.fit_initial_layout(self.screen_width);
+                self.offset = 0.;
+                self.save();
             }
             if ui.button(tr("Папка данных")).clicked() {
                 shell::open(&shell::home().to_string_lossy());
@@ -2257,7 +2329,15 @@ impl Dock {
         let tint = match self.cfg.style.clear {
             1 => rgb(20, 21, 24),
             2 => rgb(248, 248, 250),
-            3 => rgb(45, 54, 74).gamma_multiply(f32::from(self.cfg.opacity) / 100.),
+            3 => {
+                let base = if id.starts_with("Now Playing") {
+                    rgb(50, 39, 61)
+                } else {
+                    rgb(22, 21, 35)
+                };
+                let tone = base.lerp_to_gamma(self.accent(), if hover { 0.21 } else { 0.035 });
+                tone.gamma_multiply(f32::from(self.cfg.opacity) / 100.)
+            }
             _ if self.light_tile() && !focus => Color32::from_black_alpha(14),
             _ => Color32::from_white_alpha(18),
         };
@@ -2275,6 +2355,14 @@ impl Dock {
             || (hover && id != "Apps")
         {
             p.rect_filled(r, radius, tint);
+            if self.cfg.style.clear == 3 && !hover {
+                p.rect_stroke(
+                    r,
+                    radius,
+                    Stroke::new(1., Color32::from_white_alpha(38)),
+                    StrokeKind::Inside,
+                );
+            }
         }
         if hover && id != "Apps" || matches!(id, "Pomodoro" | "Timer") {
             p.rect_stroke(
@@ -2290,21 +2378,16 @@ impl Dock {
         let s = h / 52.;
         let label = |title: &str, value: &str| {
             let x = r.left() + 10. * s;
-            let n = (r.width() / (8. * s)).max(2.) as usize;
-            p.text(
+            let width = r.width() - 20. * s;
+            tiles::line(
+                p,
                 pos2(x, c.y - 10. * s),
-                Align2::LEFT_CENTER,
-                short(title, n),
+                width,
+                title,
                 FontId::proportional(11. * s),
                 sub,
             );
-            p.text(
-                pos2(x, c.y + 8. * s),
-                Align2::LEFT_CENTER,
-                short(value, n),
-                strong(17. * s),
-                fg,
-            );
+            tiles::line(p, pos2(x, c.y + 8. * s), width, value, strong(17. * s), fg);
         };
         let symbol = |a: &str| text(ui, c, a, 19. * s, fg);
 

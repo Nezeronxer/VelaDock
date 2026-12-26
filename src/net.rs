@@ -457,6 +457,17 @@ fn get(id: &str, cfg: &Settings) -> Result<Card> {
     }
     let invalid = tr("Нет данных");
     let opt = source(cfg, id);
+    if id == "ChatGPT Usage" && opt.is_empty() {
+        if let Some(dir) = crate::shell::codex_sessions() {
+            return veladock::usage::codex_folder(&dir);
+        }
+        return Err(if crate::shell::chatgpt_installed() {
+            tr("Нет счётчиков ChatGPT")
+        } else {
+            tr("Нет данных Codex")
+        }
+        .into());
+    }
     let report;
     let opt = if opt.is_empty() && matches!(id, "Claude Usage" | "Claude Plan Usage") {
         report = crate::shell::home().join(veladock::usage::CLAUDE_REPORT);

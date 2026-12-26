@@ -70,7 +70,7 @@ pub fn recycle(owner: HWND, paths: &[String]) -> Result<bool> {
     }
 }
 
-fn app_id(store: IPropertyStore) -> Option<HSTRING> {
+pub(super) fn app_id(store: IPropertyStore) -> Option<HSTRING> {
     string_property(store, &PKEY_AppUserModel_ID)
 }
 pub fn string_property(store: IPropertyStore, key: &PROPERTYKEY) -> Option<HSTRING> {

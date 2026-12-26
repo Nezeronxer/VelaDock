@@ -197,6 +197,13 @@ impl Graphics {
                 visual.SetContent(&surface.swap)?;
                 let _ = windows::Win32::Graphics::Dwm::DwmFlush();
                 dc.Commit()?;
+                // Do not retain a popup-sized pair of buffers after returning to the strip.
+                if surface.spare.as_ref().is_some_and(|swap| {
+                    swap.GetDesc1()
+                        .is_ok_and(|d| d.Height > size.height.saturating_mul(2))
+                }) {
+                    surface.spare = None;
+                }
             }
             Ok(())
         }

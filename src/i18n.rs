@@ -594,6 +594,9 @@ fn in_english(text: &str) -> &str {
         "Нет такой подборки" => "Collection not found",
         "Нет трека" => "Nothing playing",
         "Нет файла" => "File not found",
+        "Авто · сеансы Codex" => "Auto · Codex sessions",
+        "Нет счётчиков ChatGPT" => "No ChatGPT counters",
+        "Нет данных Codex" => "No Codex data",
         "Нет файла Codex" => "Codex file not found",
         "Нет файлов" => "No files",
         "Новая задача" => "New task",
@@ -710,6 +713,10 @@ fn in_english(text: &str) -> &str {
         "Ошибка локального ответа" => "Local response failed",
         "ПК" => "PC",
         "Панель" => "Dock",
+        "Обнаружена другая панель или мод. Панель скрыта до выхода из VelaDock." => {
+            "Another bar or taskbar mod detected. Hidden until VelaDock exits."
+        }
+        "Компактные островки" => "Compact islands",
         "Панель Windows" => "Windows taskbar",
         "Панель закреплена" => "Dock locked",
         "Папка" => "Folder",
@@ -1074,8 +1081,8 @@ fn in_english(text: &str) -> &str {
             "Track time by website?\n\nVelaDock reads the address of the open page in the active Edge or Firefox window. Only domains and time are saved locally for up to 365 active days. Some browser versions may not identify private windows."
         }
         "Уют" => "Cozy",
-        "Файл Codex .jsonl, папка sessions или JSON с лимитами. В папке проверяются пять последних сессий. Содержимое чатов не передаётся." => {
-            "Codex .jsonl file, sessions folder or limits JSON. For a folder, the five most recent sessions are checked. Chat content stays on this PC."
+        "Оставьте поле пустым для автоматического поиска лимитов Codex. Для ручной настройки выберите папку sessions, .jsonl или JSON с лимитами. Данные остаются на компьютере." => {
+            "Leave blank to detect Codex limits automatically. To override, select a sessions folder, .jsonl or limits JSON. Data stays on this PC."
         }
         "Файл недоступен" => "File unavailable",
         "Файл слишком большой" => "File too large",

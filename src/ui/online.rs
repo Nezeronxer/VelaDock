@@ -150,21 +150,32 @@ pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::
         let left = r.left() + 8. * s;
         let right = r.right() - 8. * s;
         let title = if combined { m.label.as_str() } else { name };
-        let label = if combined || !two {
+        let label = if id == "ChatGPT Usage" && two {
+            if i == 0 {
+                "ChatGPT".to_owned()
+            } else {
+                m.label.clone()
+            }
+        } else if combined || !two {
             title.to_string()
         } else if i == 0 {
             format!("{}  {}", short(title, 7), short(&m.label, 8))
         } else {
             short(&m.label, 14)
         };
-        let size = if combined || !two { 11. } else { 9. } * s;
-        p.text(pos2(left, y), Align2::LEFT_CENTER, label, strong(size), fg);
+        let size = (11. * s).max(10.);
+        let bar_start = r.left() + r.width() * if combined || !two { 0.35 } else { 0.458 };
+        tiles::line(
+            p,
+            pos2(left, y),
+            bar_start - left - 3.,
+            &label,
+            strong(size),
+            fg,
+        );
         if let Some(percent) = m.percent {
             let line = Rect::from_min_size(
-                pos2(
-                    r.left() + r.width() * if combined || !two { 0.35 } else { 0.458 },
-                    y - s * 2.,
-                ),
+                pos2(bar_start, y - s * 2.),
                 vec2(
                     r.width() * if combined || !two { 0.22 } else { 0.13 },
                     4. * s,
@@ -188,19 +199,31 @@ pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::
                     },
                 );
             }
-            p.text(
-                pos2(right - 32. * s, y),
-                Align2::RIGHT_CENTER,
-                m.remaining(Utc::now()),
+            let start = line.right() + 3.;
+            tiles::line(
+                p,
+                pos2(start, y),
+                right - start - 33. * s,
+                &m.remaining(Utc::now()),
                 FontId::proportional(9. * s),
                 sub,
             );
+        } else {
+            tiles::line(
+                p,
+                pos2(bar_start, y),
+                right - bar_start,
+                &m.value,
+                strong(size),
+                sub,
+            );
+            continue;
         }
         p.text(
             pos2(right, y),
             Align2::RIGHT_CENTER,
             short(&m.value, 16),
-            strong(11. * s),
+            strong(size),
             fg,
         );
     }
@@ -687,13 +710,51 @@ impl Dock {
     }
     pub(super) fn online(&mut self, u: &mut Ui, id: &str) {
         if let Some(c) = self.feeds.values.get(id) {
-            u.strong(format!("{}    {}", c.title, c.value));
-            if !c.points.is_empty() && !matches!(id, "Stock" | "Metric") {
-                let (r, _) = u.allocate_exact_size(vec2(u.available_width(), 62.), Sense::hover());
-                chart(u, r, &c.points, GREEN);
-            }
-            for row in &c.rows {
-                u.label(row);
+            if id == "ChatGPT Usage" && !c.meters.is_empty() {
+                let accent = self.accent();
+                u.columns(c.meters.len(), |columns| {
+                    for (col, m) in columns.iter_mut().zip(&c.meters) {
+                        Frame::new()
+                            .inner_margin(12)
+                            .corner_radius(13)
+                            .fill(col.visuals().text_color().gamma_multiply(0.07))
+                            .show(col, |u| {
+                                u.horizontal(|u| {
+                                    u.strong(&m.label);
+                                    u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                                        u.label(RichText::new(&m.value).font(strong(20.)));
+                                    });
+                                });
+                                let used = m.percent.unwrap_or_default();
+                                u.add(ProgressBar::new(used / 100.).desired_height(6.).fill(
+                                    if used >= 90. {
+                                        RED
+                                    } else if used >= 75. {
+                                        rgb(242, 176, 77)
+                                    } else {
+                                        accent
+                                    },
+                                ));
+                                if let Some(t) = m.at {
+                                    u.weak(veladock::local_format!(
+                                        "Сброс · {}",
+                                        "Reset · {}",
+                                        t.with_timezone(&Local).format("%d.%m %H:%M")
+                                    ));
+                                }
+                            });
+                    }
+                });
+            } else {
+                u.strong(format!("{}    {}", c.title, c.value));
+                if !c.points.is_empty() && !matches!(id, "Stock" | "Metric") {
+                    let (r, _) =
+                        u.allocate_exact_size(vec2(u.available_width(), 62.), Sense::hover());
+                    chart(u, r, &c.points, GREEN);
+                }
+                for row in &c.rows {
+                    u.label(row);
+                }
             }
             u.separator();
         }
@@ -755,10 +816,13 @@ impl Dock {
                         });
                     let source = self.cfg.source.entry(service.clone()).or_default();
                     u.horizontal(|u| {
-                        u.add(
-                            TextEdit::singleline(&mut *source)
-                                .hint_text(tr("Локальный файл данных")),
-                        );
+                        u.add(TextEdit::singleline(&mut *source).hint_text(
+                            if service == "ChatGPT Usage" {
+                                tr("Авто · сеансы Codex")
+                            } else {
+                                tr("Локальный файл данных")
+                            },
+                        ));
                         files::browse(u, self.hwnd, source, &mut self.err, false);
                         if service == "ChatGPT Usage" {
                             files::browse(u, self.hwnd, source, &mut self.err, true);
@@ -770,7 +834,7 @@ impl Dock {
                 ));
             }
             "ChatGPT Usage" => {
-                u.label(tr("Файл Codex .jsonl, папка sessions или JSON с лимитами. В папке проверяются пять последних сессий. Содержимое чатов не передаётся."));
+                u.label(tr("Оставьте поле пустым для автоматического поиска лимитов Codex. Для ручной настройки выберите папку sessions, .jsonl или JSON с лимитами. Данные остаются на компьютере."));
             }
             "Claude Usage" | "Claude Plan Usage" => {
                 u.label(tr("Для Claude Code укажите VelaDock.exe --claude-status в statusLine и оставьте поле пустым. Для ручной загрузки выберите JSON с rate_limits."));
@@ -933,7 +997,13 @@ impl Dock {
             _ => tr("Источник данных"),
         });
         u.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut *input).hint_text(tr("Или путь к карточке .json")));
+            ui.add(
+                TextEdit::singleline(&mut *input).hint_text(if id == "ChatGPT Usage" {
+                    tr("Авто · сеансы Codex")
+                } else {
+                    tr("Или путь к карточке .json")
+                }),
+            );
             files::browse(ui, self.hwnd, input, &mut self.err, false);
             if id == "ChatGPT Usage" {
                 files::browse(ui, self.hwnd, input, &mut self.err, true);

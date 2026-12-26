@@ -94,7 +94,7 @@ impl Images {
         use std::sync::mpsc::*;
         use windows::Win32::System::Com::*;
         let (requests, jobs) = sync_channel::<(String, bool)>(128);
-        let (send, results) = sync_channel(16);
+        let (send, results) = sync_channel(3);
         std::thread::spawn(move || {
             let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
             for (name, image) in jobs {

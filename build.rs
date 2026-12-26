@@ -5,6 +5,55 @@ fn main() -> std::io::Result<()> {
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return Ok(());
     }
+    // The crash guard shares this EXE but never draws a surface or opens a network connection.
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let linker =
+        env::var_os("RUSTC_LINKER").unwrap_or_else(|| format!("{arch}-w64-mingw32-gcc").into());
+    if arch == "x86_64"
+        && (msvc
+            || Command::new(linker)
+                .arg("-Wl,--help")
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success() && String::from_utf8_lossy(&o.stdout).contains("--delayload")
+                }))
+    {
+        let (prefix, library) = if msvc {
+            ("/DELAYLOAD:", "delayimp.lib")
+        } else {
+            ("-Wl,--delayload=", "-ldelayimp")
+        };
+        for dll in [
+            "d3d11",
+            "dcomp",
+            "d2d1",
+            "user32",
+            "gdi32",
+            "shell32",
+            "comctl32",
+            "ole32",
+            "oleaut32",
+            "dxva2",
+            "wlanapi",
+            "magnification",
+            "pdh",
+            "propsys",
+            "winhttp",
+            "winmm",
+            "dwmapi",
+            "powrprof",
+            "iphlpapi",
+            "userenv",
+            "netapi32",
+            "secur32",
+            "uxtheme",
+            "ws2_32",
+        ] {
+            println!("cargo:rustc-link-arg-bins={prefix}{dll}.dll");
+        }
+        println!("cargo:rustc-link-arg-bins={library}");
+    }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for name in ["VelaDock.ico", "VelaDock.manifest"] {
         println!("cargo:rerun-if-changed=packaging/{name}");
@@ -50,8 +99,8 @@ END
 "#
         ),
     )?;
-    let (mut command, resource) = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        println!("cargo:rustc-link-arg-bin=veladock=/MANIFEST:NO");
+    let (mut command, resource) = if msvc {
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
         let mut command = Command::new("rc.exe");
         command.args(["/nologo", "/foapp.res", "app.rc"]);
         (command, "app.res")
@@ -70,9 +119,6 @@ END
         command.current_dir(&dir).status()?.success(),
         "Windows resource build failed"
     );
-    println!(
-        "cargo:rustc-link-arg-bin=veladock={}",
-        dir.join(resource).display()
-    );
+    println!("cargo:rustc-link-arg-bins={}", dir.join(resource).display());
     Ok(())
 }

@@ -59,47 +59,91 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 fn set_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    for (name, file) in [("ui", "segoeui.ttf"), ("symbol", "seguisym.ttf")] {
-        if let Ok(bytes) = std::fs::read(
-            std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
-                .join("Fonts")
-                .join(file),
-        ) {
-            fonts
-                .font_data
-                .insert(name.into(), egui::FontData::from_owned(bytes).into());
-            let f = fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap();
-            if name == "ui" {
-                f.insert(0, name.into());
-            } else {
-                f.push(name.into())
+    use std::{
+        fs::File,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    };
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ},
+        System::{Memory::*, SystemInformation::GetWindowsDirectoryW},
+    };
+    // These four read-only mappings live as long as egui's static font references.
+    type Font = (File, &'static [u8]);
+    static FONTS: std::sync::LazyLock<[Option<Font>; 4]> = std::sync::LazyLock::new(|| {
+        let mut path = [0; 260];
+        let n = unsafe { GetWindowsDirectoryW(Some(&mut path)) } as usize;
+        let read = |name: &str| {
+            if n == 0 || n >= path.len() {
+                return None;
             }
-        }
-    }
-    let folder =
-        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
-    for (name, choices) in [
-        ("semibold", &["seguisb.ttf"][..]),
-        ("icons", &["SegoeIcons.ttf", "segmdl2.ttf"][..]),
-    ] {
-        let mut chain = fonts.families[&egui::FontFamily::Proportional].clone();
-        if let Some(bytes) = choices
-            .iter()
-            .find_map(|s| std::fs::read(folder.join(s)).ok())
-        {
+            let folder =
+                std::path::PathBuf::from(String::from_utf16(&path[..n]).ok()?).join("Fonts");
+            let file = File::options()
+                .read(true)
+                .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+                .open(folder.join(name))
+                .ok()?;
+            let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+            if len == 0 || len > isize::MAX as usize {
+                return None;
+            }
+            // The retained file denies writes. Closing the mapping handle leaves its view valid.
+            unsafe {
+                let map = CreateFileMappingW(
+                    HANDLE(file.as_raw_handle()),
+                    None,
+                    PAGE_READONLY,
+                    0,
+                    0,
+                    None,
+                )
+                .ok()?;
+                let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, len);
+                let _ = CloseHandle(map);
+                if view.Value.is_null() {
+                    return None;
+                }
+                Some((
+                    file,
+                    std::slice::from_raw_parts(view.Value.cast::<u8>(), len),
+                ))
+            }
+        };
+        [
+            read("segoeui.ttf"),
+            read("seguisym.ttf"),
+            read("seguisb.ttf"),
+            read("SegoeIcons.ttf").or_else(|| read("segmdl2.ttf")),
+        ]
+    });
+    let mut fonts = egui::FontDefinitions::default();
+    let mut chain = fonts.families[&egui::FontFamily::Proportional].clone();
+    for (name, data) in ["ui", "symbol", "semibold", "icons"]
+        .into_iter()
+        .zip(FONTS.iter())
+    {
+        if let Some((_, bytes)) = data {
             fonts
                 .font_data
-                .insert(name.into(), egui::FontData::from_owned(bytes).into());
-            chain.insert(0, name.into());
+                .insert(name.into(), egui::FontData::from_static(bytes).into());
         }
-        fonts
-            .families
-            .insert(egui::FontFamily::Name(name.into()), chain);
+        match name {
+            "ui" if data.is_some() => chain.insert(0, name.into()),
+            "symbol" if data.is_some() => chain.push(name.into()),
+            "semibold" | "icons" => {
+                let mut family = chain.clone();
+                if data.is_some() {
+                    family.insert(0, name.into());
+                }
+                fonts
+                    .families
+                    .insert(egui::FontFamily::Name(name.into()), family);
+            }
+            _ => {}
+        }
     }
+    fonts.families.insert(egui::FontFamily::Proportional, chain);
     ctx.set_fonts(fonts);
 }
 fn viewport_id(index: usize) -> egui::ViewportId {
@@ -461,12 +505,18 @@ impl Frame {
     fn new(el: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
         let path = shell::home().join("settings.json");
         let fresh = !path.try_exists()?;
-        let cfg = Settings::load(&path)?;
+        let mut cfg = Settings::load(&path)?;
+        if fresh {
+            cfg.compact_islands();
+        }
         veladock::i18n::set_english(cfg.english);
         let graphics = Graphics::new()?;
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.preload_font_glyphs = false;
+        });
         set_fonts(&ctx);
         let root = View::new(el, &ctx, &graphics, 0)?;
         let mut dock = Dock::new(cfg, shell::hwnd(&root.window));

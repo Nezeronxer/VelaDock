@@ -245,14 +245,20 @@ impl Dock {
             buttons -= 30. * s;
         }
         if !bar {
-            p.circle_filled(pos2(buttons, c.y), 14. * s, tint);
+            p.circle_filled(pos2(buttons, c.y), 13. * s, fg);
         }
         play(
             p,
             pos2(buttons, c.y),
             if bar { 10. } else { 12. } * s,
             song.playing,
-            fg,
+            if bar {
+                fg
+            } else if self.light_tile() {
+                Color32::WHITE
+            } else {
+                rgb(27, 24, 40)
+            },
         );
         if !bar && !compact {
             buttons -= 30. * s;

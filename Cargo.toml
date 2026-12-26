@@ -1,6 +1,7 @@
 [package]
 name = "veladock"
-version = "0.1.0"
+default-run = "veladock"
+version = "0.1.4"
 edition = "2024"
 authors = ["Nezeronxer"]
 description = "A customizable Windows dock with local and connected widgets"
@@ -41,3 +42,14 @@ windows = {version="0.62", features=[
 windows = { version="0.62",features=["Media_Playback","Media_Core","Foundation_Collections","Win32_Media_Speech"] }
 [profile.release]
 strip = true
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[[bin]]
+name = "veladock-compact"
+path = "src/compact.rs"

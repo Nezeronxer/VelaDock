@@ -1,3 +1,4 @@
+use crate::cpu::{cpu_load, cpu_times};
 use crate::shell;
 use std::{
     ptr,
@@ -171,7 +172,6 @@ pub struct Metrics {
     pub mic_muted: Option<bool>,
     pub song: Song,
     pub power: Option<shell::Battery>,
-    pub history: Vec<f32>,
     pub incoming: Vec<f32>,
     pub outgoing: Vec<f32>,
 }
@@ -180,16 +180,18 @@ const SENSORS: u8 = 2;
 const MEDIA: u8 = 4;
 const NET: u8 = 8;
 const AUDIO: u8 = 16;
+const STATS: u8 = 32;
 pub fn demand(cfg: &veladock::Settings, gallery: bool) -> u8 {
     let mut mask = if gallery {
-        TOP | SENSORS | NET | AUDIO
+        TOP | SENSORS | NET | AUDIO | STATS
     } else {
         0
     };
     for id in &cfg.layout {
         mask |= match id.as_str() {
             "Top CPU" | "Top RAM" => TOP,
-            "Temperature" => SENSORS,
+            "Temperature" => SENSORS | STATS,
+            "CPU" | "RAM" | "System Stats" => STATS,
             "Network" => NET,
             "Quick Toggles" if cfg.switches[veladock::quick::MIC] => AUDIO,
             "Audio Output" | "Microphone" | "Recorder" | "Talk" => AUDIO,
@@ -208,17 +210,46 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
         let mut net = Networks::new();
         let mut sensor_time = None::<Instant>;
         let mut sensor = None::<Receiver<crate::display::Sensors>>;
-        let mut system = System::new();
+        let mut detailed = None;
+        let multiple_groups =
+            unsafe { windows::Win32::System::Threading::GetActiveProcessorGroupCount() } > 1;
+        let mut previous = None;
         let mut media = None;
         let mut t = Instant::now();
         let mut m = Metrics::default();
         loop {
-            system.refresh_cpu_usage();
-            system.refresh_memory();
             let mask = enabled.load(Ordering::Relaxed);
-            m.cpu = system.global_cpu_usage();
-            m.ram = system.used_memory() as f32 * 100. / system.total_memory().max(1) as f32;
-            if mask & TOP != 0 {
+            if mask & STATS != 0 {
+                use windows::Win32::System::SystemInformation::{
+                    GlobalMemoryStatusEx, MEMORYSTATUSEX,
+                };
+                let mut info = MEMORYSTATUSEX {
+                    dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+                    ..Default::default()
+                };
+                if unsafe { GlobalMemoryStatusEx(&mut info) }.is_ok() {
+                    m.ram = info.dwMemoryLoad as f32;
+                }
+                if !multiple_groups
+                    && let Some(times) = cpu_times()
+                    && let Some(before) = previous.replace(times)
+                    && let Some(percent) = cpu_load(times, before)
+                {
+                    m.cpu = percent;
+                }
+            } else {
+                previous = None;
+            }
+            if mask & TOP != 0 || (multiple_groups && mask & STATS != 0) {
+                let system = detailed.get_or_insert_with(System::new);
+                system.refresh_cpu_usage();
+                if multiple_groups {
+                    m.cpu = system.global_cpu_usage();
+                }
+            } else {
+                detailed = None;
+            }
+            if let Some(system) = detailed.as_mut().filter(|_| mask & TOP != 0) {
                 system.refresh_processes_specifics(
                     ProcessesToUpdate::All,
                     true,
@@ -240,7 +271,11 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
                 for v in [&mut m.top_cpu, &mut m.top_ram] {
                     v.sort_by(|a, b| b.1.total_cmp(&a.1));
                     v.truncate(3);
+                    v.shrink_to_fit();
                 }
+            } else if !m.top_cpu.is_empty() {
+                m.top_cpu.clear();
+                m.top_ram.clear();
             }
             if let Some(rx) = &sensor
                 && let Ok(value) = rx.try_recv()
@@ -275,11 +310,7 @@ pub fn sample(enabled: Arc<AtomicU8>) -> Receiver<Metrics> {
                 m.down = net.values().map(|d| d.received()).sum::<u64>() as f32 / dt;
                 m.up = net.values().map(|d| d.transmitted()).sum::<u64>() as f32 / dt;
             }
-            for (v, n) in [
-                (&mut m.history, m.cpu),
-                (&mut m.incoming, m.down),
-                (&mut m.outgoing, m.up),
-            ] {
+            for (v, n) in [(&mut m.incoming, m.down), (&mut m.outgoing, m.up)] {
                 v.push(n);
                 if v.len() > 60 {
                     v.remove(0);

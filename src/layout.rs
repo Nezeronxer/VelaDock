@@ -3,6 +3,33 @@ use crate::{Settings, known};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub fn panel_conflict(exe: &str, class: &str, rect: [i32; 4], screen: [i32; 4]) -> bool {
+    // Smooth has separate drawing and input windows, both spanning the monitor.
+    if class == "SmoothShell" && exe.eq_ignore_ascii_case("smooth.exe") {
+        return rect == screen;
+    }
+    let [x, y, right, bottom] = rect;
+    let width = i64::from(right) - i64::from(x);
+    let height = i64::from(bottom) - i64::from(y);
+    let wide = i64::from(screen[2]) - i64::from(screen[0]);
+    let tall = i64::from(screen[3]) - i64::from(screen[1]);
+    height > 0
+        && height <= tall / 5
+        && width >= wide / 5
+        && width >= 3 * height
+        && (y.abs_diff(screen[1]) <= 64 || bottom.abs_diff(screen[3]) <= 64)
+        && [
+            "smooth.exe",
+            "rocketdock.exe",
+            "nexus.exe",
+            "nexus-ultimate.exe",
+            "lumabar.exe",
+            "mydockfinder.exe",
+        ]
+        .iter()
+        .any(|name| exe.eq_ignore_ascii_case(name))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Style {
@@ -113,6 +140,17 @@ impl Default for Profile {
 }
 
 impl Settings {
+    pub fn compact_islands(&mut self) {
+        self.theme = 4;
+        self.size = 0;
+        self.style.height = 0;
+        self.style.clear = 3;
+        self.style.radius = 20;
+        self.style.spacing = 7;
+        self.style.accent = [142, 128, 248];
+        self.lift = 8;
+    }
+
     pub fn height(&self) -> u16 {
         if self.style.height == 0 {
             [48, 60, 74][self.size]
@@ -186,6 +224,65 @@ pub fn shot_slots(id: &str, separate: bool, count: usize) -> &'static [usize] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn competing_bars_only_at_horizontal_edges() {
+        let screen = [-1920, 0, 0, 1080];
+        for y in [0, 1010] {
+            assert!(panel_conflict(
+                "Smooth.EXE",
+                "",
+                [-1650, y, -240, y + 64],
+                screen
+            ));
+        }
+        assert!(!panel_conflict(
+            "editor.exe",
+            "",
+            [-1650, 0, -240, 64],
+            screen
+        ));
+        assert!(!panel_conflict(
+            "Smooth.exe",
+            "",
+            [-1650, 0, -240, 600],
+            screen
+        ));
+        assert!(!panel_conflict(
+            "Smooth.exe",
+            "",
+            [-1650, 400, -240, 465],
+            screen
+        ));
+    }
+
+    #[test]
+    fn fullscreen_pair_requires_both_smooth_class_and_process() {
+        let bounds = [0, 0, 1920, 1080];
+        assert!(panel_conflict("smooth.exe", "SmoothShell", bounds, bounds));
+        assert!(!panel_conflict(
+            "smooth.exe",
+            "SmoothShellHost",
+            bounds,
+            bounds
+        ));
+        assert!(!panel_conflict("other.exe", "SmoothShell", bounds, bounds));
+    }
+    #[test]
+    fn compact_style_preserves_layout_and_taskbar_choice() {
+        let mut cfg = Settings {
+            mode: 0,
+            top: true,
+            ..Default::default()
+        };
+        cfg.style.height = 96;
+        let order = cfg.layout.clone();
+        cfg.compact_islands();
+        assert_eq!(cfg.height(), 48);
+        assert_eq!(cfg.style.clear, 3);
+        assert!(cfg.top && cfg.mode == 0);
+        assert_eq!(cfg.layout, order);
+    }
+
     #[test]
     fn separate_screenshot_strip_keeps_the_three_capture_modes() {
         assert_eq!(shot_slots("Recent Screenshots", true, 0), [3]);

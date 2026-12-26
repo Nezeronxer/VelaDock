@@ -2,155 +2,179 @@ use super::*;
 
 impl Dock {
     pub(super) fn layout_settings(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|u| {
-            u.strong(tr("Оформление"));
-            for (i, t) in THEMES.iter().enumerate() {
-                if u.selectable_value(&mut self.cfg.theme, i, *t).clicked() {
-                    self.cfg.style.clear = 0;
-                }
-            }
-            u.color_edit_button_srgb(&mut self.cfg.style.accent)
-                .on_hover_text(tr("Основной цвет"));
-        });
-        ui.horizontal_wrapped(|u| {
-            u.label(tr("Фон панели"));
-            for (i, label) in [
-                tr("Тема"),
-                tr("Чёрные плитки"),
-                tr("Белые плитки"),
-                tr("Матовое стекло"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                u.selectable_value(&mut self.cfg.style.clear, i as u8, label);
-            }
-        });
-        if self.cfg.theme == 0 && self.cfg.style.clear == 0 {
-            ui.switch(
-                &mut self.cfg.style.recordings,
-                tr("Оставлять панель в записях экрана"),
-            )
-            .on_hover_text(tr(
-                "Сохраняет видимость при захвате экрана. Стекло перестаёт повторять фон окон.",
-            ));
-        }
-        ui.horizontal_wrapped(|u| {
-            u.label(tr("Размер"));
-            let mut height = self.cfg.height();
-            for (i, t) in ["S", "M", "L"].into_iter().enumerate() {
-                if u.selectable_label(self.cfg.size == i && self.cfg.style.height == 0, t)
-                    .clicked()
-                {
-                    self.cfg.size = i;
-                    self.cfg.style.height = 0;
-                }
-            }
-            if u.add(Slider::new(&mut height, 40..=112).suffix(tr(" пт")))
-                .changed()
-            {
-                self.cfg.style.height = height;
-            }
-            u.switch(&mut self.cfg.style.clean, tr("Без фона виджетов"));
-            u.switch(&mut self.cfg.style.names, tr("Названия при наведении"));
-            u.switch(&mut self.cfg.style.switcher, tr("Кнопка профилей"));
-        });
-        ui.horizontal_wrapped(|u| {
-            u.label(tr("Позиция"));
-            u.selectable_value(&mut self.cfg.top, true, tr("Сверху"));
-            u.selectable_value(&mut self.cfg.top, false, tr("Снизу"));
-            u.separator();
-            for (i, title) in [(-1, tr("Слева")), (0, tr("По центру")), (1, tr("Справа"))]
-            {
-                u.selectable_value(&mut self.cfg.style.align, i, title);
-            }
-            u.switch(&mut self.cfg.style.locked, tr("Закрепить панель"))
-                .on_hover_text(tr(
-                    "Перетаскивать виджеты можно только при открытой галерее",
-                ));
-        });
-        ui.horizontal_wrapped(|u| {
-            u.switch(&mut self.cfg.autohide, tr("Автоскрытие"));
-            if self.cfg.autohide {
-                u.switch(
-                    &mut self.cfg.style.desktop,
-                    tr("Оставлять на рабочем столе"),
-                );
-            } else {
-                u.switch(&mut self.cfg.style.float, tr("Поверх окон"))
-                    .on_hover_text(tr("Развёрнутые окна занимают весь экран"));
-            }
-            u.switch(&mut self.cfg.style.full_width, tr("Во всю ширину"));
-        });
-        ui.collapsing(
-            tr("Форма, интервалы и прозрачность"),
-            |u| {
-                u.add(
-                    Slider::new(&mut self.cfg.style.spacing, 0..=24)
-                        .text(tr("Расстояние между виджетами")),
-                );
-                u.add(
-                    Slider::new(&mut self.cfg.style.padding, 0..=100)
-                        .text(tr("Внутренний отступ, %")),
-                );
-                u.add(Slider::new(&mut self.cfg.style.radius, 0..=50).text(tr("Скругление углов")));
-                u.add(Slider::new(&mut self.cfg.lift, 0..=100).text(tr("Отступ от края")));
-                u.add(
-                    Slider::new(&mut self.cfg.opacity, 35..=100)
-                        .text(tr("Непрозрачность стекла, %")),
-                );
-                let mut w = self.width() as u16;
-                u.horizontal(|u| {
-                    if u.add(
-                        Slider::new(&mut w, 130..=(self.screen_width as u16).max(130))
-                            .text(tr("Ширина")),
-                    )
-                    .changed()
-                    {
-                        self.cfg.style.width = w;
-                        self.cfg.style.full_width = false;
-                    }
-                    if u.button(tr("По содержимому")).clicked() {
-                        self.cfg.style.width = 0;
-                        self.cfg.style.full_width = false;
-                    }
-                });
-            },
-        );
-        ui.horizontal_wrapped(|u| {
-            u.label(tr("Панель Windows"));
-            for (i, t) in [tr("Оставить"), tr("Автоскрытие"), tr("Скрыть")]
-                .iter()
-                .enumerate()
-            {
-                u.selectable_value(&mut self.cfg.mode, i, *t);
-            }
-        });
-        if self.monitors > 1 {
+        let group = Frame::new()
+            .inner_margin(10)
+            .corner_radius(13)
+            .fill(ui.visuals().text_color().gamma_multiply(0.055));
+        group.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|u| {
-                u.label(tr("Экраны"));
-                for n in 0..self.monitors {
-                    if u.selectable_label(
-                        self.cfg.style.display == 0 && self.cfg.monitor == n,
-                        format!("{}", n + 1),
-                    )
-                    .clicked()
-                    {
-                        self.cfg.monitor = n;
-                        self.cfg.style.display = 0;
+                u.add_sized([108., 26.], Label::new(tr("Оформление")).halign(Align::Min));
+                for (i, t) in THEMES.iter().enumerate() {
+                    if u.selectable_value(&mut self.cfg.theme, i, *t).clicked() {
+                        self.cfg.style.clear = 0;
                     }
                 }
-                u.selectable_value(&mut self.cfg.style.display, 1, tr("Все"));
-                u.selectable_value(&mut self.cfg.style.display, 2, tr("За курсором"))
-                    .on_hover_text(tr("Задержите курсор у края другого экрана"));
-                if self.cfg.style.display != 1 && self.cfg.mode == 2 {
-                    u.switch(
-                        &mut self.cfg.style.keep_taskbar,
-                        tr("Оставить панель Windows на других"),
-                    );
+                u.color_edit_button_srgb(&mut self.cfg.style.accent)
+                    .on_hover_text(tr("Основной цвет"));
+            });
+            ui.horizontal_wrapped(|u| {
+                u.add_sized([108., 26.], Label::new(tr("Фон панели")).halign(Align::Min));
+                for (i, label) in [
+                    tr("Тема"),
+                    tr("Чёрные плитки"),
+                    tr("Белые плитки"),
+                    tr("Матовое стекло"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    u.selectable_value(&mut self.cfg.style.clear, i as u8, label);
                 }
             });
-        }
+            if self.cfg.theme == 0 && self.cfg.style.clear == 0 {
+                ui.switch(
+                    &mut self.cfg.style.recordings,
+                    tr("Оставлять панель в записях экрана"),
+                )
+                .on_hover_text(tr(
+                    "Сохраняет видимость при захвате экрана. Стекло перестаёт повторять фон окон.",
+                ));
+            }
+            ui.horizontal_wrapped(|u| {
+                u.add_sized([108., 26.], Label::new(tr("Размер")).halign(Align::Min));
+                let mut height = self.cfg.height();
+                for (i, t) in ["S", "M", "L"].into_iter().enumerate() {
+                    if u.selectable_label(self.cfg.size == i && self.cfg.style.height == 0, t)
+                        .clicked()
+                    {
+                        self.cfg.size = i;
+                        self.cfg.style.height = 0;
+                    }
+                }
+                if u.add(Slider::new(&mut height, 40..=112).suffix(tr(" пт")))
+                    .changed()
+                {
+                    self.cfg.style.height = height;
+                }
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|u| {
+                u.switch(&mut self.cfg.style.clean, tr("Без фона виджетов"));
+                u.switch(&mut self.cfg.style.names, tr("Названия при наведении"));
+                u.switch(&mut self.cfg.style.switcher, tr("Кнопка профилей"));
+            });
+        });
+        group.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|u| {
+                u.add_sized([108., 26.], Label::new(tr("Позиция")).halign(Align::Min));
+                u.selectable_value(&mut self.cfg.top, true, tr("Сверху"));
+                u.selectable_value(&mut self.cfg.top, false, tr("Снизу"));
+                u.separator();
+                for (i, title) in [(-1, tr("Слева")), (0, tr("По центру")), (1, tr("Справа"))]
+                {
+                    u.selectable_value(&mut self.cfg.style.align, i, title);
+                }
+            });
+            ui.horizontal_wrapped(|u| {
+                u.switch(&mut self.cfg.style.locked, tr("Закрепить панель"))
+                    .on_hover_text(tr(
+                        "Перетаскивать виджеты можно только при открытой галерее",
+                    ));
+                u.switch(&mut self.cfg.autohide, tr("Автоскрытие"));
+                if self.cfg.autohide {
+                    u.switch(
+                        &mut self.cfg.style.desktop,
+                        tr("Оставлять на рабочем столе"),
+                    );
+                } else {
+                    u.switch(&mut self.cfg.style.float, tr("Поверх окон"))
+                        .on_hover_text(tr("Развёрнутые окна занимают весь экран"));
+                }
+                u.switch(&mut self.cfg.style.full_width, tr("Во всю ширину"));
+            });
+            ui.collapsing(
+                tr("Форма, интервалы и прозрачность"),
+                |u| {
+                    u.add(
+                        Slider::new(&mut self.cfg.style.spacing, 0..=24)
+                            .text(tr("Расстояние между виджетами")),
+                    );
+                    u.add(
+                        Slider::new(&mut self.cfg.style.padding, 0..=100)
+                            .text(tr("Внутренний отступ, %")),
+                    );
+                    u.add(
+                        Slider::new(&mut self.cfg.style.radius, 0..=50)
+                            .text(tr("Скругление углов")),
+                    );
+                    u.add(Slider::new(&mut self.cfg.lift, 0..=100).text(tr("Отступ от края")));
+                    u.add(
+                        Slider::new(&mut self.cfg.opacity, 35..=100)
+                            .text(tr("Непрозрачность стекла, %")),
+                    );
+                    let mut w = self.width() as u16;
+                    u.horizontal(|u| {
+                        if u.add(
+                            Slider::new(&mut w, 130..=(self.screen_width as u16).max(130))
+                                .text(tr("Ширина")),
+                        )
+                        .changed()
+                        {
+                            self.cfg.style.width = w;
+                            self.cfg.style.full_width = false;
+                        }
+                        if u.button(tr("По содержимому")).clicked() {
+                            self.cfg.style.width = 0;
+                            self.cfg.style.full_width = false;
+                        }
+                    });
+                },
+            );
+            ui.horizontal_wrapped(|u| {
+                u.add_sized(
+                    [108., 26.],
+                    Label::new(tr("Панель Windows")).halign(Align::Min),
+                );
+                for (i, t) in [tr("Оставить"), tr("Автоскрытие"), tr("Скрыть")]
+                    .iter()
+                    .enumerate()
+                {
+                    u.selectable_value(&mut self.cfg.mode, i, *t);
+                }
+            });
+            if self.cfg.mode == 1 && self.taskbar.conflict {
+                ui.weak(tr(
+                    "Обнаружена другая панель или мод. Панель скрыта до выхода из VelaDock.",
+                ));
+            }
+            if self.monitors > 1 {
+                ui.horizontal_wrapped(|u| {
+                    u.label(tr("Экраны"));
+                    for n in 0..self.monitors {
+                        if u.selectable_label(
+                            self.cfg.style.display == 0 && self.cfg.monitor == n,
+                            format!("{}", n + 1),
+                        )
+                        .clicked()
+                        {
+                            self.cfg.monitor = n;
+                            self.cfg.style.display = 0;
+                        }
+                    }
+                    u.selectable_value(&mut self.cfg.style.display, 1, tr("Все"));
+                    u.selectable_value(&mut self.cfg.style.display, 2, tr("За курсором"))
+                        .on_hover_text(tr("Задержите курсор у края другого экрана"));
+                    if self.cfg.style.display != 1 && self.taskbar_mode() == 2 {
+                        u.switch(
+                            &mut self.cfg.style.keep_taskbar,
+                            tr("Оставить панель Windows на других"),
+                        );
+                    }
+                });
+            }
+        });
         ui.collapsing(tr("Приложения и кнопка «Пуск»"), |u| self.app_settings(u));
         ui.collapsing(tr("Быстрые переключатели"), |u| {
             self.switch_settings(u)

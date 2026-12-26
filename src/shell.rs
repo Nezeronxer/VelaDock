@@ -27,6 +27,40 @@ pub fn hwnd(w: &Window) -> HWND {
 pub fn home() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("VelaDock")
 }
+pub fn codex_sessions() -> Option<PathBuf> {
+    let home = env::var_os("CODEX_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("USERPROFILE")?).join(".codex")))?;
+    let dir = home.join("sessions");
+    if !local_path(dir.to_str()?) {
+        return None;
+    }
+    use std::os::windows::fs::MetadataExt;
+    for path in [&home, &dir] {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+pub fn chatgpt_installed() -> bool {
+    use windows::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
+    [
+        w!("OpenAI.Codex_2p2nqsd0c76g0"),
+        w!("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0"),
+    ]
+    .into_iter()
+    .any(|family| {
+        let (mut count, mut length) = (0, 0);
+        let result =
+            unsafe { GetPackagesByPackageFamily(family, &mut count, None, &mut length, None) };
+        result == ERROR_INSUFFICIENT_BUFFER && count > 0
+    })
+}
+
 pub fn choose(owner: HWND, folder: bool) -> Result<Option<String>> {
     use windows::Win32::System::Com::*;
     unsafe {
@@ -279,12 +313,70 @@ fn appbar(message: u32, state: u32) -> u32 {
     };
     unsafe { SHAppBarMessage(message, &mut d) as u32 }
 }
+fn windhawk_taskbar() -> bool {
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
+        .any(|root| {
+            [KEY_WOW64_64KEY, KEY_WOW64_32KEY].into_iter().any(|view| {
+                let Ok(mods) = RegKey::predef(root)
+                    .open_subkey_with_flags(r"SOFTWARE\Windhawk\Engine\Mods", KEY_READ | view)
+                else {
+                    return false;
+                };
+                mods.enum_keys().flatten().any(|name| {
+                    name.to_ascii_lowercase().contains("taskbar")
+                        && mods
+                            .open_subkey_with_flags(name, KEY_READ | view)
+                            .is_ok_and(|key| key.get_value::<u32, _>("Disabled").unwrap_or(0) == 0)
+                })
+            })
+        })
+}
+
+fn monitor_bounds(h: HWND) -> Option<[i32; 4]> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) }
+        .as_bool()
+        .then(|| {
+            let r = info.rcMonitor;
+            [r.left, r.top, r.right, r.bottom]
+        })
+}
+
+fn competing_panel(h: HWND, class: &str) -> bool {
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(h, &mut rect) }.is_err()
+        || rect.bottom <= rect.top
+        || class != "SmoothShell"
+            && i64::from(rect.right) - i64::from(rect.left)
+                < 3 * (i64::from(rect.bottom) - i64::from(rect.top))
+    {
+        return false;
+    }
+    let Some(screen) = monitor_bounds(h) else {
+        return false;
+    };
+    let path = exe(h);
+    veladock::layout::panel_conflict(
+        path.rsplit('\\').next().unwrap_or(""),
+        class,
+        [rect.left, rect.top, rect.right, rect.bottom],
+        screen,
+    )
+}
+
+const HIDDEN_BY: PCWSTR = w!("VelaDock.HiddenBy");
+
 fn bars() -> Vec<HWND> {
     unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
-        if matches!(
-            class(h).as_str(),
-            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        ) {
+        let kind = class(h);
+        if matches!(kind.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+            || unsafe { !GetPropW(h, HIDDEN_BY).is_invalid() }
+            || unsafe { IsWindowVisible(h).as_bool() } && competing_panel(h, &kind)
+        {
             unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) }
         }
         true.into()
@@ -295,11 +387,14 @@ fn bars() -> Vec<HWND> {
     }
     v
 }
-fn restore(state: u32, visible: bool) {
-    if visible {
-        for h in bars() {
-            unsafe {
-                let _ = ShowWindow(h, SW_SHOWNA);
+
+fn restore(state: u32, owner: u32) {
+    for h in bars() {
+        unsafe {
+            if GetPropW(h, HIDDEN_BY).0 as usize == owner as usize
+                && RemovePropW(h, HIDDEN_BY).is_ok()
+            {
+                let _ = ShowWindowAsync(h, SW_SHOWNA);
             }
         }
     }
@@ -307,10 +402,10 @@ fn restore(state: u32, visible: bool) {
         appbar(ABM_SETSTATE, state);
     }
 }
-fn restore_guard(pid: u32, state: u32, visible: bool) {
+fn restore_guard(pid: u32, state: u32) {
     let marker = home().join(format!("guard-{pid}"));
     if marker.exists() {
-        restore(state, visible);
+        restore(state, pid);
         let _ = fs::remove_file(marker);
     }
 }
@@ -327,11 +422,7 @@ unsafe extern "system" fn session_proc(
 ) -> LRESULT {
     unsafe {
         if msg == WM_ENDSESSION && w.0 != 0 {
-            restore_guard(
-                std::process::id(),
-                (original >> 1) as u32,
-                original & 1 != 0,
-            );
+            restore_guard(std::process::id(), original as u32);
             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         } else if msg == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(hwnd, Some(session_proc), id);
@@ -340,7 +431,7 @@ unsafe extern "system" fn session_proc(
     }
 }
 pub fn watchdog(args: &[String]) {
-    let [pid, original, shown] = args else { return };
+    let [pid, original] = args else { return };
     let (Ok(pid), Ok(state)) = (pid.parse::<u32>(), original.parse::<u32>()) else {
         return;
     };
@@ -353,11 +444,11 @@ pub fn watchdog(args: &[String]) {
             let _ = CloseHandle(p);
         }
     }
-    restore_guard(pid, state, shown == "true");
+    restore_guard(pid, state);
 }
 pub struct Taskbar {
     state: u32,
-    visible: bool,
+    pub conflict: bool,
     mode: usize,
     scope: Option<[i32; 4]>,
     marker: PathBuf,
@@ -367,9 +458,7 @@ impl Taskbar {
     pub fn new() -> Self {
         Self {
             state: appbar(ABM_GETSTATE, 0),
-            visible: bars()
-                .iter()
-                .any(|h| unsafe { IsWindowVisible(*h).as_bool() }),
+            conflict: windhawk_taskbar(),
             mode: 0,
             scope: None,
             marker: home().join(format!("guard-{}", std::process::id())),
@@ -378,26 +467,13 @@ impl Taskbar {
     }
     pub fn watch_session(&self, hwnd: HWND) -> Result<()> {
         // Pass a copy, never a pointer into the movable Rust UI.
-        let original = ((self.state as usize) << 1) | usize::from(self.visible);
+        let original = self.state as usize;
         unsafe {
             SetProcessShutdownParameters(0x300, 0)?;
             SetWindowSubclass(hwnd, Some(session_proc), 1, original).ok()
         }
     }
-    pub fn apply(&mut self, mode: usize) -> std::io::Result<()> {
-        if mode == self.mode {
-            return Ok(());
-        }
-        if self.mode != 0 {
-            restore(self.state, self.visible);
-            self.mode = 0;
-        }
-        if mode == 0 {
-            let _ = fs::remove_file(&self.marker);
-            return Ok(());
-        }
-        fs::create_dir_all(home())?;
-        fs::write(&self.marker, b"restore")?;
+    pub fn ensure_guard(&mut self) -> std::io::Result<&mut std::process::Child> {
         if self
             .guard
             .as_mut()
@@ -406,16 +482,29 @@ impl Taskbar {
             self.guard = Some(
                 Command::new(env::current_exe()?)
                     .arg("--guard")
-                    .args([
-                        std::process::id().to_string(),
-                        self.state.to_string(),
-                        self.visible.to_string(),
-                    ])
-                    .spawn()
-                    .inspect_err(|_| {
-                        let _ = fs::remove_file(&self.marker);
-                    })?,
+                    .args([std::process::id().to_string(), self.state.to_string()])
+                    .spawn()?,
             );
+        }
+        Ok(self.guard.as_mut().unwrap())
+    }
+    pub fn apply(&mut self, mode: usize) -> std::io::Result<()> {
+        if mode == self.mode {
+            return Ok(());
+        }
+        if self.mode != 0 {
+            restore(self.state, std::process::id());
+            self.mode = 0;
+        }
+        if mode == 0 {
+            let _ = fs::remove_file(&self.marker);
+            return Ok(());
+        }
+        fs::create_dir_all(home())?;
+        fs::write(&self.marker, b"restore")?;
+        if let Err(e) = self.ensure_guard() {
+            let _ = fs::remove_file(&self.marker);
+            return Err(e);
         }
         if self.scope.is_none() || mode == 1 {
             appbar(ABM_SETSTATE, self.state | ABS_AUTOHIDE);
@@ -430,36 +519,42 @@ impl Taskbar {
         }
         self.scope = scope;
         if self.mode == 2 {
-            restore(self.state, self.visible);
+            restore(self.state, std::process::id());
             if self.scope.is_none() {
                 appbar(ABM_SETSTATE, self.state | ABS_AUTOHIDE);
             }
             self.refresh();
         }
     }
+    pub fn detect_conflict(&mut self) {
+        self.conflict = windhawk_taskbar()
+            || bars().into_iter().any(|h| {
+                !matches!(
+                    class(h).as_str(),
+                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+                ) && self
+                    .scope
+                    .is_none_or(|bounds| monitor_bounds(h) == Some(bounds))
+            });
+    }
     pub fn refresh(&self) {
-        if self.mode == 2 {
-            for h in bars() {
-                unsafe {
-                    if let Some([left, top, ..]) = self.scope {
-                        let mut info = MONITORINFO {
-                            cbSize: size_of::<MONITORINFO>() as u32,
-                            ..Default::default()
-                        };
-                        if !GetMonitorInfoW(
-                            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
-                            &mut info,
-                        )
-                        .as_bool()
-                            || info.rcMonitor.left != left
-                            || info.rcMonitor.top != top
-                        {
-                            continue;
-                        }
-                    }
-                    if IsWindowVisible(h).as_bool() {
-                        let _ = ShowWindow(h, SW_HIDE);
-                    }
+        if self.mode != 2 {
+            return;
+        }
+        for h in bars() {
+            if self
+                .scope
+                .is_some_and(|bounds| monitor_bounds(h) != Some(bounds))
+            {
+                continue;
+            }
+            unsafe {
+                // Mark only windows we actually hide, so the watchdog can restore each one.
+                if IsWindowVisible(h).as_bool()
+                    && SetPropW(h, HIDDEN_BY, Some(HANDLE(std::process::id() as usize as _)))
+                        .is_ok()
+                {
+                    let _ = ShowWindowAsync(h, SW_HIDE);
                 }
             }
         }
@@ -563,6 +658,18 @@ pub fn link_target(path: &str) -> Option<String> {
             .ok()?
             .Load(&HSTRING::from(path), STGM_READ)
             .ok()?;
+        // Explorer's taskbar shortcut is a shell item without an executable target.
+        if link
+            .cast()
+            .ok()
+            .and_then(apps::app_id)
+            .is_some_and(|id| id == "Microsoft.Windows.Explorer")
+        {
+            let path = exe(GetShellWindow());
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
         let mut buf = [0u16; 2048];
         link.GetPath(&mut buf, ptr::null_mut(), 0).ok()?;
         let n = buf.iter().position(|c| *c == 0)?;
@@ -1194,21 +1301,27 @@ impl Thumbnail {
             })
         }
     }
-    pub fn update(&mut self, mut rect: RECT, opacity: u8) -> Result<()> {
+    pub fn fitted_size(&self, w: i32, h: i32) -> (i32, i32) {
         let SIZE { cx, cy } = self.source;
+        if cx <= 0 || cy <= 0 {
+            return (w, h);
+        }
+        let fit = (w as f32 / cx as f32).min(h as f32 / cy as f32);
+        (
+            (cx as f32 * fit).round().max(1.) as i32,
+            (cy as f32 * fit).round().max(1.) as i32,
+        )
+    }
+    pub fn update(&mut self, mut rect: RECT, opacity: u8) -> Result<()> {
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         if w <= 0 || h <= 0 {
             return Ok(());
         }
-        if cx > 0 && cy > 0 {
-            let fit = (w as f32 / cx as f32).min(h as f32 / cy as f32);
-            let width = (cx as f32 * fit).round() as i32;
-            let height = (cy as f32 * fit).round() as i32;
-            rect.left += (w - width) / 2;
-            rect.right = rect.left + width;
-            rect.top += (h - height) / 2;
-            rect.bottom = rect.top + height;
-        }
+        let (width, height) = self.fitted_size(w, h);
+        rect.left += (w - width) / 2;
+        rect.top += (h - height) / 2;
+        rect.right = rect.left + width;
+        rect.bottom = rect.top + height;
         if self.last != Some((rect, opacity)) {
             let properties = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
