@@ -222,9 +222,18 @@ impl Dock {
                 .interact(r, u.id().with(label), Sense::click())
                 .on_hover_text(label)
                 .on_hover_cursor(CursorIcon::PointingHand);
-            if resp.hovered() {
-                p.circle_filled(c, 15., block);
-            }
+            let k = effects::tween(
+                u,
+                resp.id.with("highlight"),
+                f32::from(resp.hovered() || resp.has_focus()),
+                0.14,
+                OUT,
+            );
+            p.circle_filled(
+                c,
+                15.,
+                if i == 0 { RED } else { self.accent() }.gamma_multiply(0.18 * k),
+            );
             tiles::glyph(u, c, code, alt, if i == 0 { 12. } else { 16. }, soft);
             if resp.clicked() {
                 if i == 0 {
@@ -289,7 +298,7 @@ impl Dock {
                 p.rect_stroke(
                     sample.expand(1.5),
                     9,
-                    Stroke::new(2_f32, BLUE.gamma_multiply(k)),
+                    Stroke::new(2_f32, self.accent().gamma_multiply(k)),
                     StrokeKind::Inside,
                 );
                 let center = sample.center();

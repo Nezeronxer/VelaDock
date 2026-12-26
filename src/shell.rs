@@ -24,6 +24,18 @@ pub fn hwnd(w: &Window) -> HWND {
     };
     HWND(h.hwnd.get() as _)
 }
+pub fn budget(bytes: usize) -> windows::core::Result<()> {
+    use windows::Win32::System::{Memory::*, Threading::GetCurrentProcess};
+    unsafe {
+        SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            128 * 1024,
+            bytes,
+            QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+        )
+    }
+}
+
 pub fn home() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("VelaDock")
 }

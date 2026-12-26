@@ -251,11 +251,16 @@ impl View {
         if current != self.width.goal() || dock.changing_size() {
             self.repaint = self.repaint.min(Instant::now() + self.frame_interval);
         }
-        let panel = if popup {
-            ((dock.popup_width() * scale).round() as i32).min(sw - 8)
+        let size = if !popup {
+            egui::Vec2::ZERO
+        } else if dock.page == "preview"
+            && let Some(size) = dock.single_preview_size()
+        {
+            size
         } else {
-            0
+            egui::vec2(dock.popup_width(), dock.popup_height())
         };
+        let panel = ((size.x * scale).round() as i32).min(sw - 8);
         let anchor = if matches!(
             dock.page.as_str(),
             "widgets" | "settings" | "options" | "Wallpaper Gallery"
@@ -286,8 +291,8 @@ impl View {
         if active {
             dock.geometry = [start, strip, panel_left, panel].map(|n| n as f32 / scale);
         }
-        let height = (((dock.height() + if popup { dock.popup_height() + 8. } else { 0. }) * scale)
-            .ceil() as i32)
+        let height = (((dock.height() + if popup { size.y + 8. } else { 0. }) * scale).ceil()
+            as i32)
             .min(sh - 120)
             .max(32);
         let height = if lift_icons {
@@ -508,6 +513,7 @@ impl Frame {
         let mut cfg = Settings::load(&path)?;
         if fresh {
             cfg.compact_islands();
+            cfg.mode = 2;
         }
         veladock::i18n::set_english(cfg.english);
         let graphics = Graphics::new()?;

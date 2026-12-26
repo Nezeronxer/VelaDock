@@ -131,9 +131,47 @@ impl Mailbox {
         u.separator();
     }
 }
+pub(super) fn chatgpt_mark(ui: &Ui, r: Rect, fg: Color32) {
+    let key = Id::new("openai-mark");
+    let texture = ui
+        .data(|d| d.get_temp::<TextureHandle>(key))
+        .unwrap_or_else(|| {
+            let img = image::load_from_memory(include_bytes!("../../packaging/openai.png"))
+                .expect("embedded OpenAI mark")
+                .into_rgba8();
+            let pixels =
+                ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img);
+            let tex = ui
+                .ctx()
+                .load_texture("OpenAI", pixels, TextureOptions::LINEAR);
+            ui.data_mut(|d| d.insert_temp(key, tex.clone()));
+            tex
+        });
+    ui.painter().image(
+        texture.id(),
+        r,
+        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+        fg,
+    );
+}
+
+pub(super) fn usage_rect(ui: &Ui, mut r: Rect, id: &str, fg: Color32) -> Rect {
+    if id == "ChatGPT Usage" {
+        let side = r.height() * 0.54;
+        chatgpt_mark(
+            ui,
+            Rect::from_center_size(r.left_center() + vec2(side, 0.), Vec2::splat(side)),
+            fg,
+        );
+        r.min.x += side * 1.48;
+    }
+    r
+}
+
 pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::usage::Meter]) {
     let p = ui.painter();
     let s = r.height() / 52.;
+    let r = usage_rect(ui, r, id, fg);
     let two = bars.len() > 1;
     let combined = id == "AI Limits";
     let name = id.split_whitespace().next().unwrap_or(id);
@@ -164,7 +202,15 @@ pub(super) fn meters(ui: &Ui, r: Rect, id: &str, fg: Color32, bars: &[veladock::
             short(&m.label, 14)
         };
         let size = (11. * s).max(10.);
-        let bar_start = r.left() + r.width() * if combined || !two { 0.35 } else { 0.458 };
+        let bar_start = r.left()
+            + r.width()
+                * if id == "ChatGPT Usage" {
+                    0.51
+                } else if combined || !two {
+                    0.35
+                } else {
+                    0.458
+                };
         tiles::line(
             p,
             pos2(left, y),
@@ -713,13 +759,18 @@ impl Dock {
             if id == "ChatGPT Usage" && !c.meters.is_empty() {
                 let accent = self.accent();
                 u.columns(c.meters.len(), |columns| {
-                    for (col, m) in columns.iter_mut().zip(&c.meters) {
+                    for (i, (col, m)) in columns.iter_mut().zip(&c.meters).enumerate() {
                         Frame::new()
                             .inner_margin(12)
                             .corner_radius(13)
                             .fill(col.visuals().text_color().gamma_multiply(0.07))
                             .show(col, |u| {
                                 u.horizontal(|u| {
+                                    media::symbol(
+                                        u,
+                                        if i == 0 { '\u{e823}' } else { '\u{e787}' },
+                                        "◷",
+                                    );
                                     u.strong(&m.label);
                                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                                         u.label(RichText::new(&m.value).font(strong(20.)));

@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-out=dist/Compact
-msi="$out/VelaDock-Compact.msi"
+out=dist/windows-x64
+msi="$out/VelaDock-x64.msi"
 tool=${CROSS:-x86_64-w64-mingw32-}
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/assets.rc" "$tmp/assets.o" "$tmp/props"; rmdir "$tmp"' EXIT
@@ -23,8 +23,8 @@ BEGIN
  BEGIN
   BLOCK "040904b0"
   BEGIN
-   VALUE "FileDescription", "VelaDock Compact Setup"
-   VALUE "ProductName", "VelaDock Compact"
+   VALUE "FileDescription", "VelaDock Setup"
+   VALUE "ProductName", "VelaDock"
    VALUE "FileVersion", "$version"
    VALUE "ProductVersion", "$version"
   END
@@ -36,7 +36,7 @@ BEGIN
 END
 RC
 "${tool}windres" -i "$tmp/assets.rc" -O coff -o "$tmp/assets.o"
-"${tool}g++" -std=c++17 -Os -municode -mwindows -static -s -Wall -Wextra -Werror \
+"${tool}g++" -std=c++17 -Oz -ffunction-sections -fdata-sections -Wl,--gc-sections -municode -mwindows -static -s -Wall -Wextra -Werror \
  '-DPRODUCT_CODE=L"'"$code"'"' '-DVERSION_TEXT=L"'"$version"'"' \
  packaging/setup/main.cpp "$tmp/assets.o" -o "$out/VelaDock-Setup.exe" \
  -lgdiplus -lmsi -lole32 -lshell32 -lgdi32 -lcomctl32 -ldwmapi -luuid

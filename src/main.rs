@@ -63,7 +63,20 @@ fn main() {
         }
         return;
     }
-    if args.first().map(String::as_str) == Some("--guard") {
+    let guard = args.first().is_some_and(|s| s == "--guard");
+    // The watchdog inherits this setting, including when it restarts.
+    let eco = std::env::var_os("VELADOCK_LOW_MEMORY").is_some_and(|v| v == "1");
+    let kib = match (eco, guard) {
+        (true, true) => 220,
+        (true, false) => 720,
+        (false, true) => 512,
+        (false, false) => 12 * 1024,
+    };
+    // A restrictive Windows job must not prevent taskbar recovery.
+    if let Err(e) = shell::budget(kib * 1024) {
+        eprintln!("Working set: {e}");
+    }
+    if guard {
         shell::watchdog(&args[1..]);
         return;
     }

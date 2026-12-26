@@ -353,6 +353,13 @@ impl Dock {
         if self.cfg.mode == 1 && self.now.is_multiple_of(3) {
             self.taskbar.detect_conflict();
         }
+        if self.taskbar_mode() != 0
+            && let Err(e) = self.taskbar.ensure_guard()
+        {
+            self.cfg.mode = 0;
+            self.err = e.to_string();
+            self.apply_taskbar();
+        }
         self.taskbar.refresh();
         if self.layout_has("Storage") || self.page == "widgets" {
             self.storage = shell::storage(&self.cfg.drive);
@@ -778,6 +785,7 @@ impl Dock {
             return if self.calendar_options { 780. } else { 360. };
         }
         match self.page.as_str() {
+            s if s.starts_with("Now Playing") => 432.,
             "widgets" => 1152.,
             "saved" => 358.,
             "Downloads" => 418.,
@@ -787,7 +795,7 @@ impl Dock {
             "Wallpaper Gallery" => 1060.,
             "preview" => 16. + 248. * self.preview_apps().count().clamp(1, 3) as f32,
             "from" | "to" => 400.,
-            "menu" if self.context.is_empty() => 226.,
+            "menu" if self.context.is_empty() => 248.,
             "menu" => 310.,
             "profiles" => 320.,
             "settings" | "display_mode" => 340.,
@@ -817,7 +825,11 @@ impl Dock {
                     .map_or(0., |c| c.rows.len().min(8) as f32 * 18.)
             }
             "from" | "to" => 416.,
-            "Audio Output" | "Microphone" => 425.,
+            s if s.starts_with("Now Playing") => 218.,
+            "Audio Output" | "Microphone" => self.mixer.as_ref().map_or(214., |m| {
+                (208. + 26. * m.outputs.len() as f32 + 34. * m.channels.len().max(1) as f32)
+                    .min(425.)
+            }),
             "profiles" => (108. + self.cfg.profiles.len() as f32 * 31.).min(435.),
             "menu" => {
                 let base = if self.context == "Apps" && self.app_menu.is_some() {
@@ -830,7 +842,7 @@ impl Dock {
                 {
                     316.
                 } else if self.context.is_empty() {
-                    if self.cfg.style.locked { 158. } else { 186. }
+                    if self.cfg.style.locked { 197. } else { 232. }
                 } else {
                     271.
                 };
@@ -1135,10 +1147,10 @@ impl Dock {
                 state.bg_stroke = Stroke::NONE;
             }
             if !light {
-                visuals.extreme_bg_color = rgb(19, 19, 29);
-                visuals.widgets.inactive.bg_fill = rgb(50, 49, 66);
-                visuals.widgets.inactive.weak_bg_fill = rgb(50, 49, 66);
-                visuals.widgets.hovered.weak_bg_fill = rgb(68, 66, 89);
+                visuals.extreme_bg_color = rgb(15, 18, 27);
+                visuals.widgets.inactive.bg_fill = rgb(43, 48, 63);
+                visuals.widgets.inactive.weak_bg_fill = rgb(43, 48, 63);
+                visuals.widgets.hovered.weak_bg_fill = rgb(58, 65, 84);
             }
             ctx.set_visuals(visuals);
             ctx.style_mut(|s| s.spacing.button_padding = vec2(9., 5.));
@@ -1202,7 +1214,8 @@ impl Dock {
             } else {
                 Rect::from_min_max(bounds.min, pos2(bounds.right(), bar.top() - gap))
             };
-            if panel.width() > 32. && panel.height() > 32. && !self.page.is_empty() {
+            let single = self.page == "preview" && self.preview_apps().count() == 1;
+            if (single || panel.width() > 32. && panel.height() > 32.) && !self.page.is_empty() {
                 let (transform, opacity) = self.popup.enter(ui, &self.page, panel, self.cfg.top);
                 ui.with_visual_transform(transform, |ui| {
                     ui.set_opacity(opacity);
@@ -1210,12 +1223,12 @@ impl Dock {
                         panel,
                         self.cfg.style.radius,
                         if light {
-                            rgb(249, 248, 251)
+                            rgb(248, 249, 253)
                         } else {
                             Color32::from_rgba_unmultiplied(
+                                21,
                                 24,
-                                23,
-                                36,
+                                35,
                                 if self.composed { 243 } else { 255 },
                             )
                         },
@@ -1235,7 +1248,13 @@ impl Dock {
                     );
                     let mut u = ui.new_child(
                         UiBuilder::new()
-                            .max_rect(panel.shrink(if self.page == "menu" { 6. } else { 12. }))
+                            .max_rect(panel.shrink(if single {
+                                1.
+                            } else if self.page == "menu" {
+                                8.
+                            } else {
+                                12.
+                            }))
                             .layout(Layout::top_down(Align::Min)),
                     );
                     u.set_clip_rect(panel);
@@ -1278,6 +1297,18 @@ impl Dock {
                     } else {
                         let page = self.page.clone();
                         u.horizontal(|ui| {
+                            match page.as_str() {
+                                "ChatGPT Usage" => {
+                                    let (r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(22.), Sense::hover());
+                                    online::chatgpt_mark(ui, r, ui.visuals().text_color());
+                                }
+                                "Audio Output" | "Microphone" => media::symbol(ui, '\u{e767}', "♪"),
+                                s if s.starts_with("Now Playing") => {
+                                    media::symbol(ui, '\u{e8d6}', "♪")
+                                }
+                                _ => {}
+                            }
                             ui.heading(match page.as_str() {
                                 "options" => tr("Все настройки"),
                                 "Tray" => tr("Значки трея"),
@@ -1414,6 +1445,7 @@ impl Dock {
     }
     fn bar(&mut self, ui: &mut Ui, r: Rect) {
         let h = r.height();
+        let previous_anchor = self.anchor;
         // Repositioning the window on press can cancel the click while another popup is open.
         if let Some(p) = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click()))
             && r.contains(p)
@@ -1740,7 +1772,12 @@ impl Dock {
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
             {
+                let transport =
+                    self.page.starts_with("Now Playing") && id.starts_with("Now Playing");
                 self.click(id, rect, p);
+                if transport && self.page.starts_with("Now Playing") {
+                    self.anchor = previous_anchor;
+                }
             }
             if self.page == "widgets" && !moving {
                 let pt = rect.right_top() + vec2(-7., 7.);
@@ -2005,36 +2042,66 @@ impl Dock {
     }
     fn menu(&mut self, ui: &mut Ui) {
         ui.spacing_mut().button_padding = vec2(8., 3.);
-        let item = |ui: &mut Ui, label: &str, danger: bool| {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+        let main = self.context.is_empty();
+        let accent = self.accent();
+        let item = |ui: &mut Ui, icon: char, label: &str, danger: bool| {
+            let height = if main { 34. } else { 27. };
+            let (r, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
             let hot = resp.hovered() || resp.has_focus();
-            let fg = if hot {
-                ui.painter().rect_filled(
-                    r,
-                    8,
-                    if danger {
-                        rgb(211, 45, 51)
-                    } else {
-                        rgb(0, 116, 239)
-                    },
-                );
-                Color32::WHITE
-            } else if danger {
-                if ui.visuals().dark_mode {
-                    rgb(255, 108, 109)
-                } else {
-                    rgb(188, 28, 39)
-                }
-            } else {
+            let k = effects::tween(
+                ui,
+                resp.id.with("highlight"),
+                f32::from(hot),
+                0.14,
+                veladock::motion::RISE,
+            );
+            let fg = if !danger {
                 ui.visuals().text_color()
+            } else if ui.visuals().dark_mode {
+                rgb(255, 142, 143)
+            } else {
+                rgb(172, 26, 38)
             };
+            let tint = if danger { fg } else { accent };
+            let pressed = resp.is_pointer_button_down_on();
+            let p = ui.painter();
+            if k > 0. {
+                p.rect_filled(
+                    r,
+                    10,
+                    tint.gamma_multiply(k * if pressed { 0.27 } else { 0.16 }),
+                );
+                p.rect_filled(
+                    Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 16. * k)),
+                    2,
+                    tint,
+                );
+            }
+            let ink = if danger {
+                fg
+            } else {
+                tint.lerp_to_gamma(fg, 0.36)
+            };
+            tiles::glyph(ui, r.left_center() + vec2(21., 0.), icon, "•", 15., ink);
+            let next = matches!(icon, '\u{e80a}' | '\u{e713}');
+            if next {
+                tiles::glyph(
+                    ui,
+                    r.right_center() - vec2(17. - 2. * k, 0.),
+                    '\u{e76c}',
+                    "›",
+                    10.,
+                    fg.gamma_multiply(0.62),
+                );
+            }
             tiles::line(
-                ui.painter(),
-                r.left_center() + vec2(12., 0.),
-                r.width() - 18.,
+                p,
+                r.left_center() + vec2(40., 0.),
+                r.width() - if next { 66. } else { 48. },
                 label,
-                FontId::proportional(13.5),
+                FontId::proportional(if main { 14. } else { 13.5 }),
                 fg,
             );
             resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -2088,15 +2155,16 @@ impl Dock {
         if matches!(id.as_str(), "Screenshot Capture" | "Recent Screenshots") {
             self.shot_menu(ui);
         }
-        if item(ui, tr("Виджеты…"), false) {
+        if item(ui, '\u{e80a}', tr("Виджеты…"), false) {
             self.go("widgets");
         }
-        if item(ui, tr("Настройки…"), false) {
+        if item(ui, '\u{e713}', tr("Настройки…"), false) {
             self.go("settings");
         }
         if !id.is_empty() {
             if item(
                 ui,
+                '\u{e8a7}',
                 &if matches!(id.as_str(), "Brightness" | "Theme Toggle") {
                     tr("Режим экрана…").into()
                 } else {
@@ -2114,7 +2182,7 @@ impl Dock {
                     &id
                 });
             }
-            if item(ui, tr("Убрать с панели"), false) {
+            if item(ui, '\u{e738}', tr("Убрать с панели"), false) {
                 self.cfg.layout.retain(|w| w != &id);
                 self.dismiss();
             }
@@ -2125,6 +2193,11 @@ impl Dock {
         ui.separator();
         if item(
             ui,
+            if self.collapsed {
+                '\u{e740}'
+            } else {
+                '\u{e73f}'
+            },
             if self.collapsed {
                 tr("Развернуть")
             } else {
@@ -2143,6 +2216,7 @@ impl Dock {
         if !self.cfg.style.locked
             && item(
                 ui,
+                if self.cfg.top { '\u{e74b}' } else { '\u{e74a}' },
                 if self.cfg.top {
                     tr("Перенести вниз")
                 } else {
@@ -2154,11 +2228,11 @@ impl Dock {
             self.cfg.top = !self.cfg.top;
             self.dismiss();
         }
-        if item(ui, tr("Диспетчер задач"), false) {
+        if item(ui, '\u{e9d9}', tr("Диспетчер задач"), false) {
             self.dismiss();
             shell::shortcut(&[VK_CONTROL, VK_SHIFT, VK_ESCAPE]);
         }
-        if item(ui, tr("Выйти из VelaDock"), true) {
+        if item(ui, '\u{e7e8}', tr("Выйти из VelaDock"), true) {
             self.quit = true;
         }
     }
@@ -2377,8 +2451,9 @@ impl Dock {
         let m = &self.m;
         let s = h / 52.;
         let label = |title: &str, value: &str| {
-            let x = r.left() + 10. * s;
-            let width = r.width() - 20. * s;
+            let content = online::usage_rect(ui, r, id, fg);
+            let x = content.left() + 10. * s;
+            let width = content.width() - 20. * s;
             tiles::line(
                 p,
                 pos2(x, c.y - 10. * s),
@@ -3214,47 +3289,7 @@ impl Dock {
                     shell::open("ms-settings:powersleep");
                 }
             }
-            id if id.starts_with("Now Playing") => {
-                if self.m.song.title.is_empty() {
-                    ui.weak(tr("Нет активного плеера"));
-                }
-                ui.horizontal(|ui| {
-                    if let Some(art) = &self.cover {
-                        ui.image((art.id(), Vec2::splat(88.)));
-                    }
-                    ui.vertical(|ui| {
-                        ui.strong(&self.m.song.title);
-                        ui.weak(&self.m.song.artist);
-                    });
-                });
-                let length = self.m.song.duration;
-                let mut progress = self.m.song.progress;
-                ui.horizontal(|u| {
-                    u.label(duration((length as f32 * progress) as u64));
-                    let r = u.add_enabled(
-                        length > 0,
-                        Slider::new(&mut progress, 0.0..=1.).show_value(false),
-                    );
-                    if r.drag_stopped() || r.changed() && !r.dragged() {
-                        metrics::seek(progress);
-                    }
-                    if r.changed() {
-                        self.m.song.progress = progress;
-                    }
-                    u.label(duration(length));
-                });
-                ui.horizontal(|u| {
-                    for (k, t) in [
-                        (VK_MEDIA_PREV_TRACK, "◀◀"),
-                        (VK_MEDIA_PLAY_PAUSE, "▶ / II"),
-                        (VK_MEDIA_NEXT_TRACK, "▶▶"),
-                    ] {
-                        if u.button(t).clicked() {
-                            shell::shortcut(&[k])
-                        }
-                    }
-                });
-            }
+            id if id.starts_with("Now Playing") => self.player_panel(ui),
             "Temperature" => system::sensors(ui, &self.m, &mut self.cfg.fahrenheit),
             "Tray" => self.tray_options(ui),
             "CPU" | "RAM" | "System Stats" | "Top CPU" | "Top RAM" | "Language"

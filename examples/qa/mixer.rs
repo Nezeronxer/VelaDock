@@ -81,14 +81,14 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         let session = own_volume(&default)?.ok_or("Another process is playing audio")?;
         let level = unsafe { session.GetMasterVolume()? };
         let muted = unsafe { session.GetMute()?.as_bool() };
-        click(h, if level > 0.5 { 216 } else { 296 }, 244)?;
+        click(h, if level > 0.5 { 216 } else { 296 }, 265)?;
         wait("session gain", || unsafe {
             session
                 .GetMasterVolume()
                 .is_ok_and(|v| (v - level).abs() > 0.15)
         })?;
         for want in [!muted, muted] {
-            click(h, 427, 244)?;
+            click(h, 427, 265)?;
             wait("session mute", || unsafe {
                 session.GetMute().is_ok_and(|m| m.as_bool() == want)
             })?;
@@ -98,7 +98,7 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
         }
         report.push_str(&format!("{binary}   per-app gain and mute   OK\n"));
         for index in [1 - first, first] {
-            click(h, 73, 154 + 26 * index as i32)?;
+            click(h, 73, 175 + 26 * index as i32)?;
             wait("default endpoint", || {
                 [eConsole, eMultimedia]
                     .into_iter()

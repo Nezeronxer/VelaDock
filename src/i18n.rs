@@ -82,6 +82,10 @@ fn in_english(text: &str) -> &str {
             "Unencrypted HTTP. Use a trusted network. Anyone with the link can download the shared file and offer one for upload."
         }
         "ID канала" => "Channel ID",
+        "Пауза" => "Pause",
+        "Воспроизвести" => "Play",
+        "Следующий трек" => "Next track",
+        "Предыдущий трек" => "Previous track",
         "II   Пауза" => "II   Pause",
         "Для Claude Code укажите VelaDock.exe --claude-status в statusLine и оставьте поле пустым. Для ручной загрузки выберите JSON с rate_limits." => {
             "Set statusLine to VelaDock.exe --claude-status in Claude Code and leave the field blank. Or select a JSON file with rate_limits."

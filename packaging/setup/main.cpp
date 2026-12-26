@@ -69,7 +69,7 @@ UINT install() {
     if (!n || n >= ARRAYSIZE(temp) || FAILED(CoCreateGuid(&guid)) ||
         !StringFromGUID2(guid, id, ARRAYSIZE(id)) ||
         FAILED(StringCchPrintfW(dir, ARRAYSIZE(dir), L"%sVelaDock-%s", temp, id)) ||
-        FAILED(StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\VelaDock-Compact.msi", dir)))
+        FAILED(StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\VelaDock-x64.msi", dir)))
         return ERROR_BAD_PATHNAME;
     if (!CreateDirectoryW(dir, nullptr))
         return GetLastError();
@@ -103,7 +103,7 @@ void proceed(HWND h) {
         return;
     if (HANDLE lock = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\VelaDock.Desktop")) {
         CloseHandle(lock);
-        fail(h, L"Закройте VelaDock через меню «•••» и повторите попытку.");
+        fail(h, L"Закройте VelaDock и повторите попытку.");
         return;
     }
     if (installed()) {
@@ -185,8 +185,6 @@ void hero(Graphics &g) {
         g.DrawImage(&logo, 32, 49, 66, 66);
     }
     text(g, L"VelaDock", {112, 43, 199, 46}, 36, ink, true);
-    roundbox(g, {285, 56, 86, 26}, 9, 0x354f85ff);
-    text(g, L"Compact", {285, 55, 86, 26}, 14, 0xffd5dafd, true, true);
     text(g, L"Версия " VERSION_TEXT L"    ·    Windows x64", {115, 90, 300, 26}, 15, 0xffc7c9e6);
 }
 void paint(Graphics &g) {
@@ -364,7 +362,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == ERROR_INSTALL_ALREADY_RUNNING)
             fail(h, L"Дождитесь окончания другой установки и повторите попытку.");
         else if (wp == ERROR_PRODUCT_VERSION)
-            fail(h, L"На компьютере уже есть другая версия VelaDock Compact.");
+            fail(h, L"На компьютере уже есть другая версия VelaDock.");
         else
             fail(h, L"Windows не смогла завершить установку.", DWORD(wp));
         return 0;
@@ -381,14 +379,14 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    HANDLE singleton = CreateMutexW(nullptr, FALSE, L"Local\\VelaDock.Compact.Setup");
+    HANDLE singleton = CreateMutexW(nullptr, FALSE, L"Local\\VelaDock.Setup");
     if (!singleton || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (HWND other = FindWindowW(L"VelaDock.Setup", nullptr))
             SetForegroundWindow(other);
         return 0;
     }
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, folder)) ||
-        FAILED(StringCchCatW(folder, MAX_PATH, L"\\Programs\\VelaDock Compact")) ||
+        FAILED(StringCchCatW(folder, MAX_PATH, L"\\Programs\\VelaDock")) ||
         FAILED(StringCchPrintfW(target, MAX_PATH, L"%s\\VelaDock.exe", folder)))
         return 1;
     GdiplusStartupInput input;
@@ -406,7 +404,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     scale = GetDpiForSystem() / 96.f;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    HWND h = CreateWindowExW(WS_EX_APPWINDOW, c.lpszClassName, L"Установка VelaDock Compact",
+    HWND h = CreateWindowExW(WS_EX_APPWINDOW, c.lpszClassName, L"Установка VelaDock",
                              WS_POPUP | WS_CLIPCHILDREN, (work.left + work.right - px(W)) / 2,
                              (work.top + work.bottom - px(H)) / 2, px(W), px(H), nullptr, nullptr,
                              instance, nullptr);

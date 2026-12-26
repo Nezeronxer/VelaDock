@@ -565,7 +565,7 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             )
         };
         let choose = |y| -> io::Result<()> {
-            wait("compact menu", || (250..260).contains(&size().1))?;
+            wait("compact menu", || (298..303).contains(&size().1))?;
             click(h, size().0 - 110, if top { 68 + y } else { y })
         };
         let pt = POINT {
@@ -590,21 +590,22 @@ pub fn check(report: &mut String) -> Result<(), Box<dyn std::error::Error>> {
             return Err("Late mouse move dismissed the hint".into());
         }
         click_positioned(h, pt, false)?;
-        choose(83)?;
+        choose(101)?;
         report.push_str("Hover label, late move, stationary click OK\n");
         wait("collapse", || size() == (60, 60))?;
         click(h, 30, 30)?;
         wait("restore", || size() == (width, height))?;
         report.push_str(&format!("{binary}  {dpi} dpi  collapse and restore OK\n"));
         bar(55)?;
-        wait("notes", || size().1 > 480)?;
+        let notes_height = logical(unsafe { GetSystemMetrics(SM_CYSCREEN) } - 120).min(568);
+        wait("notes", || (size().1 - notes_height).abs() <= 1)?;
         bar(338)?;
         wait("one click to stopwatch", || (415..422).contains(&size().1))?;
         bar(338)?;
         wait("toggle stopwatch card", || size().1 == height)?;
         report.push_str("Single-click panel change OK\n");
         bar(width - 22)?;
-        choose(20)?;
+        choose(25)?;
         wait("gallery", || size().0 > width + 160 && size().1 > 460)?;
         click(h, 78, if top { 98 } else { 30 })?;
         type_search(h, query)?;

@@ -223,6 +223,34 @@ impl Dock {
             })
         })
     }
+    fn register_preview(&mut self, h: HWND) {
+        if !self.previews.iter().any(|item| item.window == h)
+            && let Ok(thumb) = shell::Thumbnail::register(self.hwnd, h)
+        {
+            self.previews.push(Preview {
+                window: h,
+                thumb,
+                next: None,
+                failed: false,
+            });
+        }
+    }
+
+    pub fn single_preview_size(&mut self) -> Option<Vec2> {
+        let h = {
+            let mut apps = self.preview_apps();
+            let h = apps.next()?.handle;
+            if apps.next().is_some() {
+                return None;
+            }
+            h
+        };
+        self.register_preview(h);
+        let image = self.previews.iter().find(|p| p.window == h && !p.failed)?;
+        let (w, h) = image.thumb.fitted_size(260, 168);
+        Some(vec2(w as f32 + 2., h as f32 + 2.))
+    }
+
     pub(super) fn preview(&mut self, ui: &mut Ui, transform: emath::TSTransform, opacity: f32) {
         // The icon and the thumbnail share one grace period across the gap.
         if ui.clip_rect().contains(self.frame_pointer) {
@@ -261,24 +289,32 @@ impl Dock {
             .take(3)
             .map(|a| (a.handle, a.title.clone()))
             .collect::<Vec<_>>();
+        let single = pages == 1 && list.len() == 1;
+        let height = if single { ui.available_height() } else { 120. };
         let width = (ui.available_width() - 8. * (list.len() - 1) as f32) / list.len() as f32;
         ui.horizontal(|u| {
             for (h, title) in list {
                 u.vertical(|u| {
                     u.set_width(width);
-                    u.horizontal(|u| {
-                        u.label(short(&title, ((width - 45.) / 8.) as usize));
-                        u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                            if u.button("×").on_hover_text(tr("Закрыть окно")).clicked()
-                            {
-                                shell::close_window(h);
-                                self.page.clear();
-                                self.hover = None;
-                            }
+                    if !single {
+                        u.horizontal(|u| {
+                            u.label(short(&title, ((width - 45.) / 8.) as usize));
+                            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                                if u.button("×").on_hover_text(tr("Закрыть окно")).clicked()
+                                {
+                                    shell::close_window(h);
+                                    self.page.clear();
+                                    self.hover = None;
+                                }
+                            });
                         });
-                    });
-                    let (r, resp) = u.allocate_exact_size(vec2(width, 120.), Sense::click());
-                    if resp.clicked() {
+                    }
+                    let (r, resp) = u.allocate_exact_size(vec2(width, height), Sense::click());
+                    if resp.middle_clicked() {
+                        shell::close_window(h);
+                        self.page.clear();
+                        self.hover = None;
+                    } else if resp.clicked() {
                         self.page.clear();
                         self.hover = None;
                         shell::activate(h, HWND::default());
@@ -291,16 +327,7 @@ impl Dock {
                         top: (dst.top() * s).round() as _,
                         bottom: (dst.bottom() * s).round() as _,
                     };
-                    if !self.previews.iter().any(|item| item.window == h)
-                        && let Ok(thumb) = shell::Thumbnail::register(self.hwnd, h)
-                    {
-                        self.previews.push(Preview {
-                            window: h,
-                            thumb,
-                            next: None,
-                            failed: false,
-                        });
-                    }
+                    self.register_preview(h);
                     let available = self
                         .previews
                         .iter_mut()

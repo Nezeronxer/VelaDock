@@ -268,15 +268,27 @@ impl Dock {
                     WidgetInfo::selected(WidgetType::SelectableLabel, true, on, name)
                 });
                 let fg = u.visuals().text_color();
-                if on || resp.hovered() || resp.has_focus() {
+                let k = effects::tween(
+                    u,
+                    resp.id.with("category"),
+                    f32::from(on),
+                    0.18,
+                    veladock::motion::RISE,
+                );
+                let hot = effects::tween(
+                    u,
+                    resp.id.with("hover"),
+                    f32::from(resp.hovered() || resp.has_focus()),
+                    0.12,
+                    veladock::motion::OUT,
+                );
+                u.painter()
+                    .rect_filled(r, 9, accent.gamma_multiply(0.22 * k + 0.09 * hot));
+                if k > 0. {
                     u.painter().rect_filled(
-                        r,
-                        9,
-                        if on {
-                            accent.gamma_multiply(0.28)
-                        } else {
-                            fg.gamma_multiply(0.065)
-                        },
+                        Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 16. * k)),
+                        2,
+                        accent,
                     );
                 }
                 tiles::glyph(

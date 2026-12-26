@@ -352,7 +352,7 @@ pub fn codex(mut file: impl Read + Seek) -> Result<Card> {
     let start = end.saturating_sub(SCAN_CAP);
     let mut position = end;
     let mut chunk = [0u8; CHUNK];
-    let mut line = Vec::with_capacity(MAX_LINE);
+    let mut line = Vec::new();
     let mut oversized = false;
     while position > start {
         let count = ((position - start) as usize).min(CHUNK);

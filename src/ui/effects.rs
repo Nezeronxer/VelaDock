@@ -121,20 +121,20 @@ impl Popup {
         let profile = page == "profiles";
         let alert = matches!(page, "recycle" | "empty");
         let (ms, curve) = if self.switching {
-            (0.11, OUT)
+            (0.14, RISE)
         } else if profile {
             (0.15, RISE)
         } else if alert {
             (0.19, RISE)
         } else {
-            (0.13, OUT)
+            (0.18, RISE)
         };
         let k = curve.at(elapsed / ms);
         if k < 1. {
             ui.ctx().request_repaint();
         }
         if self.switching {
-            return (emath::TSTransform::IDENTITY, k);
+            return (around(rect.center(), 0.985 + 0.015 * k, 0.), k);
         }
         let left = 1. - k;
         if alert {
@@ -144,13 +144,11 @@ impl Popup {
             );
         }
         let sign = if top { -1. } else { 1. };
-        let scale = 1. - if profile { 0.03 } else { 0.015 } * left;
-        let pivot = if profile && top {
+        let scale = 1. - if profile { 0.03 } else { 0.025 } * left;
+        let pivot = if top {
             rect.center_top()
-        } else if profile {
-            rect.center_bottom()
         } else {
-            rect.center()
+            rect.center_bottom()
         };
         (
             around(pivot, scale, 5. * sign * left),
